@@ -72,6 +72,7 @@ splice text into article files by hand. Pass the text on stdin:
 ```sh
 kb edit replace ARTICLE#N    # rewrite a whole section; use this to edit an entry
 kb edit append ARTICLE#N     # add paragraphs or bullets at the end of a section
+kb edit replace ARTICLE#top  # rewrite the lead between the H1 and the first H2
 kb edit insert ARTICLE --after N     # add a new section; --after top for the first H2
 kb edit move ARTICLE#N --after M     # reorder or regroup sections
 kb edit remove ARTICLE#N

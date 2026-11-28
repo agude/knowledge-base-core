@@ -134,6 +134,50 @@ def append(text: str, key: str, addition: str) -> Edited:
     return _splice(text, document, position, position, block.lines)
 
 
+def replace_top(text: str, replacement: str) -> Edited:
+    """Replace the lead: the text between the H1 (or the front matter) and the first H2.
+
+    The H1 stays. The lead is prose, so the text must not contain H2 or H3 headings.
+    """
+    document = model.parse("", text)
+    block = _lead_block(replacement, "replace")
+    return _splice(text, document, _lead_start(document), document.top_end, block.lines)
+
+
+def append_top(text: str, addition: str) -> Edited:
+    """Append paragraphs to the end of the lead, before the first H2."""
+    document = model.parse("", text)
+    block = _lead_block(addition, "append")
+    start = _lead_start(document)
+    position = document.top_end
+    while position > start and not document.lines[position - 1].strip():
+        position -= 1
+    return _splice(text, document, position, position, block.lines)
+
+
+def _lead_start(document: Document) -> int:
+    """The first line of the lead: after the H1 when the top holds one.
+
+    Without an H1 the lead starts at its first nonblank line, so the blank lines after
+    the front matter stay.
+    """
+    h1 = next((index for index in document.h1_positions if index < document.top_end), None)
+    if h1 is not None:
+        return h1 + 1
+    start = document.body_start
+    while start < document.top_end and not document.lines[start].strip():
+        start += 1
+    return start
+
+
+def _lead_block(text: str, action: str) -> Block:
+    """Writer text for the lead, which must not contain H2 or H3 headings."""
+    block = parse_block(text)
+    if block.headings:
+        raise EditError(f"text to {action} at top must not contain H2 or H3 headings")
+    return block
+
+
 def insert(text: str, anchor: str, placement: Placement, addition: str) -> Edited:
     """Insert one or more new sections after or before an anchor section, or after top."""
     document = model.parse("", text)

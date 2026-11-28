@@ -78,6 +78,20 @@ def test_replace_append_move_remove_and_ttl(git_kb: Kb) -> None:
     assert "Note:" not in ttl.stdout
 
 
+def test_replace_and_append_top_edit_the_lead(git_kb: Kb) -> None:
+    path = _article(git_kb)
+
+    replaced = git_kb("edit", "replace", "knowledge/workflow.md#top", stdin="New lead.\n")
+    appended = git_kb("edit", "append", "knowledge/workflow.md#top", stdin="More lead.")
+
+    for result in (replaced, appended):
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith(
+            "Edited: knowledge/workflow.md\n  knowledge/workflow.md#top | Workflow\n"
+        )
+    assert "# Workflow\n\nNew lead.\n\nMore lead.\n\n## First\n" in path.read_text(encoding="utf-8")
+
+
 def test_a_missing_section_lists_the_articles_sections_and_writes_nothing(git_kb: Kb) -> None:
     path = _article(git_kb)
 
@@ -123,11 +137,17 @@ def test_usage_errors(git_kb: Kb) -> None:
     _article(git_kb)
 
     no_fragment = git_kb("edit", "remove", "knowledge/workflow.md")
+    no_top = git_kb("edit", "replace", "knowledge/workflow.md", stdin="Lead.")
+    remove_top = git_kb("edit", "remove", "knowledge/workflow.md#top")
     both = git_kb("edit", "move", "knowledge/workflow.md#1", "--after", "2", "--before", "2")
     bad_ttl = git_kb("edit", "ttl", "knowledge/workflow.md", "0")
     outside = git_kb("edit", "ttl", "observations/pending/x.md", "180")
 
     assert no_fragment.stderr == (
+        "edit: remove needs a numbered section locator: ARTICLE#N or #N.M\n"
+    )
+    assert no_top.stderr == ("edit: replace needs a section locator: ARTICLE#N, #N.M, or #top\n")
+    assert remove_top.stderr == (
         "edit: remove needs a numbered section locator: ARTICLE#N or #N.M\n"
     )
     assert both.stderr == ("Usage: kb edit move LOCATOR (--after FRAGMENT | --before FRAGMENT)\n")

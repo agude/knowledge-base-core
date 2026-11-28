@@ -190,3 +190,47 @@ def test_set_ttl_goes_after_verified_and_leaves_it_alone() -> None:
     edited = sections.set_ttl(ARTICLE, "180")
 
     assert "verified: 2026-01-01\nttl: 180\nsources:" in edited
+
+
+def test_replace_top_rewrites_the_lead_and_keeps_the_h1() -> None:
+    edited = sections.replace_top(ARTICLE, "New intro.\n\nSecond paragraph.\n")
+
+    assert "Intro." not in edited.text
+    assert "---\n\n# T\n\nNew intro.\n\nSecond paragraph.\n\n## One\n" in edited.text
+    assert _outline(edited.text) == _outline(ARTICLE)
+
+
+def test_replace_top_without_an_h1_starts_after_the_front_matter() -> None:
+    text = "---\ntitle: T\n---\n\nOld lead.\n\n## One\n\nBody.\n"
+
+    edited = sections.replace_top(text, "New lead.")
+
+    assert edited.text == "---\ntitle: T\n---\n\nNew lead.\n\n## One\n\nBody.\n"
+
+
+def test_replace_top_fills_an_empty_lead() -> None:
+    text = "---\ntitle: T\n---\n\n# T\n\n## One\n\nBody.\n"
+
+    edited = sections.replace_top(text, "Lead.")
+
+    assert edited.text == "---\ntitle: T\n---\n\n# T\n\nLead.\n\n## One\n\nBody.\n"
+
+
+def test_append_top_lands_before_the_first_h2() -> None:
+    edited = sections.append_top(ARTICLE, "More intro.")
+
+    assert "# T\n\nIntro.\n\nMore intro.\n\n## One\n" in edited.text
+
+
+@pytest.mark.parametrize("edit", [sections.replace_top, sections.append_top])
+def test_lead_edits_refuse_headings(edit: object) -> None:
+    with pytest.raises(sections.EditError, match="must not contain H2 or H3"):
+        edit(ARTICLE, "### Sub\n\nText.")  # type: ignore[operator]
+
+
+def test_append_top_without_an_h1_or_lead_keeps_the_front_matter_gap() -> None:
+    text = "---\ntitle: T\n---\n\n## One\n\nBody.\n"
+
+    edited = sections.append_top(text, "Lead.")
+
+    assert edited.text == "---\ntitle: T\n---\n\nLead.\n\n## One\n\nBody.\n"

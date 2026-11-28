@@ -21,20 +21,23 @@ from kb.locators import NUMBERED, parse_locator
 
 WHO = "edit"
 PLACEMENT = frozenset({"--after", "--before"})
+TAKES_TOP = frozenset({"replace", "append"})
 REPLACE_SPEC = Spec(
     usage="edit replace LOCATOR",
     summary=(
         "Replace section LOCATOR (ARTICLE#N or ARTICLE#N.M) with the sections on stdin. "
         "The text starts with a heading of the same level and may hold several sections, "
         "which splits one. A rewritten section without a metadata comment keeps the "
-        "comment of the replaced section with the same heading."
+        "comment of the replaced section with the same heading. ARTICLE#top replaces "
+        "the lead between the H1 and the first H2 with prose that has no H2 or H3."
     ),
 )
 APPEND_SPEC = Spec(
     usage="edit append LOCATOR",
     summary=(
         "Append the paragraphs on stdin to the end of section LOCATOR's own text, before "
-        "any H3 it holds. The text must not contain H2 or H3 headings."
+        "any H3 it holds, or to the end of the lead with ARTICLE#top. The text must not "
+        "contain H2 or H3 headings."
     ),
 )
 INSERT_SPEC = Spec(
@@ -160,7 +163,11 @@ def _target(root: Path, action: str, word: str) -> tuple[str, str | None]:
         raise KbError(f"{WHO}: no such article: {relpath}")
     takes_section = action in {"replace", "append", "move", "remove"}
     fragment = locator.fragment
+    if action in TAKES_TOP and fragment == "top":
+        return relpath, fragment
     if takes_section and (fragment is None or NUMBERED.fullmatch(fragment) is None):
+        if action in TAKES_TOP:
+            raise KbError(f"{WHO}: {action} needs a section locator: ARTICLE#N, #N.M, or #top")
         raise KbError(f"{WHO}: {action} needs a numbered section locator: ARTICLE#N or #N.M")
     if not takes_section and fragment is not None:
         raise KbError(f"{WHO}: {action} takes an article without a fragment: {word}")
@@ -177,6 +184,10 @@ def _operation(
     """The pure edit for one action, bound to its arguments."""
     key = fragment or ""
     text = supplied or ""
+    if key == "top" and action == "replace":
+        return lambda article: sections.replace_top(article, text)
+    if key == "top" and action == "append":
+        return lambda article: sections.append_top(article, text)
     if action == "replace":
         return lambda article: sections.replace(article, key, text)
     if action == "append":
@@ -217,6 +228,9 @@ def _check(root: Path, relpath: str, before: str, edited: sections.Edited) -> st
         raise KbError(f"{WHO}: the edit would add lint errors; nothing was written:\n{details}")
 
     lines = [f"Edited: {relpath}"]
+    written = edited.written
+    if written is not None and new.body_start <= written.start < new.top_end:
+        lines.append(f"  {relpath}#top | {new.h1 or new.title or ''}")
     lines.extend(f"  {relpath}#{item.key} | {item.heading}" for item in _written(new, edited))
     lines.extend(_renumbered(relpath, old, new))
     lines.extend(

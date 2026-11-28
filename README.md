@@ -259,17 +259,20 @@ kb edit ttl ARTICLE TTL
 
 The writer supplies the text; `kb edit` decides where it lands. `LOCATOR` is an
 article under `knowledge/` with a numbered section, `ARTICLE#N` (an H2 with its
-H3s) or `ARTICLE#N.M` (one H3). `FRAGMENT` is a section number, or `top` with
-`--after` for a new first H2.
+H3s) or `ARTICLE#N.M` (one H3). `replace` and `append` also take
+`ARTICLE#top`, the lead between the H1 and the first H2. `FRAGMENT` is a
+section number, or `top` with `--after` for a new first H2.
 
 - `replace` swaps the whole section for the sections on stdin. The text must
   start with a heading of the same level. Several sections split one. To edit
   one entry or add a bullet mid-section, rewrite the section and replace it.
   A rewritten section that has no metadata comment keeps the comment of the
   replaced section with the same level and heading, so `verified` and
-  `sources` survive a rewrite.
+  `sources` survive a rewrite. With `#top`, the prose on stdin replaces the
+  lead and the H1 stays; the text must not contain an H2 or H3.
 - `append` adds paragraphs to the end of the section's own text, before any
-  H3 it holds. The text must not contain an H2 or H3.
+  H3 it holds, or to the end of the lead with `#top`. The text must not
+  contain an H2 or H3.
 - `insert` adds sections after or before an anchor. An H2 is placed relative
   to an H2. An H3 goes before or after an H3, or `--after` an H2 as its last
   H3.
