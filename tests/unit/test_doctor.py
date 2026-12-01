@@ -197,6 +197,60 @@ def test_a_missing_systemctl_is_a_scheduler_warning(
     assert check.message.startswith("cannot query systemctl:")
 
 
+@SKIP_LINKS
+@pytest.mark.parametrize(
+    "gate",
+    [
+        "installed",
+        "missing timer",
+        "missing target",
+        "missing link",
+        "regular file",
+        "dangling link",
+        "wrong link",
+    ],
+)
+def test_a_linked_timer_needs_the_ansible_session_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate: str
+) -> None:
+    machine = context(tmp_path, platform="linux")
+    answers = {"is-enabled": "linked", "is-active": "active"}
+    monkeypatch.setattr(doctor, "_stdout", lambda command: answers[command[2]])
+    units = machine.home / ".config" / "systemd" / "user"
+    timer = units / "kb-sync-session.timer"
+    target = units / "kb-sync-session.target"
+    link = units / "graphical-session.target.wants" / timer.name
+    link.parent.mkdir(parents=True)
+    if gate != "missing timer":
+        timer.touch()
+    if gate != "missing target":
+        target.touch()
+    if gate == "regular file":
+        link.touch()
+    elif gate == "dangling link":
+        link.symlink_to(units / "missing.timer")
+    elif gate == "wrong link":
+        link.symlink_to(target)
+    elif gate != "missing link":
+        link.symlink_to(timer)
+
+    check = doctor._scheduler(machine)
+
+    if gate == "installed":
+        assert check == Check(
+            "scheduler",
+            "pass",
+            "kb-sync.timer is linked and active through the graphical session gate",
+        )
+    else:
+        assert check == Check(
+            "scheduler",
+            "warn",
+            "kb-sync.timer is linked and active, but the graphical session gate is missing or incomplete",
+            "reapply the Ansible knowledge_base role to restore the graphical session gate",
+        )
+
+
 def test_run_prints_each_check_with_its_fix_and_exits_by_failure(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

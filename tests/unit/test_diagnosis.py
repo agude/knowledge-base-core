@@ -138,14 +138,46 @@ def test_the_sync_check_warns_about_an_ok_run_with_a_warning() -> None:
     assert diagnosis.sync_check(record("ok", NOW, None), None, NOW).state == "pass"
 
 
-def test_the_scheduler_is_checked_on_linux_and_windows() -> None:
-    assert diagnosis.scheduler_check("linux", ("enabled", "active"), None).state == "pass"
+def test_the_scheduler_reports_an_unsupported_platform_or_missing_systemctl() -> None:
     darwin = diagnosis.scheduler_check("darwin", None, None)
     assert (darwin.state, darwin.message) == ("warn", "not checked on darwin")
     missing = diagnosis.scheduler_check("linux", None, "no systemctl")
     assert (missing.state, missing.message) == ("warn", "cannot query systemctl: no systemctl")
-    inactive = diagnosis.scheduler_check("linux", ("disabled", "inactive"), None)
-    assert inactive.message == "kb-sync.timer is disabled and inactive"
+
+
+@pytest.mark.parametrize(
+    ("unit_state", "active_state", "gate_present", "state", "fix"),
+    [
+        ("enabled", "active", False, "pass", None),
+        ("enabled", "inactive", False, "warn", "start kb-sync.timer for this user"),
+        ("disabled", "active", False, "warn", "enable kb-sync.timer for this user"),
+        ("disabled", "inactive", False, "warn", "enable and start kb-sync.timer for this user"),
+        (
+            "linked",
+            "inactive",
+            True,
+            "warn",
+            "check graphical-session.target and kb-sync-session.timer for this user",
+        ),
+        (
+            "enabled",
+            "failed",
+            False,
+            "warn",
+            "inspect the timer with systemctl --user status kb-sync.timer",
+        ),
+    ],
+)
+def test_the_linux_scheduler_fix_matches_the_timer_state(
+    unit_state: str, active_state: str, gate_present: bool, state: diagnosis.State, fix: str | None
+) -> None:
+    check = diagnosis.scheduler_check(
+        "linux", (unit_state, active_state), None, gate_present=gate_present
+    )
+
+    assert check == Check(
+        "scheduler", state, f"kb-sync.timer is {unit_state} and {active_state}", fix
+    )
 
 
 @pytest.mark.parametrize(

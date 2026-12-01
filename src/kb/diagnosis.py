@@ -172,12 +172,14 @@ def cache_check(cache: token_cache.CacheStatus) -> Check:
     )
 
 
-def scheduler_check(platform: str, answers: Sequence[str] | None, problem: str | None) -> Check:
-    """Whether the job that runs kb sync is scheduled, from the answers to scheduler_commands.
-
-    Linux answers whether kb-sync.timer is enabled and active. Windows answers the kb-sync
-    task's state. Other platforms are not checked.
-    """
+def scheduler_check(
+    platform: str,
+    answers: Sequence[str] | None,
+    problem: str | None,
+    *,
+    gate_present: bool = False,
+) -> Check:
+    """Judge the timer and session gate on Linux or the task state on Windows."""
     if platform == "win32":
         return _task_check(answers, problem)
     if platform != "linux":
@@ -188,15 +190,29 @@ def scheduler_check(platform: str, answers: Sequence[str] | None, problem: str |
         return Check(
             "scheduler", "warn", f"cannot query systemctl: {problem}", "check the timer by hand"
         )
-    enabled, active = answers
-    if enabled == "enabled" and active == "active":
-        return Check("scheduler", "pass", f"{TIMER} is enabled and active")
-    return Check(
-        "scheduler",
-        "warn",
-        f"{TIMER} is {enabled or 'unknown'} and {active or 'unknown'}",
-        f"enable and start {TIMER} for this user",
-    )
+    unit_state, active_state = answers
+    message = f"{TIMER} is {unit_state or 'unknown'} and {active_state or 'unknown'}"
+    if unit_state == "linked":
+        if not gate_present:
+            return Check(
+                "scheduler",
+                "warn",
+                f"{message}, but the graphical session gate is missing or incomplete",
+                "reapply the Ansible knowledge_base role to restore the graphical session gate",
+            )
+        if active_state == "active":
+            return Check("scheduler", "pass", f"{message} through the graphical session gate")
+        fix = "check graphical-session.target and kb-sync-session.timer for this user"
+    elif unit_state == "enabled" and active_state == "active":
+        return Check("scheduler", "pass", message)
+    elif unit_state == "disabled" and active_state in {"active", "inactive"}:
+        action = "enable" if active_state == "active" else "enable and start"
+        fix = f"{action} {TIMER} for this user"
+    elif unit_state == "enabled" and active_state == "inactive":
+        fix = f"start {TIMER} for this user"
+    else:
+        fix = f"inspect the timer with systemctl --user status {TIMER}"
+    return Check("scheduler", "warn", message, fix)
 
 
 def _task_check(answers: Sequence[str] | None, problem: str | None) -> Check:

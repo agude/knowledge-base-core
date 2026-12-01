@@ -974,7 +974,7 @@ gather its facts reports why, and the other checks still run.
 | `curation` | no unsettled batch | a batch is unsettled, or committed but not published | |
 | `sync` | the last exchange was within 60 minutes | the last run ended `dirty` or `error`, or the exchange is older | there is no record |
 | `cache` | the token cache in `cache/tokens.pickle` matches the evidence files, or the content root is not the top of its own Git worktree | the cache is missing or stale, or Git does not ignore it (add `/cache/` to `.gitignore`) | |
-| `scheduler` | on Linux, `kb-sync.timer` is enabled and active; on Windows, the `kb-sync` task is ready or running | it is not enabled or not active, the task is missing or disabled, or the platform is not checked | |
+| `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the Windows task is missing or disabled, or the platform is not checked | |
 | `capture` | `harvest_since` is set, the transcript roots are readable, and no ready transcript is older than 20 days | capture is disabled, a root is unreadable, or old ready transcripts exist | |
 | `instructions` | each host's global file has the canonical block, with or without its content policy line | a block is missing or differs | |
 | `skills` | both packaged skills at both host destinations match the package | a skill is missing, differs, or is unmanaged | |
@@ -990,8 +990,11 @@ not make an untrusted pickle safe to load.
   Codex retention is reported as `unknown`, because its configuration documents
   no retention setting. Goose's sessions directory is checked with the other
   transcript roots, and its ready sessions count toward the old ones.
-- `scheduler` asks `systemctl --user` whether `kb-sync.timer` is enabled and
-  active. On Windows it asks Task Scheduler, through `powershell.exe`, for the
+- `scheduler` asks `systemctl --user` for the unit-file and active states of
+  `kb-sync.timer`. For a linked timer, it checks for `kb-sync-session.timer`
+  and `kb-sync-session.target` in `~/.config/systemd/user/` and verifies that
+  `graphical-session.target.wants/kb-sync-session.timer` links to the startup
+  timer. On Windows it asks Task Scheduler, through `powershell.exe`, for the
   `kb-sync` task's state. A missing `systemctl` or `powershell.exe` produces a
   warning, and macOS reports `not checked on darwin`.
 

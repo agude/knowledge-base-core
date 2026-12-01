@@ -253,7 +253,7 @@ def _cache(root: Path) -> Check:
 
 
 def _scheduler(context: Context) -> Check:
-    """Whether the user's scheduled kb sync is enabled, where kb checks it."""
+    """Gather the scheduler state and check the Ansible gate for a linked Linux timer."""
     commands = scheduler_commands(context.platform)
     if commands is None:
         return diagnosis.scheduler_check(context.platform, None, None)
@@ -261,7 +261,25 @@ def _scheduler(context: Context) -> Check:
         answers = tuple(_stdout(command) for command in commands)
     except (OSError, subprocess.SubprocessError) as error:
         return diagnosis.scheduler_check(context.platform, None, str(error))
-    return diagnosis.scheduler_check(context.platform, answers, None)
+    gate_present = (
+        context.platform == "linux" and answers[0] == "linked" and _session_gate(context.home)
+    )
+    return diagnosis.scheduler_check(context.platform, answers, None, gate_present=gate_present)
+
+
+def _session_gate(home: Path) -> bool:
+    """Whether the Ansible startup timer and target are attached to the graphical session."""
+    units = home / ".config" / "systemd" / "user"
+    timer = units / "kb-sync-session.timer"
+    target = units / "kb-sync-session.target"
+    link = units / "graphical-session.target.wants" / timer.name
+    return (
+        timer.is_file()
+        and target.is_file()
+        and link.is_symlink()
+        and link.is_file()
+        and link.resolve() == timer.resolve()
+    )
 
 
 def _capture(context: Context, root: Path | None) -> Check:
