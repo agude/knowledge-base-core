@@ -31,14 +31,46 @@ def test_index_keeps_content_subdirectory_paths_and_ignores_submodules(tmp_path:
         {"content/knowledge/a.md": ARTICLE.encode(), "outside.md": b"outside"},
     )
     head = git(root, "rev-parse", "HEAD").strip()
-    git(root, "update-index", "--add", "--cacheinfo", f"160000,{head},content/vendor")
+    git(root, "update-index", "--add", "--cacheinfo", f"160000,{head},content/knowledge/vendor.md")
+    git(root, "commit", "-qm", "Add gitlink")
 
-    content = snapshot.read_index(root / "content")
+    contents = [
+        snapshot.read_index(root / "content"),
+        snapshot.read_head(root / "content", "hook"),
+    ]
 
-    assert content.markdown_files() == ["knowledge/a.md"]
-    assert content.read_bytes("knowledge/a.md") == ARTICLE.encode()
-    assert not content.is_file("vendor")
-    assert not content.is_file("outside.md")
+    for content in contents:
+        assert content.markdown_files() == ["knowledge/a.md"]
+        assert content.read_bytes("knowledge/a.md") == ARTICLE.encode()
+        assert content.entry("knowledge/vendor.md") == ("160000", b"")
+        assert not content.is_file("knowledge/vendor.md")
+        assert not content.is_file("outside.md")
+
+
+@pytest.mark.parametrize(
+    ("target", "destination"),
+    [
+        ("questions/open/question.md", "../questions/open/question.md"),
+        ("questions/open/space name.md", "../questions/open/space%20name.md"),
+    ],
+)
+def test_candidate_search_uses_content_relative_paths_and_encoded_basenames(
+    tmp_path: Path, target: str, destination: str
+) -> None:
+    root = repo(
+        tmp_path / "repo",
+        {
+            "content/knowledge/referrer.md": (ARTICLE + f"\n[Question]({destination})\n").encode(),
+            f"content/{target}": b"Question.\n",
+            "outside/referrer.md": f"[Question]({destination})\n".encode(),
+        },
+    )
+    content_root = root / "content"
+    indexed = snapshot.read_index(content_root, lazy=True)
+    baseline = snapshot.read_head(content_root, "hook", lazy=True)
+
+    assert indexed.matching_markdown({target}) == ["knowledge/referrer.md"]
+    assert baseline.matching_markdown({target}) == ["knowledge/referrer.md"]
 
 
 @pytest.mark.parametrize("link", [b"real.md", b"../sources/real.md"])

@@ -102,6 +102,10 @@ def added_problems(path: str, raw: bytes, content: snapshot.Content) -> list[str
             problems.append(f"source record {name} must be a YYYY-MM-DD date")
         elif sum(field.name == name for field in document.front_fields) > 1:
             problems.append(f"source record has duplicate {name}")
+    supersedes = record_link(document, "supersedes")
+    superseded_by = record_link(document, "superseded_by")
+    if supersedes is not None and supersedes == superseded_by:
+        problems.append("supersedes and superseded_by must not name the same record")
     for name in ("supersedes", "superseded_by"):
         if name in document.front and not link_resolves(document, name, content):
             problems.append(f"{name} must name another regular Markdown record under sources/")

@@ -478,5 +478,5 @@ def _validate_names(names: tuple[str, ...]) -> None:
 def _scan(directory: Path, who: str, values: tuple[str, ...]) -> None:
     found = secrets.supplied_findings(directory, who, "\n".join(values))
     if found:
-        kinds = ", ".join(sorted({kind for kind, _ in found}))
-        raise KbError(f"{who}: possible secret in page metadata ({kinds})")
+        lines = secrets.format_findings(found, "page metadata")
+        raise KbError("\n".join(f"{who}: {line}" for line in lines))

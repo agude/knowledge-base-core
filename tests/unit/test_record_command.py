@@ -1,20 +1,21 @@
 """Record intake, naming, and supersession with isolated content repositories."""
 
+import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from kb import articles, lock, model, secrets, snapshot
-from kb.args import Spec
-from kb.commands import curate, page, record, writer
+from kb import articles, lock, model, secrets
+from kb import git as git_module
+from kb.commands import curate, page, record
 from kb.errors import KbError
 
-from . import git_fakes
 from .test_hook import ARTICLE, git, repo
 from .test_source_records import RECORD
 
@@ -237,6 +238,36 @@ def test_supersede_refuses_a_new_record_that_already_points_forward(
     assert (root / NEW).read_text(encoding="utf-8") == new_text
 
 
+@pytest.mark.parametrize(
+    ("old_supersedes", "refuse"),
+    [
+        pytest.param("sources/h.md", True, id="mutual-supersede-cycle"),
+        pytest.param("sources/other.md", False, id="longer-supersede-chain"),
+    ],
+)
+def test_supersede_refuses_only_when_old_already_supersedes_new(
+    root: Path, old_supersedes: str, refuse: bool
+) -> None:
+    start_batch()
+    old_path = "sources/g.md"
+    new_path = "sources/h.md"
+    old_text = model.edit_front_matter(RECORD, "supersedes", old_supersedes)
+    (root / old_path).write_text(old_text, encoding="utf-8")
+    (root / new_path).write_text(RECORD, encoding="utf-8")
+    if old_supersedes != new_path:
+        (root / old_supersedes).write_text(RECORD, encoding="utf-8")
+
+    if refuse:
+        with pytest.raises(KbError, match="OLD already supersedes NEW"):
+            record.run(["supersede", old_path, new_path])
+        assert (root / old_path).read_text(encoding="utf-8") == old_text
+        assert (root / new_path).read_text(encoding="utf-8") == RECORD
+    else:
+        assert record.run(["supersede", old_path, new_path]) == 0
+        updated_old = model.parse_front_matter(old_path, (root / old_path).read_text())
+        assert updated_old.scalar("superseded_by") == new_path
+
+
 @pytest.mark.parametrize("fail_path", [OLD, NEW])
 def test_supersede_writes_old_first_and_restores_it_if_new_fails(
     root: Path, monkeypatch: pytest.MonkeyPatch, fail_path: str
@@ -261,7 +292,7 @@ def test_supersede_writes_old_first_and_restores_it_if_new_fails(
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_supersede_checks_only_the_new_path_in_head(
+def test_supersede_does_not_read_unrelated_git_blobs(
     root: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
 ) -> None:
     if committed:
@@ -271,62 +302,86 @@ def test_supersede_checks_only_the_new_path_in_head(
     start_batch()
     if not committed:
         (root / NEW).write_text(RECORD, encoding="utf-8")
-    calls = git_fakes.install(monkeypatch)
+    blob_reads: list[tuple[str, ...]] = []
+    real_run = git_module.run
+    real_run_bytes = git_module.run_bytes
 
-    def unexpected(*args: object) -> None:
-        pytest.fail("loaded the entire HEAD snapshot")
+    def run(root_arg: Path, *words: str, **keywords: Any) -> subprocess.CompletedProcess[str]:
+        if words and words[0] in {"cat-file", "show"}:
+            blob_reads.append(words)
+        return real_run(root_arg, *words, **keywords)
 
-    monkeypatch.setattr(snapshot, "read_head", unexpected)
+    def run_bytes(
+        root_arg: Path, *words: str, **keywords: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        if words and words[0] in {"cat-file", "show"}:
+            blob_reads.append(words)
+        return real_run_bytes(root_arg, *words, **keywords)
+
+    monkeypatch.setattr(git_module, "run", run)
+    monkeypatch.setattr(git_module, "run_bytes", run_bytes)
     if committed:
         with pytest.raises(KbError, match="NEW must be added in the same batch"):
             record.run(["supersede", OLD, NEW])
     else:
         assert record.run(["supersede", OLD, NEW]) == 0
-    tree_queries = [words for words in calls.calls if "ls-tree" in words]
-    assert tree_queries == [
-        ("--literal-pathspecs", "ls-tree", "-z", git(root, "rev-parse", "HEAD").strip(), "--", NEW)
-    ]
+    assert blob_reads == []
 
 
-@pytest.mark.parametrize(
-    ("directory", "command", "path"),
-    [
-        ("knowledge", "new", "knowledge/sub/page.md"),
-        ("sources", "record", f"sources/{DATE}-research.md"),
-    ],
-)
-def test_page_and_record_use_the_shared_writer_and_content_path(
-    root: Path, monkeypatch: pytest.MonkeyPatch, directory: str, command: str, path: str
+@pytest.mark.parametrize("command", ["page", "record"])
+def test_page_and_record_commands_keep_their_success_output(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
 ) -> None:
     start_batch()
-    stdin(monkeypatch, b"Body.")
-    calls: list[tuple[str, str]] = []
-    real_repository = writer.repository
-
-    @contextmanager
-    def repository(spec: Spec, who: str) -> Iterator[writer.Writer]:
-        calls.append(("writer", who))
-        with real_repository(spec, who) as target:
-            yield target
-
-    def scan(git_directory: Path, who: str, text: str) -> list[tuple[str, int]]:
-        assert git_directory == root / ".git"
-        assert text
-        calls.append(("scan", who))
-        return []
-
-    monkeypatch.setattr(writer, "repository", repository)
-    monkeypatch.setattr(secrets, "supplied_findings", scan)
-
-    if directory == "knowledge":
+    capsys.readouterr()
+    if command == "page":
+        path = "knowledge/sub/page.md"
         assert page.run_new([path, "--template", "page", "--title", "Page"]) == 0
+        expected = (
+            f"Created: {path}\n"
+            "Warning: unfinished page template placeholder. Replace the lead before publishing.\n"
+        )
     else:
+        stdin(monkeypatch, b"Body.")
+        path = f"sources/{DATE}-research.md"
         assert record.run(add_words()) == 0
+        expected = f"Added: {path}\n"
 
-    assert calls[0] == ("writer", command)
-    assert all(call == ("scan", command) for call in calls[1:])
-    assert len(calls) == (2 if directory == "knowledge" else 3)
-    assert articles.page_path(root, path, command, directory).is_file()
+    assert capsys.readouterr().out == expected
+    assert (root / path).is_file()
+
+
+@pytest.mark.parametrize("command", ["page", "record"])
+def test_page_and_record_commands_refuse_secret_findings_with_field_lines(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    start_batch()
+    monkeypatch.setattr(
+        secrets,
+        "supplied_findings",
+        lambda _directory, _command, _text: [("Fixture detector", 2)],
+    )
+
+    if command == "page":
+        with pytest.raises(
+            KbError,
+            match=r"new: possible secret \(Fixture detector\) in page metadata line 2",
+        ):
+            page.run_new(["knowledge/sub/page.md", "--template", "page", "--title", "Page"])
+        assert not (root / "knowledge/sub/page.md").exists()
+    else:
+        stdin(monkeypatch, b"Body.")
+        with pytest.raises(
+            KbError,
+            match=(r"record: refused: possible secret \(Fixture detector\) in metadata line 2"),
+        ):
+            record.run(add_words())
+        assert sorted((root / "sources").iterdir()) == [root / OLD]
 
 
 @pytest.mark.parametrize("parent_symlink", [False, True])

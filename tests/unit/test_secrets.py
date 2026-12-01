@@ -13,6 +13,33 @@ from kb import secrets
 SECRET_LINE = 'password = "hunter2hunter2"'
 
 
+@pytest.mark.parametrize(
+    ("findings", "field", "expected"),
+    [
+        pytest.param(
+            [("Secret Keyword", 3)],
+            "body",
+            ["possible secret (Secret Keyword) in body line 3"],
+            id="body-relative-line",
+        ),
+        pytest.param(
+            [("Secret Keyword", 2), ("Private Key", 4)],
+            "page metadata",
+            [
+                "possible secret (Secret Keyword) in page metadata line 2",
+                "possible secret (Private Key) in page metadata line 4",
+            ],
+            id="multiple-fields-and-findings",
+        ),
+        pytest.param([], "metadata", [], id="no-findings"),
+    ],
+)
+def test_findings_name_the_field_and_supplied_text_lines(
+    findings: list[tuple[str, int]], field: str, expected: list[str]
+) -> None:
+    assert secrets.format_findings(findings, field) == expected
+
+
 class Blocked(BaseException):
     """Raised by a recording socket. It is not an Exception, so no handler can absorb it."""
 

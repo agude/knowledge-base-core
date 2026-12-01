@@ -1,10 +1,11 @@
 """Read publication files from the worktree or the effective Git index."""
 
 import stat
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Protocol
+from urllib.parse import quote
 
 from kb import commit, corpus, git, git_paths
 from kb.content_paths import fixed_directory
@@ -17,6 +18,7 @@ class Content(Protocol):
     """The file operations needed by publication validation."""
 
     def markdown_files(self, under: str = "knowledge") -> list[str]: ...
+    def matching_markdown(self, targets: Collection[str]) -> list[str]: ...
     def resolve(self, path: str) -> str: ...
     def is_file(self, path: str) -> bool: ...
     def read_bytes(self, path: str) -> bytes: ...
@@ -31,6 +33,16 @@ class Worktree:
 
     def markdown_files(self, under: str = "knowledge") -> list[str]:
         return corpus.markdown_files(self.root, under)
+
+    def matching_markdown(self, targets: Collection[str]) -> list[str]:
+        needles = _search_needles(targets)
+        aliases = _symlink_aliases(self.root, targets)
+        needles = tuple(sorted(set(needles) | set(_search_needles(aliases))))
+        return [
+            path
+            for path in self.markdown_files(".")
+            if any(needle in self.read_bytes(path) for needle in needles)
+        ]
 
     def resolve(self, path: str) -> str:
         return (self.root / path).resolve().relative_to(self.root).as_posix()
@@ -63,6 +75,12 @@ class GitFiles:
 
     root: Path
     files: Mapping[str, tuple[str, bytes]]
+    object_ids: Mapping[str, bytes] = field(default_factory=dict)
+    indexed: bool = False
+    treeish: str | None = None
+    command: str = "hook"
+    path_prefix: str = ""
+    _object_cache: dict[bytes, bytes] = field(default_factory=dict, compare=False)
 
     def markdown_files(self, under: str = "knowledge") -> list[str]:
         prefix = "" if under in {"", "."} else under.rstrip("/") + "/"
@@ -71,8 +89,55 @@ class GitFiles:
             for path in self.files
             if (not prefix or path.startswith(prefix))
             and path.endswith(".md")
+            and self.files[path][0] != "160000"
             and not any(part.startswith(".") for part in PurePosixPath(path).parts)
         )
+
+    def matching_markdown(self, targets: Collection[str]) -> list[str]:
+        """Find Markdown files that may refer to one of the target basenames."""
+        aliases = {
+            path
+            for path, (mode, _) in self.files.items()
+            if mode == "120000" and _resolves_to(self, path, targets)
+        }
+        search_targets = set(targets) | aliases
+        if not self.indexed and self.treeish is None:
+            return [
+                path
+                for path in self.markdown_files(".")
+                if any(
+                    needle in self.read_bytes(path) for needle in _search_needles(search_targets)
+                )
+            ]
+
+        matches: set[str] = set()
+        for needle in _search_needles(search_targets):
+            command = [
+                "grep",
+                "--text",
+                "--full-name",
+                "-l",
+                "-z",
+                "-F",
+                "-e",
+                needle.decode("utf-8"),
+            ]
+            if self.indexed:
+                command.append("--cached")
+            else:
+                command.append(self.treeish or "")
+            result = git.run_bytes(self.root, *command, "--", ".")
+            if result.returncode not in {0, 1}:
+                detail = result.stderr.decode("utf-8", errors="replace").rstrip("\n")
+                raise KbError(f"{self.command}: cannot search publication snapshot: {detail}")
+            matches.update(
+                git_paths.to_content_path(self._grep_path(path), self.path_prefix)
+                for path in result.stdout.split(b"\0")
+                if path
+            )
+
+        markdown = set(self.markdown_files("."))
+        return sorted(matches & markdown)
 
     def resolve(self, path: str) -> str:
         pending = list(PurePosixPath(path).parts)
@@ -96,7 +161,7 @@ class GitFiles:
             followed += 1
             if followed > 40:
                 raise ValueError("article symlink cycle")
-            target = Path(entry[1].decode("utf-8")).as_posix()
+            target = Path(self._blob("/".join(resolved), entry[1]).decode("utf-8")).as_posix()
             resolved.pop()
             if Path(target).is_absolute():
                 try:
@@ -108,20 +173,41 @@ class GitFiles:
         return "/".join(resolved)
 
     def entry(self, path: str) -> tuple[str, bytes] | None:
-        return self.files.get(path)
+        entry = self.files.get(path)
+        if entry is None:
+            return None
+        return entry[0], self._blob(path, entry[1])
 
     def is_file(self, path: str) -> bool:
-        entry = self.entry(self.resolve(path))
+        entry = self.files.get(self.resolve(path))
         return entry is not None and entry[0] in REGULAR_MODES
 
     def read_bytes(self, path: str) -> bytes:
         resolved = self.resolve(path)
-        if resolved not in self.files:
+        entry = self.entry(resolved)
+        if entry is None:
             raise FileNotFoundError(path)
-        return self.files[resolved][1]
+        return entry[1]
+
+    def _blob(self, path: str, contents: bytes) -> bytes:
+        object_id = self.object_ids.get(path)
+        if object_id is None:
+            return contents
+        if object_id not in self._object_cache:
+            result = git.run_bytes(self.root, "cat-file", "blob", object_id.decode("ascii"))
+            if result.returncode:
+                raise KbError(f"{self.command}: cannot read snapshot blob for {path}")
+            self._object_cache[object_id] = result.stdout
+        return self._object_cache[object_id]
+
+    def _grep_path(self, path: bytes) -> str:
+        """Remove Git grep's treeish prefix from a full repository-relative path."""
+        decoded = path.decode("utf-8")
+        prefix = f"{self.treeish}:" if self.treeish is not None else None
+        return decoded.removeprefix(prefix) if prefix is not None else decoded
 
 
-def read_index(root: Path) -> GitFiles:
+def read_index(root: Path, *, lazy: bool = False) -> GitFiles:
     """Read indexed blobs without checkout filters, honoring Git's GIT_INDEX_FILE."""
     prefix = git_paths.repository_prefix(root, "hook")
     listing = git.run_bytes(root, "ls-files", "--stage", "--full-name", "-z", "--", ".")
@@ -137,16 +223,31 @@ def read_index(root: Path) -> GitFiles:
             raise KbError("hook: cannot validate an unmerged index")
         path = git_paths.to_content_path(name.decode("utf-8"), prefix)
         entries.append((path, raw_mode.decode("ascii"), object_id))
-    return _read_blobs(root, entries, "hook")
+    if lazy:
+        return _lazy_files(root, entries, "hook", indexed=True, path_prefix=prefix)
+    return _read_blobs(root, entries, "hook", indexed=True, path_prefix=prefix)
 
 
-def read_head(root: Path, command: str) -> GitFiles:
+def index_paths(root: Path, command: str = "hook") -> frozenset[str]:
+    """List indexed content paths without reading any blob data."""
+    prefix = git_paths.repository_prefix(root, command)
+    listing = git.run_bytes(root, "ls-files", "--cached", "--full-name", "-z", "--", ".")
+    if listing.returncode:
+        raise KbError(f"{command}: cannot read the effective index")
+    return frozenset(
+        git_paths.to_content_path(name.decode("utf-8"), prefix)
+        for name in listing.stdout.split(b"\0")
+        if name
+    )
+
+
+def read_head(root: Path, command: str, *, lazy: bool = False) -> GitFiles:
     """Read the committed baseline; an unborn branch has an empty snapshot."""
     head, error = commit.read_head(root, allow_unborn=True)
     if error is not None:
         raise KbError(f"{command}: cannot read publication baseline HEAD")
     if head is None:
-        return GitFiles(root, {})
+        return GitFiles(root, {}, command=command)
     prefix = git_paths.repository_prefix(root, command)
     listing = git.run_bytes(
         root,
@@ -170,10 +271,20 @@ def read_head(root: Path, command: str) -> GitFiles:
         if kind in {b"blob", b"commit"}:
             path = git_paths.to_content_path(name.decode("utf-8"), prefix)
             entries.append((path, mode.decode("ascii"), object_id))
-    return _read_blobs(root, entries, command)
+    if lazy:
+        return _lazy_files(root, entries, command, treeish=head, path_prefix=prefix)
+    return _read_blobs(root, entries, command, treeish=head, path_prefix=prefix)
 
 
-def _read_blobs(root: Path, entries: list[tuple[str, str, bytes]], command: str) -> GitFiles:
+def _read_blobs(
+    root: Path,
+    entries: list[tuple[str, str, bytes]],
+    command: str,
+    *,
+    indexed: bool = False,
+    treeish: str | None = None,
+    path_prefix: str = "",
+) -> GitFiles:
     """Read exact blob bytes shared by index and committed-tree snapshots."""
     result = git.run_bytes(
         root,
@@ -199,4 +310,67 @@ def _read_blobs(root: Path, entries: list[tuple[str, str, bytes]], command: str)
         offset = end + 1
         files[path] = mode, result.stdout[offset : offset + size]
         offset += size + 1
-    return GitFiles(root, files)
+    return GitFiles(
+        root,
+        files,
+        indexed=indexed,
+        treeish=treeish,
+        command=command,
+        path_prefix=path_prefix,
+    )
+
+
+def _lazy_files(
+    root: Path,
+    entries: list[tuple[str, str, bytes]],
+    command: str,
+    *,
+    indexed: bool = False,
+    treeish: str | None = None,
+    path_prefix: str = "",
+) -> GitFiles:
+    """Keep snapshot paths and modes, fetching blob bytes only when a caller reads them."""
+    files = {path: (mode, b"") for path, mode, _ in entries}
+    object_ids = {path: object_id for path, mode, object_id in entries if mode != "160000"}
+    return GitFiles(
+        root,
+        files,
+        object_ids,
+        indexed=indexed,
+        treeish=treeish,
+        command=command,
+        path_prefix=path_prefix,
+    )
+
+
+def _search_needles(targets: Collection[str]) -> tuple[bytes, ...]:
+    """Return literal and URL-encoded basenames that Markdown links may contain."""
+    needles: set[bytes] = set()
+    for target in targets:
+        basename = PurePosixPath(target).name
+        if not basename:
+            continue
+        needles.add(basename.encode("utf-8"))
+        needles.add(quote(basename, safe="").encode("ascii"))
+    return tuple(sorted(needles))
+
+
+def _resolves_to(content: GitFiles, path: str, targets: Collection[str]) -> bool:
+    try:
+        return content.resolve(path) in targets
+    except ValueError:
+        return False
+
+
+def _symlink_aliases(root: Path, targets: Collection[str]) -> set[str]:
+    aliases: set[str] = set()
+    for path in root.rglob("*"):
+        if not path.is_symlink():
+            continue
+        try:
+            resolved = path.resolve().relative_to(root).as_posix()
+        except (OSError, ValueError):
+            continue
+        if resolved in targets:
+            aliases.add(path.relative_to(root).as_posix())
+    return aliases

@@ -170,6 +170,8 @@ def _supersede(root: Path, git_directory: Path, old_word: str, new_word: str) ->
     new_document = model.parse_front_matter(new_path, new_article.text)
     if not old_document.front_matter_closed or not new_document.front_matter_closed:
         raise KbError(f"{WHO}: both records need closed front matter")
+    if source_records.record_link(old_document, "supersedes") == new_path:
+        raise KbError(f"{WHO}: OLD already supersedes NEW: {old_path} -> {new_path}")
     if "superseded_by" in old_document.front:
         raise KbError(f"{WHO}: OLD already has superseded_by: {old_path}")
     # A chain from NEW can only start if NEW already has a replacement.
@@ -245,7 +247,6 @@ def _scan(directory: Path, text: str, field: str) -> None:
     findings = secrets.supplied_findings(directory, WHO, text)
     if findings:
         lines = [
-            f"{WHO}: refused: possible secret ({kind}) in {field} line {line}"
-            for kind, line in findings
+            f"{WHO}: refused: {finding}" for finding in secrets.format_findings(findings, field)
         ]
         raise KbError("\n".join([*lines, "record: remove or redact it, then run kb record again"]))

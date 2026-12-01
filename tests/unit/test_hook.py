@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import lint, publish
+from kb import lint, publish, snapshot
 from kb.commands import hook
 from kb.context import Context
 from kb.errors import KbError
@@ -68,6 +68,24 @@ def test_a_commit_without_knowledge_changes_exits_silently(
 
     assert hook.pre_commit(root, NOW) == 0
     assert capsys.readouterr().err == ""
+
+
+def test_pending_to_archived_move_skips_publication_snapshot_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = "observations/pending/item.md"
+    archived = "observations/archived/item.md"
+    root = repo(tmp_path / "content", {pending: b"Observation.\n"})
+    (root / archived).parent.mkdir(parents=True)
+    (root / pending).rename(root / archived)
+    git(root, "add", "--all")
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("pending-to-archived move loaded publication blobs")
+
+    monkeypatch.setattr(snapshot, "read_index", unexpected)
+
+    assert hook.pre_commit(root, NOW) == 0
 
 
 @pytest.mark.parametrize(

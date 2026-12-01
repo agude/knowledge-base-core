@@ -54,16 +54,25 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
     """Validate and stamp the staged change set for the commit Git is about to make."""
     changes = _staged_changes(root)
     articles = publish.changed_articles(changes)
-    if not publish.needs_validation(changes):
+    vanished = publish.vanished_paths(changes)
+    indexed_paths = (
+        snapshot.index_paths(root)
+        if any(path.startswith("observations/pending/") for path in vanished)
+        else frozenset()
+    )
+    if not publish.needs_validation(changes, indexed_paths):
         return 0
-    content = snapshot.read_index(root)
+    content = snapshot.read_index(root, lazy=not articles)
     unstaged = _unstaged_articles(root, articles, content)
     if unstaged:
         for relpath in unstaged:
             _say(f"{relpath} has unstaged changes; stage or discard the unstaged changes")
         return 1
     verdict = publish.validate(
-        root, changes, content=content, baseline=snapshot.read_head(root, WHO)
+        root,
+        changes,
+        content=content,
+        baseline=snapshot.read_head(root, WHO, lazy=not articles),
     )
     for finding in verdict.warnings:
         _say(str(finding))

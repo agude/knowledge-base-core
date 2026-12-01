@@ -1,12 +1,17 @@
 """Pure publication rules and the validation they classify."""
 
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from kb import curation, lint, model, publish, snapshot
+from kb import git as git_module
+
+from .test_hook import git, repo
 
 ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
 
@@ -69,6 +74,44 @@ def test_validation_is_needed_for_published_content_or_vanished_paths(
     change: publish.Change, validate: bool
 ) -> None:
     assert publish.needs_validation([change]) is validate
+
+
+@pytest.mark.parametrize(
+    ("changes", "indexed_paths", "validate"),
+    [
+        pytest.param(
+            [
+                publish.Change("D", "observations/pending/item.md"),
+                publish.Change("A", "observations/archived/item.md"),
+            ],
+            {"observations/archived/item.md"},
+            False,
+            id="staged-pending-to-archived-move",
+        ),
+        pytest.param(
+            [publish.Change("D", "observations/pending/item.md")],
+            {"observations/archived/item.md"},
+            False,
+            id="archived-counterpart-already-indexed",
+        ),
+        pytest.param(
+            [publish.Change("D", "observations/pending/item.md")],
+            {"observations/archived/other.md"},
+            True,
+            id="different-archived-counterpart",
+        ),
+        pytest.param(
+            [publish.Change("D", "observations/pending/item.md")],
+            set(),
+            True,
+            id="no-archived-counterpart",
+        ),
+    ],
+)
+def test_pending_observation_removal_skips_validation_only_with_indexed_archive(
+    changes: list[publish.Change], indexed_paths: set[str], validate: bool
+) -> None:
+    assert publish.needs_validation(changes, indexed_paths) is validate
 
 
 def test_classification_blocks_changed_articles_and_removed_targets_only() -> None:
@@ -137,6 +180,106 @@ def test_validate_blocks_an_unchanged_reference_to_a_deleted_article(tmp_path: P
     assert verdict.preexisting == ()
 
 
+@pytest.mark.parametrize(
+    ("reference", "blocked"),
+    [
+        pytest.param("See [question](../questions/open/question.md).", True, id="paragraph"),
+        pytest.param(
+            "- Outer\n  - [question](../questions/open/question.md)",
+            True,
+            id="nested-list",
+        ),
+        pytest.param(
+            "| Question |\n| --- |\n| [question](../questions/open/question.md) |",
+            True,
+            id="table",
+        ),
+        pytest.param("```md\n[example](../questions/open/question.md)\n```", False, id="code"),
+        pytest.param(
+            "Dr. Smith cited [question](../questions/open/question.md), e.g. in notes.\r\n",
+            True,
+            id="abbreviation-and-crlf",
+        ),
+    ],
+)
+def test_vanished_reference_scan_parses_only_git_grep_candidates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference: str,
+    blocked: bool,
+) -> None:
+    question = "questions/open/question.md"
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/referrer.md": ((ARTICLE + "\n" + reference + "\n").encode()),
+            "knowledge/unrelated.md": ARTICLE.replace("Backups", "Unrelated").encode(),
+            question: b"Question.\n",
+        },
+    )
+    (root / question).unlink()
+    git(root, "add", "--all")
+    index = snapshot.read_index(root, lazy=True)
+    baseline = snapshot.read_head(root, "hook", lazy=True)
+    parsed: list[str] = []
+    blob_reads: list[str] = []
+    real_parse = model.parse
+    real_run_bytes = git_module.run_bytes
+
+    def parse(path: str, text: str) -> model.Document:
+        parsed.append(path)
+        return real_parse(path, text)
+
+    def run_bytes(
+        root_arg: Path, *words: str, **keywords: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        if words[:2] == ("cat-file", "blob"):
+            blob_reads.append(words[2])
+        return real_run_bytes(root_arg, *words, **keywords)
+
+    monkeypatch.setattr(model, "parse", parse)
+    monkeypatch.setattr(git_module, "run_bytes", run_bytes)
+    verdict = publish.validate(
+        root, [publish.Change("D", question)], content=index, baseline=baseline
+    )
+
+    assert bool(verdict.blocking) is blocked
+    assert [finding.target for finding in verdict.blocking] == ([question] if blocked else [])
+    assert "knowledge/referrer.md" in parsed
+    assert "knowledge/unrelated.md" not in parsed
+    unrelated_blob = git(root, "rev-parse", "HEAD:knowledge/unrelated.md").strip()
+    assert unrelated_blob not in blob_reads
+
+
+def test_vanished_reference_scan_finds_links_through_symlink_aliases(
+    tmp_path: Path,
+) -> None:
+    target = "sources/target.md"
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/referrer.md": (ARTICLE + "\nSee [source](../sources/alias.md).\n").encode(),
+            target: b"Source record.\n",
+        },
+    )
+    (root / "sources/alias.md").symlink_to("target.md")
+    git(root, "add", "--", "sources/alias.md")
+    git(root, "commit", "-qm", "Add source alias")
+    (root / target).unlink()
+    git(root, "add", "--all")
+    index = snapshot.read_index(root, lazy=True)
+    baseline = snapshot.read_head(root, "hook", lazy=True)
+
+    verdict = publish.validate(
+        root, [publish.Change("D", target)], content=index, baseline=baseline
+    )
+
+    assert any(
+        finding.path == "knowledge/referrer.md" and finding.target == target
+        for finding in verdict.blocking
+    )
+
+
 def test_validate_warns_about_legacy_sources_in_changed_articles(tmp_path: Path) -> None:
     text = ARTICLE.replace("\n---\n", "\nsources:\n  - sources/gone.txt\n---\n", 1)
     _write(tmp_path, "knowledge/a.md", text)
@@ -200,6 +343,39 @@ def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> 
             None,
             id="add",
         ),
+        pytest.param(
+            publish.Change("A", "sources/new.md"),
+            lambda previous: {
+                "sources/new.md": (
+                    "100644",
+                    model.edit_front_matter(
+                        model.edit_front_matter(previous, "supersedes", "sources/other.md"),
+                        "superseded_by",
+                        "sources/other.md",
+                    ).encode(),
+                ),
+                "sources/other.md": ("100644", previous.encode()),
+            },
+            "V5: supersedes and superseded_by must not name the same record",
+            id="mutual-supersede-cycle",
+        ),
+        pytest.param(
+            publish.Change("A", "sources/new.md"),
+            lambda previous: {
+                "sources/new.md": (
+                    "100644",
+                    model.edit_front_matter(
+                        model.edit_front_matter(previous, "supersedes", "sources/other.md"),
+                        "superseded_by",
+                        "sources/replacement.md",
+                    ).encode(),
+                ),
+                "sources/other.md": ("100644", previous.encode()),
+                "sources/replacement.md": ("100644", previous.encode()),
+            },
+            None,
+            id="different-supersede-targets",
+        ),
     ],
 )
 def test_validate_enforces_v5_for_source_only_publications(
@@ -241,6 +417,33 @@ def test_validate_refuses_a_source_type_change(tmp_path: Path) -> None:
     assert [finding.message for finding in verdict.blocking] == [
         "V5: existing source records allow only adding superseded_by"
     ]
+
+
+@pytest.mark.parametrize(
+    ("current_mode", "blocked"),
+    [
+        pytest.param("120000", True, id="symlink"),
+        pytest.param("160000", True, id="gitlink"),
+        pytest.param("100644", False, id="regular-file"),
+        pytest.param("100755", False, id="executable-regular-file"),
+    ],
+)
+def test_validate_checks_non_markdown_source_type_changes_are_regular_files(
+    tmp_path: Path, current_mode: str, blocked: bool
+) -> None:
+    baseline = snapshot.GitFiles(tmp_path, {"sources/.gitkeep": ("100644", b"")})
+    current = snapshot.GitFiles(tmp_path, {"sources/.gitkeep": (current_mode, b"../other")})
+
+    verdict = publish.validate(
+        tmp_path,
+        [publish.Change("T", "sources/.gitkeep")],
+        content=current,
+        baseline=baseline,
+    )
+
+    assert [finding.message for finding in verdict.blocking] == (
+        ["V5: source entries must be regular files"] if blocked else []
+    )
 
 
 @pytest.mark.parametrize(

@@ -276,8 +276,9 @@ the body by body line number.
 `record supersede OLD NEW` adds `superseded_by: sources/NEW.md` to OLD and
 `supersedes: sources/OLD.md` to NEW. Use full paths under `sources/` or
 filenames in that directory. NEW must be added in the same batch and have
-no `superseded_by` field. `kb read` shows the record's date, origin, and any
-replacement in the header. `kb recall` marks records with a replacement.
+no `superseded_by` field. OLD must not already have `supersedes` pointing to
+NEW. `kb read` shows the record's date, origin, and any replacement in the
+header. `kb recall` marks records with a replacement.
 
 Add records to an open observation batch when they belong to that work.
 Otherwise, start a page batch for the associated knowledge page. `kb curate
@@ -902,10 +903,13 @@ three-line script that calls this command by its absolute path. See
   question contexts and conflict targets and claim sources against the staged
   snapshot, check references to removed paths, and allow an open question to
   move to its resolved path.
-- New source entries must be regular files. New Markdown records under
-  `sources/` need closed front matter with `title`, `date`, `origin`, and
-  `synced`. Use YYYY-MM-DD for both dates. A `supersedes` or `superseded_by` value must name another
-  regular Markdown record in the staged snapshot.
+- New source entries must be regular files. A type change to a symlink is
+  rejected for any `sources/` path, including non-Markdown entries such as
+  `.gitkeep`. New Markdown records under `sources/` need closed front matter
+  with `title`, `date`, `origin`, and `synced`. Use YYYY-MM-DD for both dates.
+  A `supersedes` or `superseded_by` value must name another regular Markdown
+  record in the staged snapshot. A new record cannot name the same record in
+  both fields.
 - V5 permits one change to an existing Markdown record. Add a
   `superseded_by` field with a literal, unquoted `sources/*.md` path.
   Changes to body, mode, and other metadata, as well as deletions and

@@ -118,11 +118,18 @@ def vanished_paths(changes: Iterable[Change]) -> frozenset[str]:
     return frozenset(found)
 
 
-def needs_validation(changes: Sequence[Change]) -> bool:
+def needs_validation(
+    changes: Sequence[Change], indexed_paths: frozenset[str] | set[str] = frozenset()
+) -> bool:
     """Whether a change requires article, source, or removed-target checks."""
-    return bool(vanished_paths(changes)) or _touches(
-        changes, (f"{ARTICLES}/", f"{SOURCES}/", "questions/")
+    vanished = vanished_paths(changes)
+    unresolved = frozenset(
+        path
+        for path in vanished
+        if not path.startswith("observations/pending/")
+        or path.replace("observations/pending/", "observations/archived/", 1) not in indexed_paths
     )
+    return bool(unresolved) or _touches(changes, (f"{ARTICLES}/", f"{SOURCES}/", "questions/"))
 
 
 def _touches(changes: Sequence[Change], prefixes: tuple[str, ...]) -> bool:
@@ -186,9 +193,7 @@ def validate(
         blocking = _vanished_findings(root, content, baseline, vanished - resolved)
         question_findings = lint.question_findings(root, content=content)
         baseline_invalid = (
-            None
-            if baseline is None
-            else _invalid_references(root, baseline, _read_documents(baseline))
+            None if baseline is None else _invalid_question_references(root, baseline)
         )
         question_verdict = classify(
             question_findings,
@@ -273,7 +278,9 @@ def _source_changes(changes: Sequence[Change]) -> Iterable[tuple[str, str]]:
             yield "D", change.old_path
         if change.status in {"A", "C", "R"} and change.path.startswith(f"{SOURCES}/"):
             yield "A", change.path
-        if change.status in {"M", "D", "T"} and source_records.is_record(change.path):
+        if change.status in {"M", "D"} and source_records.is_record(change.path):
+            yield change.status, change.path
+        if change.status == "T" and change.path.startswith(f"{SOURCES}/"):
             yield change.status, change.path
 
 
@@ -289,6 +296,15 @@ def v5_findings(
                 problems = ["new source entries must be regular files"]
             elif source_records.is_record(path):
                 problems = source_records.added_problems(path, entry[1], index)
+            else:
+                problems = []
+        elif status == "T":
+            entry = index.entry(path)
+            if entry is None or entry[0] not in snapshot.REGULAR_MODES:
+                problems = ["source entries must be regular files"]
+            elif source_records.is_record(path):
+                problem = _existing_source_problem(status, path, index, baseline)
+                problems = [problem] if problem is not None else []
             else:
                 problems = []
         else:
@@ -331,7 +347,7 @@ def _vanished_findings(
 ) -> tuple[lint.Finding, ...]:
     if not vanished:
         return ()
-    documents = _read_documents(content)
+    documents = _read_documents(content, content.matching_markdown(vanished))
     findings = [
         finding
         for document in list(documents.values())
@@ -347,15 +363,22 @@ def _vanished_findings(
             previous_targets.add(baseline.resolve(path))
         except ValueError:
             continue
+    previous_documents = _read_documents(baseline, baseline.matching_markdown(previous_targets))
     previous = _invalid_references(
-        root, baseline, _read_documents(baseline), targets=frozenset(previous_targets)
+        root,
+        baseline,
+        previous_documents,
+        targets=frozenset(previous_targets),
+        include_questions=False,
     )
     return classify(findings, frozenset(), vanished, previously_invalid=previous).blocking
 
 
-def _read_documents(content: snapshot.Content) -> dict[str, model.Document]:
+def _read_documents(
+    content: snapshot.Content, paths: Iterable[str] | None = None
+) -> dict[str, model.Document]:
     documents: dict[str, model.Document] = {}
-    for path in content.markdown_files():
+    for path in content.markdown_files() if paths is None else paths:
         try:
             raw = content.read_bytes(path)
         except (ValueError, OSError):
@@ -370,6 +393,7 @@ def _invalid_references(
     documents: dict[str, model.Document],
     *,
     targets: frozenset[str] | None = None,
+    include_questions: bool = True,
 ) -> frozenset[tuple[str, str, str]]:
     """Identify invalid baseline references independently of line numbers or error wording."""
     invalid: set[tuple[str, str, str]] = set()
@@ -380,11 +404,23 @@ def _invalid_references(
             if finding.reference is not None:
                 kind, destination = finding.reference
                 invalid.add((finding.path, kind, destination))
-    for finding in lint.question_findings(root, content=content):
-        if finding.reference is not None:
-            kind, destination = finding.reference
-            invalid.add((finding.path, kind, destination))
+    if include_questions:
+        for finding in lint.question_findings(root, content=content):
+            if finding.reference is not None:
+                kind, destination = finding.reference
+                invalid.add((finding.path, kind, destination))
     return frozenset(invalid)
+
+
+def _invalid_question_references(
+    root: Path, content: snapshot.Content
+) -> frozenset[tuple[str, str, str]]:
+    """Identify invalid question references without scanning unrelated article links."""
+    return frozenset(
+        (finding.path, *finding.reference)
+        for finding in lint.question_findings(root, content=content)
+        if finding.reference is not None
+    )
 
 
 def render_message(

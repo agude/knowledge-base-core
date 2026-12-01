@@ -17,6 +17,11 @@ def supplied_findings(git_directory: Path, command: str, text: str) -> list[tupl
     return findings(scratch.shared_directory(git_directory, command), text)
 
 
+def format_findings(findings: list[tuple[str, int]], field: str) -> list[str]:
+    """Format detector findings with their field and supplied-text line numbers."""
+    return [f"possible secret ({detector}) in {field} line {line}" for detector, line in findings]
+
+
 def preflight_findings(command: str, text: str) -> list[tuple[str, int]]:
     """Scan supplied text before path validation without creating Git scratch state."""
     with TemporaryDirectory(prefix=f"kb-{command}-scan-") as directory:

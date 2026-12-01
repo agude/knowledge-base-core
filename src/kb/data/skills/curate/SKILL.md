@@ -69,13 +69,16 @@ text before taking the writer lock. Use `--file PATH` to read from a file.
 `record supersede OLD NEW` adds `superseded_by: sources/NEW.md` to OLD and
 `supersedes: sources/OLD.md` to NEW. Use full content-relative paths or
 filenames under `sources/`. NEW must have been added in the same batch
-and have no `superseded_by` field. The hook and finish check V5 against
+and have no `superseded_by` field. OLD must not already have `supersedes`
+pointing to NEW. The hook and finish check V5 against
 the staged snapshot. Existing Markdown records allow only a new
 `superseded_by` field pointing to another regular staged Markdown record
 under `sources/`. Use the literal path without quotes or comments.
 Hand-added Markdown records need closed front matter and all four fields
 written by `record add`. Use YYYY-MM-DD for both dates. A `supersedes`
-backlink must resolve.
+backlink must resolve. A new record cannot name the same record in both
+`supersedes` and `superseded_by`. Type changes to symlinks are rejected for
+all paths under `sources/`, including non-Markdown entries.
 
 To correct a record added in the latest commit, verify that the commit
 has never been pushed and that the index has no unrelated changes. Run
