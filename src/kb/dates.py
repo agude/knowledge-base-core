@@ -9,6 +9,7 @@ from itertools import groupby
 from kb.errors import KbError
 
 ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_LEADING_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\w-])")
 _MONTH = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
@@ -81,6 +82,12 @@ def parse_date(text: str) -> date | None:
         return date.fromisoformat(text)
     except ValueError:
         return None
+
+
+def leading_date(text: str) -> date | None:
+    """Parse a leading YYYY-MM-DD date followed by a nonword, nonhyphen, or end."""
+    match = _LEADING_DATE.match(text)
+    return None if match is None else parse_date(match[0])
 
 
 def parse_aware(text: str) -> datetime | None:

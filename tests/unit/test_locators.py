@@ -29,6 +29,27 @@ def test_parse_locator_splits_at_the_first_hash(text: str, path: str, fragment: 
     assert locators.parse_locator(text) == locators.Locator(path, fragment)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "observations/pending/20261201T000000-a1b2c3d4.md#2",
+            "observations/archived/20261201T000000-a1b2c3d4.md#2",
+        ),
+        (
+            "observations/pending/20261201T000000-a1b2c3d4.md",
+            "observations/archived/20261201T000000-a1b2c3d4.md",
+        ),
+        ("observations/archived/already.md#1", None),
+        ("knowledge/page.md", None),
+    ],
+)
+def test_archived_observation_locator_rewrites_only_pending_paths(
+    text: str, expected: str | None
+) -> None:
+    assert locators.archived_observation_locator(text) == expected
+
+
 def test_display_title_prefers_the_title_then_the_h1_then_the_file_name() -> None:
     assert locators.display_title(DOC) == "Doc Title"
     assert locators.display_title(UNTITLED) == "Plain"

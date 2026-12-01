@@ -57,6 +57,15 @@ def parse_locator(text: str) -> Locator:
     return Locator(path, fragment)
 
 
+def archived_observation_locator(text: str) -> str | None:
+    """Rewrite a pending observation locator to its archived path, preserving its fragment."""
+    path, separator, fragment = text.partition("#")
+    if not path.startswith("observations/pending/"):
+        return None
+    archived = "observations/archived/" + path.removeprefix("observations/pending/")
+    return archived + (f"#{fragment}" if separator else "")
+
+
 def lower_heading(heading: str) -> str:
     """Lowercase ASCII letters for matching Markdown heading anchors."""
     return heading.translate(_ASCII_LOWER)

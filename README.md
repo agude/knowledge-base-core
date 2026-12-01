@@ -300,7 +300,8 @@ same checks as links in article prose. `kb read ARTICLE#SECTION` and
 
 V8 checks top-level list items under `## Decisions` and `## History`, including
 items in their H3 subsections. Each item must start with a valid `YYYY-MM-DD`
-date and cite a footnote; nested items are part of their parent entry, and a
+date followed by a nonword, nonhyphen character or the end of the entry. Each
+item must cite a footnote; nested items are part of their parent entry, and a
 reference anywhere in the item satisfies that citation rule. Each sentence
 containing `as of YYYY-MM-DD` must cite a footnote in its Markdown paragraph or
 table cell. Fenced and indented code blocks are skipped. Normal lint and the
@@ -451,7 +452,10 @@ section number, or `top` with `--after` for a new first H2.
   and writes its definition from `TARGET`. Use supersede when a value has
   changed and the old value must remain in History; use `replace` for edits
   that do not preserve a prior value. `ENTRY` starts with a valid `YYYY-MM-DD`
-  date. `NEW_TEXT` is the section body without its heading and must not contain
+  date followed by a nonword, nonhyphen character or the end of the entry. When
+  History already ends in a list, supersede reuses its marker and tight or loose
+  spacing; ordered lists continue with the next number and keep their delimiter.
+  `NEW_TEXT` is the section body without its heading and must not contain
   H1, H2, or H3 headings. Supersede takes a numbered section, refuses `#top`
   and the `## History` section itself, and refuses headings in `ENTRY` or
   `TARGET`. It reuses an existing `LABEL` only when its definition text is

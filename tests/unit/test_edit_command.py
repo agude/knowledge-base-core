@@ -81,6 +81,14 @@ def test_supersede_argument_errors_name_empty_text_and_heading_lines(
         edit._supersede_arguments(values)
 
 
+@pytest.mark.parametrize("history", ["2026-12-01- y", "2026-11-01x y"])
+def test_supersede_rejects_invalid_leading_date_boundaries(history: str) -> None:
+    with pytest.raises(KbError, match="--history must start with a valid YYYY-MM-DD date"):
+        edit._supersede_arguments(
+            {"--text": "Updated", "--history": history, "--cite": "x=Alex, 2026-11-01"}
+        )
+
+
 def test_secret_message_names_supplied_text_and_its_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

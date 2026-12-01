@@ -33,7 +33,7 @@ from kb.args import Spec
 from kb.commands import curate, page
 from kb.context import load
 from kb.errors import KbError
-from kb.locators import NUMBERED, parse_locator
+from kb.locators import NUMBERED, archived_observation_locator, parse_locator
 
 WHO = "edit"
 PLACEMENT = frozenset({"--after", "--before"})
@@ -205,12 +205,7 @@ def _supersede_arguments(values: dict[str, str]) -> SupersedeArguments:
     if _has_heading_line(target):
         raise KbError(f"{WHO}: --cite TARGET must not contain a heading line")
     label = label.casefold()
-    match = dates.ISO_DATE.match(history)
-    if (
-        match is None
-        or dates.parse_date(match[0]) is None
-        or (match.end() < len(history) and history[match.end()] not in " \t:;,.!?-")
-    ):
+    if dates.leading_date(history) is None:
         raise KbError(f"{WHO}: --history must start with a valid YYYY-MM-DD date")
     return SupersedeArguments(text, "supplied text", history, label, target.strip())
 
@@ -230,7 +225,8 @@ def _validate_citation_target(relpath: str, target: str) -> None:
         raw_locator = target[1:-1]
         locator = parse_locator(raw_locator)
         if locator.path.startswith("observations/pending/") and locator.path.endswith(".md"):
-            archived = raw_locator.replace("observations/pending/", "observations/archived/", 1)
+            archived = archived_observation_locator(raw_locator)
+            assert archived is not None
             raise KbError(f"{WHO}: pending footnote observation: {raw_locator}; use {archived}")
         if locator.path.startswith("observations/archived/") and locator.path.endswith(".md"):
             return
@@ -288,14 +284,14 @@ def _run_supersede(
     _scan(git_directory, values.target, source="--cite")
     article = articles.read(root, relpath, WHO)
     try:
-        definition = sections.supersede_definition(article.text, values.label, values.target)
         entry = _history_item(values.history, values.label)
-        edited = sections.edit_with_footnotes(
+        edited = sections.supersede(
             article.text,
-            lambda text: sections.supersede(
-                text, fragment, values.text, entry, values.label, definition
-            ),
-            tight_additions=True,
+            fragment,
+            values.text,
+            entry,
+            values.label,
+            values.target,
         )
     except sections.EditError as error:
         raise KbError(_refusal(relpath, article.text, str(error))) from error

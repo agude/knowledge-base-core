@@ -1,5 +1,6 @@
 """Unit tests for article structure and metadata checks."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,21 @@ def test_v8_ignores_a_list_inside_a_footnote_definition() -> None:
     )
 
 
+def test_v8_skips_history_list_lines_marked_as_footnote_definitions() -> None:
+    document = model.parse(
+        "knowledge/test.md",
+        valid_article("# Example\n\n## History\n\n- This is not a History entry.\n"),
+    )
+    list_line = next(index for index, line in enumerate(document.lines) if line.startswith("- "))
+    footnotes = replace(document.footnotes, definition_lines=frozenset({list_line}))
+    document.__dict__["footnotes"] = footnotes
+    findings: list[lint.Finding] = []
+
+    lint._check_v8(document, findings)
+
+    assert findings == []
+
+
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
@@ -80,6 +96,12 @@ def test_v8_ignores_a_list_inside_a_footnote_definition() -> None:
         (
             "## Status\n\n| Claim | Evidence |\n|---|---|\n"
             "| Fact as of 2026-11-01. | Other cell.[^proof] |\n\n"
+            "[^proof]: Alex, 2026-11-01\n",
+            [(11, "V8: sentence with an as-of date must cite a footnote")],
+        ),
+        (
+            "## Status\n\n| Claim | Evidence |\n|---|---|\n"
+            r"| x \| y as of 2026-11-01 | z[^proof] |" + "\n\n"
             "[^proof]: Alex, 2026-11-01\n",
             [(11, "V8: sentence with an as-of date must cite a footnote")],
         ),
@@ -112,6 +134,7 @@ def test_v8_checks_markdown_blocks_and_skips_both_code_block_forms(
         "Version 3.14 is current as of 2026-11-01.[^proof]",
         "Version v2.3.1 is current as of 2026-11-01.[^proof]",
         "Current as of 2026-11-01. [^proof]",
+        "Current as of 2026-11-01 from A. Person.[^proof]",
     ],
 )
 def test_v8_keeps_abbreviations_urls_versions_and_spaced_citations_in_one_sentence(
@@ -125,6 +148,22 @@ def test_v8_does_not_borrow_a_later_sentence_citation() -> None:
         "## Status\n\nCurrent as of 2026-11-01. A later sentence.[^proof]\n\n"
         "[^proof]: Alex, 2026-11-01\n"
     ) == [(9, "V8: sentence with an as-of date must cite a footnote")]
+
+
+@pytest.mark.parametrize("ending", ["config.", "piano.", "casino.", "plan a.", "Arduino.", "file."])
+def test_v8_splits_sentences_after_non_abbreviations(ending: str) -> None:
+    assert v8_findings(
+        "## Status\n\n"
+        f"X as of 2026-11-01 in the {ending} Later fact.[^proof]\n\n"
+        "[^proof]: Alex, 2026-11-01\n"
+    ) == [(9, "V8: sentence with an as-of date must cite a footnote")]
+
+
+@pytest.mark.parametrize("entry", ["2026-12-01- y[^proof]", "2026-11-01x y[^proof]"])
+def test_v8_rejects_invalid_leading_date_boundaries(entry: str) -> None:
+    assert v8_findings(f"## History\n\n- {entry}\n\n[^proof]: Alex, 2026-11-01\n") == [
+        (9, "V8: History list entry must start with a YYYY-MM-DD date")
+    ]
 
 
 def test_missing_and_duplicate_h1_findings() -> None:

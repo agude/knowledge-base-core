@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from string import punctuation
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token as Token
@@ -49,6 +50,27 @@ def mask_inline_hidden(text: str) -> str:
         return match[0]
 
     return _INLINE_HIDDEN.sub(mask, text)
+
+
+def unescaped_span(source: str, text: str, start: int = 0) -> tuple[int, int] | None:
+    """Find text in source after Markdown punctuation escapes, returning source offsets."""
+    visible: list[str] = []
+    offsets: list[int] = []
+    index = start
+    while index < len(source):
+        if source[index] == "\\" and index + 1 < len(source) and source[index + 1] in punctuation:
+            visible.append(source[index + 1])
+            offsets.append(index + 1)
+            index += 2
+        else:
+            visible.append(source[index])
+            offsets.append(index)
+            index += 1
+
+    found = "".join(visible).find(text)
+    if found < 0 or not text:
+        return None
+    return offsets[found], offsets[found + len(text) - 1] + 1
 
 
 def fence_opening(line: str) -> tuple[str, int] | None:

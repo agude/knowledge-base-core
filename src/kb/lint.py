@@ -23,9 +23,9 @@ TEMPLATE_PLACEHOLDER = "**TODO: Replace this paragraph with the page lead.**"
 RETIRED_PAGE_FIELDS = frozenset({"ttl", "verified", "sources", "conflict"})
 _SENTENCE_END = re.compile(
     rf"""(?ix)
-    (?<!e\.g)(?<!i\.e)(?<!vs)(?<!etc)(?<!cf)(?<!fig)(?<!no)(?<!u\.s)
-    (?<!\b[A-Z])(?<!\.)
-    [.!?](?:[\"')\]]*)?(?:\s*{footnotes.LABEL.pattern})*(?=\s|$)
+    (?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\betc)(?<!\bcf)(?<!\bfig)(?<!\bno)(?<!\bu\.s)
+    (?<!(?-i:\b[A-Z]))(?<!\.)
+    [.!?](?:[\"')\]]*)(?:\s*{footnotes.LABEL.pattern})*(?=\s|$)
     """
 )
 
@@ -234,10 +234,8 @@ def _observation_findings(
         for observation in definition.observations:
             locator = locators.parse_locator(observation.locator)
             relpath = None
-            if locator.path.startswith("observations/pending/"):
-                archived = observation.locator.replace(
-                    "observations/pending/", "observations/archived/", 1
-                )
+            archived = locators.archived_observation_locator(observation.locator)
+            if archived is not None:
                 message = f"pending footnote observation: {observation.locator}; use {archived}"
             else:
                 message = f"unresolved footnote observation: {observation.locator}"
@@ -363,15 +361,7 @@ def _check_dated_list_items(
             continue
 
         content = _first_list_paragraph(tokens, index, token.map[0])
-        date_match = dates.ISO_DATE.match(content)
-        date_text = "" if date_match is None else date_match[0]
-        boundary = len(date_text) == len(content) or (
-            date_match is not None
-            and date_match.end() < len(content)
-            and content[date_match.end()] not in "0123456789-/"
-        )
-        parsed_date = dates.parse_date(date_text) if boundary else None
-        if parsed_date is None:
+        if dates.leading_date(content) is None:
             _add(
                 findings,
                 document,
@@ -429,20 +419,31 @@ def _check_as_of_citations(document: Document, findings: list[Finding]) -> None:
                 elif is_table_cell:
                     source_line = document.lines[start]
                     search_from = table_search_positions[start]
-                    column = source_line.find(token.content, search_from)
-                    if column < 0:
-                        column = source_line.find(token.content)
-                    if column >= 0:
-                        table_search_positions[start] = column + len(token.content)
+                    span = markdown.unescaped_span(source_line, token.content, search_from)
+                    if span is not None:
+                        cell_start, cell_end = span
+                        table_search_positions[start] = cell_end
                         _check_as_of_block(
                             document,
                             findings,
-                            token.content,
+                            source_line[cell_start:cell_end],
                             start,
-                            column,
+                            cell_start,
                             mentions_by_line,
                             references_by_line,
                             table_cell=True,
+                        )
+                    elif any(
+                        mention.date is not None
+                        for line in range(start, end)
+                        for mention in mentions_by_line.get(line, [])
+                    ):
+                        _add(
+                            findings,
+                            document,
+                            start + 1,
+                            "error",
+                            "V8: table cell with an as-of date could not be located",
                         )
                 else:
                     text = "\n".join(document.lines[start:end])

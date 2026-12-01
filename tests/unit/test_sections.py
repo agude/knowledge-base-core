@@ -256,6 +256,67 @@ def test_supersede_appends_tightly_and_keeps_history_h3s() -> None:
     assert "[^old]: Alex, 2026-01-01\n[^new]: Alex, 2026-02-01\n" in edited.text
 
 
+@pytest.mark.parametrize(
+    ("history", "expected_item", "tight", "line_ending"),
+    [
+        ("- 2026-01-01: Original.[^old]\n", "- 2026-02-01: Replaced it.[^new]", True, "\n"),
+        ("- 2026-01-01: Original.[^old]\n", "- 2026-02-01: Replaced it.[^new]", True, "\r\n"),
+        ("* 2026-01-01: Original.[^old]\n", "* 2026-02-01: Replaced it.[^new]", True, "\n"),
+        ("+ 2026-01-01: Original.[^old]\n", "+ 2026-02-01: Replaced it.[^new]", True, "\n"),
+        ("4. 2026-01-01: Original.[^old]\n", "5. 2026-02-01: Replaced it.[^new]", True, "\n"),
+        ("3) 2026-01-01: Original.[^old]\n", "4) 2026-02-01: Replaced it.[^new]", True, "\n"),
+        (
+            "* 2026-01-01: Original.[^old]\n\n* 2026-01-15: Another.[^other]\n",
+            "\n* 2026-02-01: Replaced it.[^new]",
+            False,
+            "\n",
+        ),
+        (
+            "3. 2026-01-01: Original.[^old]\n\n4. 2026-01-15: Another.[^other]\n",
+            "\n5. 2026-02-01: Replaced it.[^new]",
+            False,
+            "\n",
+        ),
+    ],
+)
+def test_supersede_reuses_history_list_style_and_tightness(
+    history: str, expected_item: str, tight: bool, line_ending: str
+) -> None:
+    text = ("# T\n\n## Status\n\nOld.\n\n## History\n\n" + history).replace("\n", line_ending)
+
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced it.[^new]",
+        "new",
+        None,
+    )
+
+    expected_item = expected_item.replace("\n", line_ending)
+    history_body = edited.text.split(f"## History{line_ending * 2}", 1)[1]
+    assert expected_item in edited.text
+    assert (line_ending * 2 not in history_body) is tight
+
+
+@pytest.mark.parametrize(("marker", "next_marker"), [("9.", "10."), ("9)", "10)")])
+def test_supersede_keeps_multiline_history_inside_a_wider_ordered_marker(
+    marker: str, next_marker: str
+) -> None:
+    text = f"# T\n\n## Status\n\nOld.\n\n## History\n\n{marker} 2026-01-01: Original.[^old]\n"
+
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced it.\n  Additional detail.[^new]",
+        "new",
+        None,
+    )
+
+    assert f"{next_marker} 2026-02-01: Replaced it.\n    Additional detail.[^new]" in edited.text
+
+
 def test_supersede_keeps_crlf_line_endings() -> None:
     text = "# T\n\n## Status\n\nOld.\n"
     crlf = text.replace("\n", "\r\n")
@@ -310,16 +371,16 @@ def test_supersede_reuses_an_identical_existing_label() -> None:
     assert "[^shared]: Alex, 2026-01-01" in edited.text
 
 
-def test_supersede_refuses_to_change_an_existing_label_without_mutating_input() -> None:
+def test_supersede_refuses_to_change_an_existing_multiline_label() -> None:
     text = (
         "# T\n\n## Status\n\nOld.\n\n## History\n\n"
         "- 2026-01-01: Earlier value.[^shared]\n\n"
-        "[^shared]: Alex, 2026-01-01\n"
+        "[^shared]: Alex, 2026-01-01\n    Supporting detail.\n"
     )
-    before = text
+    result: sections.Edited | None = None
 
     with pytest.raises(sections.EditError, match="already has a different definition"):
-        sections.supersede(
+        result = sections.supersede(
             text,
             "1",
             "New status.",
@@ -328,7 +389,46 @@ def test_supersede_refuses_to_change_an_existing_label_without_mutating_input() 
             "Alex, 2026-02-02",
         )
 
-    assert text == before
+    assert result is None
+
+
+def test_supersede_preserves_a_multiline_definition_for_direct_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = (
+        "# T\n\n## Status\n\nOld.\n\n## History\n\n"
+        "- 2026-01-01: Earlier value.[^shared]\n\n"
+        "[^shared]: Alex, 2026-01-01\n    Supporting detail.\n"
+    )
+
+    original_supersede = sections.supersede
+    calls = 0
+
+    def count_supersede_calls(
+        article: str,
+        key: str,
+        replacement: str,
+        history_entry: str,
+        label: str,
+        definition: str | None,
+    ) -> sections.Edited:
+        nonlocal calls
+        calls += 1
+        return original_supersede(article, key, replacement, history_entry, label, definition)
+
+    monkeypatch.setattr(sections, "supersede", count_supersede_calls)
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced the old status.[^shared]",
+        "shared",
+        "Alex, 2026-01-01\nSupporting detail.",
+    )
+
+    assert "[^shared]: Alex, 2026-01-01\n    Supporting detail.\n" in edited.text
+    assert edited.text.count("[^shared]:") == 1
+    assert calls == 1
 
 
 @pytest.mark.parametrize(
@@ -337,11 +437,11 @@ def test_supersede_refuses_to_change_an_existing_label_without_mutating_input() 
 )
 def test_supersede_refusals_do_not_change_the_article(key: str, message: str) -> None:
     text = "# T\n\n## Status\n\nOld.\n\n## History\n\n- 2026-01-01: Previous.[^old]\n"
-    before = text
+    result: sections.Edited | None = None
 
     with pytest.raises(sections.EditError, match=message):
-        sections.supersede(
+        result = sections.supersede(
             text, key, "New status.", "- 2026-02-01: Replaced it.[^new]", "new", "Alex, 2026-02-01"
         )
 
-    assert text == before
+    assert result is None

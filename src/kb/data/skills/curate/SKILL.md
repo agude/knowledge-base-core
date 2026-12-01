@@ -171,7 +171,10 @@ History, use `kb edit supersede` instead of `replace`. The command replaces the
 selected section body, adds `ENTRY` as a dated list item under `## History`,
 and creates a footnote reference and definition from `LABEL=TARGET`. It creates
 `## History` before `## Related` if needed. `ENTRY` starts with a valid
-`YYYY-MM-DD` date. `TARGET` is a Markdown link to a `sources/` record, an
+`YYYY-MM-DD` date followed by a nonword, nonhyphen character or the end of the
+entry. When History already ends in a list, supersede reuses its marker and
+tight or loose spacing; ordered lists continue with the next number and keep
+their delimiter. `TARGET` is a Markdown link to a `sources/` record, an
 inline-code locator under `observations/archived/`, or `Alex, YYYY-MM-DD`.
 Pending observation locators are refused with the archived path to use.
 `--text -` reads the new section text from stdin. Supersede requires an open
@@ -207,7 +210,8 @@ definition body:
 - Plain text `Alex, YYYY-MM-DD` for a fact Alex supplied.
 
 Lint V8 checks top-level list items under Decisions and History, including
-items in their H3 subsections. Each item starts with a valid date and cites a
+items in their H3 subsections. Each item starts with a valid date followed by
+a nonword, nonhyphen character or the end of the entry. Each item cites a
 footnote; nested items are part of their parent, and a reference anywhere in
 the item satisfies the citation rule. Each sentence containing `as of
 YYYY-MM-DD` cites a footnote in its Markdown paragraph or table cell. Fenced

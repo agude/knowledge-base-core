@@ -6,6 +6,7 @@ takes an article's text and returns the edited text and the line span of what it
 Lines outside the edited span and footnote definitions keep their bytes.
 """
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from dataclasses import replace as replace_fields
@@ -230,14 +231,26 @@ def supersede(
     definition: str | None,
 ) -> Edited:
     """Replace one section and add a cited History list item and footnote definition."""
+    definition = supersede_definition(text, label, definition)
+    return edit_with_footnotes(
+        text,
+        lambda article: _supersede_without_footnotes(
+            article, key, replacement, history_entry, label, definition
+        ),
+        tight_additions=True,
+    )
+
+
+def _supersede_without_footnotes(
+    text: str,
+    key: str,
+    replacement: str,
+    history_entry: str,
+    label: str,
+    definition: str | None,
+) -> Edited:
+    """Apply supersede to article text with all definitions temporarily removed."""
     source = model.parse("", text)
-    if source.footnotes.definitions:
-        definition = supersede_definition(text, label, definition)
-        return edit_with_footnotes(
-            text,
-            lambda article: supersede(article, key, replacement, history_entry, label, definition),
-            tight_additions=True,
-        )
     if key == "top":
         raise EditError("supersede cannot target #top; choose a numbered section")
     target = section(source, key)
@@ -246,10 +259,7 @@ def supersede(
     block = parse_block(replacement)
     if block.headings:
         raise EditError("supersede text must be section body without H2 or H3 headings")
-    own_end = next(
-        (item.start for item in source.sections if item.parent == target.key),
-        target.end,
-    )
+    own_end = _own_text_end(source, target)
     replaced = _splice(text, source, target.start + 1, own_end, block.lines)
     written = replaced.written
     document = model.parse("", replaced.text)
@@ -325,28 +335,102 @@ def _h2_named(document: Document, name: str) -> Section | None:
     )
 
 
-def _append_list_item(text: str, key: str, addition: str) -> Edited:
-    """Append one list item, retaining a tight list when the section ends with one."""
-    document = model.parse("", text)
-    target = section(document, key)
-    own_end = next(
+def _own_text_end(document: Document, target: Section) -> int:
+    """The line where this section's own text ends, before its first H3 child."""
+    return next(
         (item.start for item in document.sections if item.parent == target.key),
         target.end,
     )
+
+
+def _append_list_item(text: str, key: str, addition: str) -> Edited:
+    """Append one list item, retaining the final list's marker and tightness."""
+    document = model.parse("", text)
+    target = section(document, key)
+    own_end = _own_text_end(document, target)
     position = own_end
     while position > target.start + 1 and not document.lines[position - 1].strip():
         position -= 1
-    body = markdown.block_tokens(document.lines[document.body_start :])
-    tight_before = any(
-        token.type == "list_item_open"
+    style = _final_list_style(document, target, position)
+    lines = parse_block(addition).lines
+    tight_before = False
+    if style is not None:
+        marker, tight_before = style
+        lines = _replace_list_marker(lines, marker)
+    return _splice(text, document, position, position, lines, tight_before=tight_before)
+
+
+def _final_list_style(
+    document: Document, target: Section, position: int
+) -> tuple[str, bool] | None:
+    """Return the final top-level list's next marker and whether the list is tight."""
+    tokens = markdown.block_tokens(document.lines[document.body_start :])
+    local_end = position - document.body_start
+    candidates = [
+        (index, token)
+        for index, token in enumerate(tokens)
+        if token.type in {"bullet_list_open", "ordered_list_open"}
+        and token.level == 0
+        and token.map is not None
+        and token.map[0] >= target.start - document.body_start
+        and local_end <= token.map[1] <= _own_text_end(document, target) - document.body_start
+        and all(
+            not document.lines[line].strip()
+            for line in range(position, document.body_start + token.map[1])
+        )
+    ]
+    if not candidates:
+        return None
+
+    list_index, list_token = candidates[-1]
+    assert list_token.map is not None
+    items = [
+        token
+        for token in tokens[list_index + 1 :]
+        if token.type == "list_item_open"
         and token.level == 1
         and token.map is not None
-        and token.map[0] <= position - 1 - document.body_start < token.map[1]
-        for token in body
-    )
-    return _splice(
-        text, document, position, position, parse_block(addition).lines, tight_before=tight_before
-    )
+        and list_token.map[0] <= token.map[0] < list_token.map[1]
+    ]
+    if not items:
+        return None
+
+    if list_token.type == "bullet_list_open":
+        marker = list_token.markup
+    else:
+        try:
+            marker = f"{int(items[-1].info) + 1}{list_token.markup}"
+        except ValueError:
+            return None
+
+    paragraphs = [
+        token
+        for token in tokens[list_index + 1 :]
+        if token.type == "paragraph_open"
+        and token.level == 2
+        and token.map is not None
+        and list_token.map[0] <= token.map[0] < list_token.map[1]
+    ]
+    return marker, all(token.hidden for token in paragraphs)
+
+
+def _replace_list_marker(lines: Sequence[str], marker: str) -> tuple[str, ...]:
+    """Replace an item's marker and adjust continuation indentation for its new width."""
+    marker_match = re.match(r"(?P<indent>[ \t]*)(?:[-+*]|[0-9]+[.)])(?P<spacing>[ \t]+)", lines[0])
+    if marker_match is None:
+        raise EditError("History entry must start with a Markdown list marker")
+    old_prefix = marker_match[0]
+    new_prefix = marker_match["indent"] + marker + marker_match["spacing"]
+    width_delta = len(new_prefix) - len(old_prefix)
+    updated = [new_prefix + lines[0][len(old_prefix) :]]
+    for line in lines[1:]:
+        if width_delta > 0 and line.strip():
+            line = " " * width_delta + line
+        elif width_delta < 0 and line.strip():
+            remove = min(-width_delta, len(line) - len(line.lstrip(" ")))
+            line = line[remove:]
+        updated.append(line)
+    return tuple(updated)
 
 
 def _shift_written(written: LineSpan | None, before: str, edit: Edited) -> LineSpan | None:
@@ -364,10 +448,7 @@ def append(text: str, key: str, addition: str) -> Edited:
     block = parse_block(addition)
     if block.headings:
         raise EditError("appended text must not contain H2 or H3 headings; use insert")
-    own_end = next(
-        (item.start for item in document.sections if item.parent == target.key),
-        target.end,
-    )
+    own_end = _own_text_end(document, target)
     position = own_end
     while position > target.start + 1 and not document.lines[position - 1].strip():
         position -= 1

@@ -47,6 +47,22 @@ def test_parse_date_rejects_other_forms(text: str) -> None:
     assert dates.parse_date(text) is None
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2026-12-01- y", None),
+        ("2026-11-01x y", None),
+        ("2026-11-01", date(2026, 11, 1)),
+        ("2026-11-01: Updated", date(2026, 11, 1)),
+        ("2026-02-30: Invalid", None),
+    ],
+)
+def test_leading_date_requires_a_nonword_nonhyphen_boundary(
+    text: str, expected: date | None
+) -> None:
+    assert dates.leading_date(text) == expected
+
+
 def test_kb_now_fixes_time_and_normalizes_to_utc() -> None:
     assert dates.now({"KB_NOW": "2026-10-26T05:00:00-07:00"}) == datetime(
         2026, 10, 26, 12, tzinfo=UTC
