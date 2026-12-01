@@ -22,6 +22,7 @@ kb map [PATH]         # list the articles under PATH, with their sections
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict]  # check articles before publication
+kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb edit {replace,append,insert,move,remove} ...  # place section text from stdin
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
 kb curate {start,status,next,complete,amend,defer,drop,finish} ...
@@ -36,6 +37,9 @@ section), `#top` (the prose before the first H2), `#title`, or a bare path. Ever
 locator that `recall` and `map` print is accepted by `read` unchanged.
 Curated headers in `kb read` and `kb recall` show the article's
 `updated` date or the `synced` date for a file under `sources/`.
+When the displayed text contains dated facts, the header also shows the
+oldest `as of YYYY-MM-DD` date. Use the date beside each fact to judge
+whether it is still current.
 
 The content repository comes from the `KB_CONTENT` environment variable, or
 from `content = "PATH"` in `config.toml`. That file is
@@ -197,19 +201,31 @@ which is a non-negative number of seconds and defaults to 30.
 
 ```sh
 kb lint [PATH...] [--strict]
+kb lint --stale [N]
 ```
 
 With no path, `kb lint` checks every Markdown article under `knowledge/`. A
 path can name one article or a directory under `knowledge/`; paths outside
 that directory are refused. The command reports errors for missing or invalid
 front matter, H1 and code-fence problems, missing local Markdown-link targets, and
-unresolved fragments. It warns when an H2 is longer than 50 lines or repeats
-another H2 in the same article. External URLs, `mailto:`, and absolute paths
+unresolved fragments. It warns when an H2 is longer than 50 lines, repeats
+another H2, or contains a date. It also warns if `## Related` precedes
+another H2 or the article exceeds 300 lines or 15 H2 sections.
+External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
 
 `updated` must be a valid `YYYY-MM-DD` date. Lint warns once per legacy
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`, or
 `verified` field in front matter.
+
+Write `as of YYYY-MM-DD` in plain text next to facts that change. Lint warns
+about date-like text after `as of` that uses another format or gives an invalid
+calendar date. It skips fenced and inline code.
+
+`kb lint --stale [N]` lists up to N dates (20 by default) from H2 or H3
+sections titled Status or Open items, regardless of capitalization.
+Each row shows the locator, heading, and date, oldest first. If a date is
+inside two matching sections, the row uses the H3 locator.
 
 Each finding is printed as `PATH:LINE: error|warning: MESSAGE`, followed by a
 summary such as `Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints

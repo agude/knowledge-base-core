@@ -87,6 +87,25 @@ def test_a_commit_with_lint_warnings_succeeds_and_reports_them(git_kb: Kb) -> No
     assert f"updated: {TODAY}" in _committed(git_kb, relpath)
 
 
+def test_as_of_and_style_warnings_do_not_block_hand_edits(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "knowledge/infra/dated.md"
+    _write(
+        git_kb,
+        relpath,
+        ARTICLE + "## Related\n## Review 2026-10-14\nStill open as of Nov 2026.\n",
+    )
+    run_git(git_kb.content, "add", "--", relpath)
+
+    result = _commit(git_kb, "Add dated article")
+
+    assert result.returncode == 0, result.stderr
+    assert f"{relpath}:10: warning: Related must be the last H2" in result.stderr
+    assert f"{relpath}:11: warning: H2 heading contains a date" in result.stderr
+    assert f"{relpath}:12: warning: malformed as of date" in result.stderr
+    assert f"updated: {TODAY}" in _committed(git_kb, relpath)
+
+
 def test_hook_reads_staged_paths_from_a_configured_content_subdirectory(git_kb: Kb) -> None:
     nested = make_subdirectory_kb(git_kb)
     _install_hook(nested)

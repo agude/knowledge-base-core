@@ -1,5 +1,7 @@
 """End-to-end tests for `kb lint`."""
 
+import pytest
+
 from .harness import Kb
 
 
@@ -8,9 +10,11 @@ def test_help_describes_paths_and_switches(kb: Kb) -> None:
 
     assert result.returncode == 0
     assert result.stdout == (
-        "Usage: kb lint [PATH...] [--strict]\n\n"
+        "Usage: kb lint [PATH...] [--strict]\n"
+        "       kb lint --stale [N]\n\n"
         "Check article structure and metadata. PATH is under knowledge/ "
         "(default: all of knowledge/). --strict treats deprecation warnings as errors.\n"
+        "--stale lists the oldest dates in Status and Open items (default: 20).\n"
     )
     assert result.stderr == ""
 
@@ -122,7 +126,7 @@ def test_path_outside_knowledge_is_a_usage_error(kb: Kb) -> None:
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == "Usage: kb lint [PATH...] [--strict]\n"
+    assert result.stderr == ("Usage: kb lint [PATH...] [--strict]\n       kb lint --stale [N]\n")
 
 
 def test_each_legacy_marker_warns_once_and_strict_lint_promotes_it(kb: Kb) -> None:
@@ -146,6 +150,57 @@ def test_each_legacy_marker_warns_once_and_strict_lint_promotes_it(kb: Kb) -> No
     assert strict.stdout == (
         finding.replace(": warning: ", ": error: ") + "Lint: 1 error, 0 warnings in 1 file(s)\n"
     )
+
+
+def test_stale_lists_oldest_dates_with_their_most_specific_matching_locator(kb: Kb) -> None:
+    article = "knowledge/current.md"
+    (kb.content / article).write_text(
+        "---\ntitle: Current\nupdated: 2026-11-30\n---\n# Current\n"
+        "## Status\nOther fact as of 2026-09-01.\nPrimary fact AS OF 2026-01-01.\n"
+        "### OPEN ITEMS\nFollow-up as of 2026-06-01.\n"
+        "## History\nPrevious fact as of 2020-01-01.\n",
+        encoding="utf-8",
+    )
+    expected = [
+        f"{article}#1 | Status | as of 2026-01-01",
+        f"{article}#1.1 | OPEN ITEMS | as of 2026-06-01",
+        f"{article}#1 | Status | as of 2026-09-01",
+    ]
+
+    for arguments, lines in (((), expected), (("2",), expected[:2])):
+        result = kb("lint", "--stale", *arguments)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == lines
+
+
+def test_stale_default_limits_output_to_twenty_dates(kb: Kb) -> None:
+    article = kb.content / "knowledge" / "current.md"
+    article.write_text(
+        "---\ntitle: Current\nupdated: 2026-11-30\n---\n# Current\n## Open items\n"
+        + "".join(f"Fact as of 2026-01-{day:02d}.\n" for day in range(21, 0, -1)),
+        encoding="utf-8",
+    )
+
+    result = kb("lint", "--stale")
+
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) == 20
+    assert result.stdout.splitlines()[-1].endswith("as of 2026-01-20")
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (("0",), "Option --stale must be a positive integer"),
+        (("--strict",), "Usage: kb lint"),
+        (("2", "knowledge/infra"), "Usage: kb lint"),
+    ],
+)
+def test_stale_rejects_invalid_arguments(kb: Kb, options: tuple[str, ...], message: str) -> None:
+    result = kb("lint", "--stale", *options)
+
+    assert result.returncode == 1
+    assert result.stderr.startswith(message)
 
 
 def test_runtime_path_error_uses_the_lint_prefix(kb: Kb) -> None:

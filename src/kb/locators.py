@@ -101,7 +101,7 @@ def header(locator: str, heading: str, status: str | None) -> str:
 
 
 def article_header(document: Document, locator: str, heading: str, section: Section | None) -> str:
-    """Show the article's updated date or a source's sync date, with any conflict."""
+    """Show article or source metadata and the oldest as-of date in the selected prose."""
     article = ArticleMeta.read(document, section)
     if document.path.startswith("sources/"):
         label, value = "source, synced", article.synced
@@ -114,6 +114,10 @@ def article_header(document: Document, locator: str, heading: str, section: Sect
         status = "unknown" if value is None else "invalid"
     if article.conflict == "unresolved":
         status += ", conflict"
+    if section is not None or locator.endswith("#top"):
+        oldest = document.oldest_as_of(section)
+        if oldest is not None:
+            status += f" | as of {oldest.isoformat()}"
     return header(locator, heading, status)
 
 

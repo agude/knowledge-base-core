@@ -88,7 +88,9 @@ Use the printed locator for completion.
 
 Completion records the observation's destinations in the batch manifest.
 A commit hook sets `updated` to today's UTC date on staged articles when
-needed. `kb lint` checks article structure, metadata, and local Markdown links
+needed. Add a plain-text `as of YYYY-MM-DD` next to facts that change.
+Use `kb lint --stale [N]` to find the oldest dated facts in Status and
+Open items. `kb lint` checks article structure, metadata, and local Markdown links
 before publication. Legacy section markers and front-matter `sources`,
 `ttl`, and `verified` produce deprecation warnings.
 

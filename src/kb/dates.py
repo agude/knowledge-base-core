@@ -1,12 +1,72 @@
 """Today's date. KB_TODAY fixes it, so tests and reproducible runs get the same answers."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from itertools import groupby
 
 from kb.errors import KbError
 
 ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_MONTH = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+_DATE_LIKE = (
+    r"(?:[0-9]{4}(?:[-/.][0-9]+){1,2}(?:T[0-9][0-9:.+-]*Z?)?|"
+    r"[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{2,4}|"
+    rf"[0-9]{{8}}|{_MONTH}\.?\s+(?:[0-9]{{1,2}},?\s+)?[0-9]{{4}}|"
+    rf"[0-9]{{1,2}}\s+{_MONTH}\.?\s+[0-9]{{4}})"
+)
+_HEADING_DATE = re.compile(rf"(?<![\w/]){_DATE_LIKE}(?![\w/])", re.IGNORECASE)
+_AS_OF = re.compile(
+    rf"\bas\s+of\s+(?P<date>{_DATE_LIKE}|[0-9]{{4}})(?![\w/-])",
+    re.IGNORECASE,
+)
+_BACKTICKS = re.compile(
+    r"\\[\\`] | (?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`) | `+",
+    re.DOTALL | re.VERBOSE,
+)
+
+
+@dataclass(frozen=True)
+class AsOfMention:
+    """One date-like expression after 'as of', with its zero-based source line."""
+
+    line: int
+    text: str
+    date: date | None
+
+
+def heading_has_date(heading: str) -> bool:
+    """Whether a heading contains a date-like expression."""
+    return _HEADING_DATE.search(heading) is not None
+
+
+def as_of_mentions(lines: Sequence[str]) -> Iterator[AsOfMention]:
+    """Find dates and malformed date-like expressions in prose, skipping inline code."""
+    for has_text, block in groupby(enumerate(lines), key=lambda item: bool(item[1].strip())):
+        if not has_text:
+            continue
+        prose = list(block)
+        text = "\n".join(line for _, line in prose)
+        text = _BACKTICKS.sub(_mask_code, text)
+        line = prose[0][0]
+        offset = 0
+        for match in _AS_OF.finditer(text):
+            line += text.count("\n", offset, match.start())
+            offset = match.start()
+            written = match["date"]
+            yield AsOfMention(line, " ".join(written.split()), parse_date(written))
+
+
+def _mask_code(match: re.Match[str]) -> str:
+    """Preserve escapes, unmatched backticks, and the line numbers around code spans."""
+    if match["ticks"] is None:
+        return match[0]
+    # A marker keeps the date phrase from spanning an inline code span.
+    return "\0" + "\n" * match[0].count("\n")
 
 
 def parse_date(text: str) -> date | None:

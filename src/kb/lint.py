@@ -1,15 +1,20 @@
 """Article structure, metadata, and local reference checks."""
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Self
 
-from kb import corpus, links, locators, model, snapshot
+from kb import corpus, dates, links, locators, model, snapshot
 from kb.meta import ArticleMeta, Invalid
 from kb.model import Document
 
 MAX_H2_LINES = 50
+MAX_ARTICLE_LINES = 300
+MAX_ARTICLE_H2S = 15
+DEFAULT_STALE_LIMIT = 20
 _EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _INLINE_CODE = re.compile(r"`+[^`]*`+")
 
@@ -45,6 +50,38 @@ class Reference:
     source_path: str
     line: int
     destination: str
+
+
+@dataclass(frozen=True, order=True)
+class StaleDate:
+    """A dated fact and the most specific Status or Open items section that contains it."""
+
+    date: date
+    locator: str
+    heading: str
+
+
+def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT) -> list[StaleDate]:
+    """Return up to limit dates, oldest first, from Status and Open items sections."""
+    found: list[StaleDate] = []
+    for document in documents:
+        sections = [
+            section
+            for section in reversed(document.sections)
+            if section.heading.casefold() in {"status", "open items"}
+        ]
+        if not sections:
+            continue
+        for mention in document.as_of_mentions:
+            if mention.date is None:
+                continue
+            for section in sections:
+                if section.start < mention.line < section.end:
+                    found.append(
+                        StaleDate(mention.date, f"{document.path}#{section.key}", section.heading)
+                    )
+                    break
+    return sorted(found)[:limit]
 
 
 def references(document: Document) -> list[Reference]:
@@ -161,6 +198,10 @@ def check_document(document: Document) -> list[Finding]:
     _check_front_matter(document, findings)
     _check_headings(document, findings)
     _check_section_metadata(document, findings)
+    for mention in document.as_of_mentions:
+        if mention.date is None:
+            message = f"malformed as of date, expected YYYY-MM-DD: {mention.text}"
+            _add(findings, document, mention.line + 1, "warning", message)
     return sorted(findings, key=_finding_order)
 
 
@@ -204,10 +245,20 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
             "unclosed code fence",
         )
 
+    h2s = [section for section in document.sections if section.level == 2]
+    for count, maximum, unit in (
+        (len(document.lines), MAX_ARTICLE_LINES, "lines"),
+        (len(h2s), MAX_ARTICLE_H2S, "H2 sections"),
+    ):
+        if count > maximum:
+            _add(findings, document, 1, "warning", f"article has {count} {unit} (max {maximum})")
+
     seen_headings: set[str] = set()
-    for section in document.sections:
-        if section.level != 2:
-            continue
+    for section in h2s:
+        if dates.heading_has_date(section.heading):
+            _add(findings, document, section.start + 1, "warning", "H2 heading contains a date")
+        if section.heading == "Related" and section != h2s[-1]:
+            _add(findings, document, section.start + 1, "warning", "Related must be the last H2")
         line_count = section.end - section.start
         if line_count > MAX_H2_LINES:
             _add(

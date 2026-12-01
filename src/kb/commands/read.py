@@ -15,7 +15,7 @@ WHO = "kb read"
 SPEC = Spec(
     usage="read LOCATOR...",
     summary=(
-        "Print the text each LOCATOR names with its heading and updated or synced date.\n"
+        "Print the text each LOCATOR names with its heading and dates.\n"
         "PATH alone prints the file's outline and its top prose."
     ),
 )

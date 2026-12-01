@@ -34,6 +34,10 @@ agree on these rules.
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
+from functools import cached_property
+
+from kb import dates
 
 DEPRECATED_METADATA_FIELDS = frozenset({"ttl", "verified"})
 SECTION_FIELDS = DEPRECATED_METADATA_FIELDS | {
@@ -175,6 +179,35 @@ class Document:
     def top_lines(self) -> tuple[str, ...]:
         """The body before the first H2, without leading or trailing blank lines."""
         return _trim(self.lines[self.body_start : self.top_end])
+
+    @cached_property
+    def as_of_mentions(self) -> tuple[dates.AsOfMention, ...]:
+        """The article's date-like markers outside headings, fences, and section metadata."""
+        skipped = self.heading_lines | self.fenced_lines | self.comment_lines
+        body = [
+            "" if index in skipped else line
+            for index, line in enumerate(self.lines[self.body_start :], self.body_start)
+        ]
+        return tuple(
+            dates.AsOfMention(mention.line + self.body_start, mention.text, mention.date)
+            for mention in dates.as_of_mentions(body)
+        )
+
+    def as_of_dates(self, section: Section | None) -> tuple[date, ...]:
+        """Dates in the section's displayed prose, including H3s, or in the top prose."""
+        if section is None:
+            start, end = self.body_start, self.top_end
+        else:
+            start, end = section.start, section.end
+        return tuple(
+            mention.date
+            for mention in self.as_of_mentions
+            if start <= mention.line < end and mention.date is not None
+        )
+
+    def oldest_as_of(self, section: Section | None) -> date | None:
+        """The oldest date in the section or top prose, if any."""
+        return min(self.as_of_dates(section), default=None)
 
     def prose(self, start: int, end: int) -> tuple[str, ...]:
         """The lines from start to end that are text: no headings and no metadata comments."""
