@@ -238,7 +238,9 @@ def render_message(
         summary = f"page batch ({batch.title})" if batch.title else "page batch"
     lines = [f"Curate {run_id}: {summary}", ""]
     if batch.pages:
-        lines.extend(["Page scope:", *(f"- {page}" for page in batch.pages), ""])
+        removed = vanished_paths(listed)
+        scope = [page for page in batch.pages if page in removed or content.is_file(page)]
+        lines.extend(["Page scope:", *(f"- {page}" for page in scope), ""])
     articles = [change for change in listed if is_article(change.path)]
     if articles:
         lines.append("Articles changed:")
@@ -249,7 +251,7 @@ def render_message(
         if updated_questions:
             lines.extend(
                 [
-                    "Open question contexts updated:",
+                    "Open questions updated:",
                     *(f"- {path}" for path in updated_questions),
                     "",
                 ]

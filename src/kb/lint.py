@@ -141,29 +141,13 @@ def reference_findings(
 ) -> list[Finding]:
     """Check local links and cited observations, caching each Markdown target."""
     findings: list[Finding] = []
-    if source.path.startswith(("sources/", "questions/resolved/")):
-        return findings
+    allow_dangling_links = source.path.startswith(("sources/", "questions/resolved/"))
     content = snapshot.Worktree(root) if content is None else content
     for reference in references(source):
         target = reference.local_target(decode_percent_escapes=True)
         if target is None:
             continue
         fragment = target.fragment
-        if (
-            fragment
-            and source.path.startswith("knowledge/")
-            and locators.NUMBERED.fullmatch(fragment)
-        ):
-            findings.append(
-                Finding(
-                    reference.source_path,
-                    reference.line,
-                    "error",
-                    f"use a heading slug instead of a numeric link fragment: {reference.destination}",
-                )
-            )
-            continue
-
         try:
             relpath = content.resolve(target.path)
         except ValueError:
@@ -180,6 +164,8 @@ def reference_findings(
             continue
 
         if not content.is_file(relpath):
+            if allow_dangling_links:
+                continue
             message = f"missing local Markdown link target: {reference.destination}"
             findings.append(
                 Finding(
@@ -196,7 +182,17 @@ def reference_findings(
             continue
 
         target_document = _target_document(content, documents, relpath)
-        if not fragment_resolves(target_document, fragment):
+        if relpath.startswith("knowledge/") and locators.NUMBERED.fullmatch(fragment):
+            if fragment not in locators.heading_anchors(target_document).values():
+                findings.append(
+                    Finding(
+                        reference.source_path,
+                        reference.line,
+                        "error",
+                        f"use a heading slug instead of a numeric link fragment: {reference.destination}",
+                    )
+                )
+        elif not allow_dangling_links and not fragment_resolves(target_document, fragment):
             message = f"missing local Markdown link anchor '#{fragment}': {reference.destination}"
             findings.append(
                 Finding(

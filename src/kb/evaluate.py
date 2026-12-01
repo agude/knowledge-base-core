@@ -199,7 +199,7 @@ def _section_anchors(root: Path) -> dict[str, str]:
     for path in corpus.markdown_files(root, "knowledge"):
         document = corpus.read_document(root, path)
         for section, slug in locators.section_slugs(document).items():
-            if not locators.NUMBERED.fullmatch(slug):
+            if slug not in {"title", "top"} and not locators.NUMBERED.fullmatch(slug):
                 anchors[f"{path}#{slug}"] = f"{path}#{section}"
     return anchors
 

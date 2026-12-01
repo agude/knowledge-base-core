@@ -14,6 +14,7 @@ from kb.model import Document
 _DEFINITION = re.compile(r" {0,3}\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*)")
 _ESCAPED_PUNCTUATION = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])")
 _EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_DESTINATION_SUFFIX = re.compile(r"[?#]")
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,8 @@ class Reference:
 
     def local_target(self, *, decode_percent_escapes: bool = False) -> locators.Locator | None:
         """A relative target joined to the source directory, before filesystem resolution."""
-        path, separator, fragment = self.destination.partition("#")
+        path, suffix = split_destination(self.destination)
+        _, separator, fragment = suffix.partition("#")
         if decode_percent_escapes:
             path, fragment = unquote(path), unquote(fragment)
         if path.startswith("/") or PureWindowsPath(path).is_absolute():
@@ -64,6 +66,14 @@ class Reference:
         source = PurePosixPath(self.source_path)
         target = str(source.parent / path) if path else self.source_path
         return locators.Locator(target, fragment if separator else None)
+
+
+def split_destination(destination: str) -> tuple[str, str]:
+    """Separate a link's path from its literal query and fragment suffix."""
+    match = _DESTINATION_SUFFIX.search(destination)
+    if match is None:
+        return destination, ""
+    return destination[: match.start()], destination[match.start() :]
 
 
 def references(document: Document) -> list[Reference]:

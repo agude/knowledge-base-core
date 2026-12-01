@@ -309,13 +309,12 @@ def _heading_names(document: model.Document) -> dict[str, int]:
     return anchors
 
 
-def _relative(target: locators.Locator, path: str) -> str:
+def _relative(target: locators.Locator, path: str, query: str = "") -> str:
     fragment = "#" + quote(target.fragment, safe="") if target.fragment else ""
-    if target.path == path and fragment:
-        return fragment
-    return (
-        quote(Path(os.path.relpath(target.path, Path(path).parent)).as_posix(), safe="/") + fragment
-    )
+    if target.path == path and (query or fragment):
+        return query + fragment
+    relative = Path(os.path.relpath(target.path, Path(path).parent)).as_posix()
+    return quote(relative, safe="/") + query + fragment
 
 
 def _rewrite(
@@ -332,7 +331,7 @@ def _rewrite(
             span = reference.span
             if reference.line - 1 not in placements or span.line not in placements:
                 continue
-            replacement = _destination(content, origin.path, path, reference, targets)
+            replacement = _destination(content, origin, path, reference, targets)
             if replacement is not None:
                 index = placements[span.line]
                 original = origin.lines[span.line]
@@ -350,7 +349,7 @@ def _heading_prefix(line: str) -> int:
 
 def _destination(
     content: snapshot.Worktree,
-    origin: str,
+    origin: model.Document,
     path: str,
     reference: links.Reference,
     targets: dict[str, dict[str | None, locators.Locator]],
@@ -369,12 +368,17 @@ def _destination(
     mapped = fragments.get(fragment)
     if mapped is None and fragment is not None:
         mapped = fragments.get(locators.lower_heading(fragment)) or fragments.get(None)
+    span = reference.span
+    destination_path, suffix = links.split_destination(
+        origin.lines[span.line][span.start : span.end]
+    )
+    query = suffix.partition("#")[0]
     if mapped is not None and (mapped.path != resolved or mapped.fragment != local.fragment):
-        return _relative(mapped, path)
-    if path != origin and (
-        Path(path).parent != Path(origin).parent or not reference.destination.partition("#")[0]
+        return _relative(mapped, path, query)
+    if path != origin.path and (
+        Path(path).parent != Path(origin.path).parent or not destination_path
     ):
-        return _relative(locators.Locator(resolved, local.fragment), path)
+        return _relative(locators.Locator(resolved, local.fragment), path, query)
     return None
 
 

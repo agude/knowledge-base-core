@@ -23,7 +23,8 @@ def valid_article(body: str) -> str:
 
 @pytest.mark.parametrize("path", ["sources/receipt.md", "questions/resolved/q.md"])
 def test_historical_records_can_contain_dangling_links(tmp_path: Path, path: str) -> None:
-    document = model.parse(path, "[Old page](../../knowledge/moved.md#1)\n")
+    knowledge = "../" * len(Path(path).parent.parts) + "knowledge"
+    document = model.parse(path, f"[Old page]({knowledge}/moved.md#1)\n")
 
     assert lint.reference_findings(tmp_path, document, {}) == []
 
@@ -181,4 +182,48 @@ def test_references_skip_legacy_metadata_and_code() -> None:
 
     assert [(reference.destination, reference.line) for reference in lint.references(document)] == [
         ("third.md", 8),
+    ]
+
+
+def test_numeric_fragment_can_name_a_heading_slug(tmp_path: Path) -> None:
+    target = tmp_path / "knowledge/report.md"
+    target.parent.mkdir()
+    target.write_text("# Report\n\n## 2024\n", encoding="utf-8")
+    source = model.parse("knowledge/source.md", "[Year](report.md#2024)\n")
+
+    assert lint.reference_findings(tmp_path, source, {}) == []
+
+
+@pytest.mark.parametrize("directory", ["observations/archived", "sources"])
+def test_numeric_fragment_can_select_an_immutable_record_section(
+    tmp_path: Path, directory: str
+) -> None:
+    target = tmp_path / directory / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# Report\n\n## Summary\n", encoding="utf-8")
+    source = model.parse("knowledge/source.md", f"[Summary](../{directory}/report.md#1)\n")
+
+    assert lint.reference_findings(tmp_path, source, {}) == []
+
+
+@pytest.mark.parametrize("directory", ["sources", "questions/resolved"])
+def test_historical_links_skip_only_missing_target_and_anchor_checks(
+    tmp_path: Path, directory: str
+) -> None:
+    root = tmp_path / "content"
+    target = root / directory / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# Report\n", encoding="utf-8")
+    escape = "../" * (directory.count("/") + 2) + "outside.md"
+    source = model.parse(
+        f"{directory}/source.md",
+        f"[Escape]({escape}) [Missing](missing.md) [Anchor](report.md#missing).[^note]\n\n"
+        "[^note]: `observations/archived/missing.md#1`\n",
+    )
+
+    findings = lint.reference_findings(root, source, {})
+
+    assert [finding.message for finding in findings] == [
+        f"local Markdown link escapes content root: {escape}",
+        "unresolved footnote observation: observations/archived/missing.md#1",
     ]

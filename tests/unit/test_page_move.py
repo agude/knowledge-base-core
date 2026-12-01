@@ -1,10 +1,14 @@
 """A failed move restores the pages and manifest it has already replaced."""
 
+import errno
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from kb import page_move
+from kb import curation, page_move
+from kb.errors import KbError
 
 
 def test_move_rolls_back_if_removing_the_old_page_fails(
@@ -37,4 +41,58 @@ def test_move_rolls_back_if_removing_the_old_page_fails(
         page_move._apply(scratch, edits, old)
 
     assert not new.exists()
+    assert {path: path.read_bytes() for path in original} == original
+
+
+def test_unwritable_questions_directory_rolls_back_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = tmp_path / "knowledge/old.md"
+    new = tmp_path / "knowledge/new/nested/new.md"
+    linking = tmp_path / "knowledge/linking.md"
+    question = tmp_path / "questions/open/question.md"
+    manifest = tmp_path / "batch.json"
+    git_directory = tmp_path / ".git"
+    git_directory.mkdir()
+    original = {old: b"old", linking: b"link to old", question: b"old context", manifest: b"scope"}
+    for path, data in original.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    batch = curation.make_batch(
+        "20261026T120000-a1b2c3d4",
+        datetime(2026, 10, 26, 12, tzinfo=UTC),
+        0,
+        (),
+        pages=("knowledge/old.md",),
+    )
+    replace = Path.replace
+
+    def deny_question_write(path: Path, target: Path) -> Path:
+        if target.parent == question.parent:
+            raise PermissionError(errno.EACCES, "Permission denied", str(target))
+        return replace(path, target)
+
+    page_edits = [page_move.Edit(old, new, b"moved"), page_move.Edit(linking, linking, b"updated")]
+    question_edits = [page_move.Edit(question, question, b"new context")]
+
+    question.parent.chmod(0o555)
+    try:
+        if os.access(question.parent, os.W_OK):
+            monkeypatch.setattr(Path, "replace", deny_question_write)
+        with pytest.raises(KbError, match=r"mv: .*Permission denied.*questions[/\\]open"):
+            page_move.apply_batch(
+                tmp_path,
+                git_directory,
+                batch,
+                manifest,
+                page_edits,
+                "mv",
+                removed="knowledge/old.md",
+                created="knowledge/new/nested/new.md",
+                questions=question_edits,
+            )
+    finally:
+        question.parent.chmod(0o755)
+
+    assert not (tmp_path / "knowledge/new").exists()
     assert {path: path.read_bytes() for path in original} == original

@@ -240,11 +240,13 @@ another H2, or contains a date. It also warns if `## Related` precedes
 another H2 or the article exceeds 300 lines or 15 H2 sections.
 External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
-Use heading slugs in local links from `knowledge/`, for example
-`[Restart order](nas.md#restart-order)`. Numeric fragments such as
-`nas.md#1` are lint errors. Numbered locators still work in commands such
-as `kb read` and `kb edit`. Links in `sources/` and `questions/resolved/`
-are exempt from dangling-link checks.
+Use heading slugs in links to pages under `knowledge/`, for example
+`[Restart order](nas.md#restart-order)`. A numeric fragment is valid if it
+matches a heading slug, such as `#2024` for `## 2024`. Numbered section
+locators still work for records under `observations/` and `sources/` and
+in commands such as `kb read` and `kb edit`. Links in `sources/` and
+`questions/resolved/` are exempt from missing-target and missing-anchor checks.
+Root-escape and footnote observation checks still apply when validating these files.
 
 V3 warns about pages with no inbound Markdown links from another page under
 `knowledge/`. Every lint run that checks a page scans the whole corpus for
@@ -338,14 +340,16 @@ Both commands require a page batch and use content-relative Markdown paths
 under `knowledge/`. Include the page you intend to move or remove in
 `start --pages`. The destination of a move must be unused.
 
-`kb mv` updates inbound Markdown links in `knowledge/`, relative links in
-the moved page, and matching `context` fields in `questions/open/`. It
-preserves section fragments and includes the affected files in the batch.
-`--title` changes the front-matter title and adds the old title as an alias.
+`kb mv` updates incoming Markdown links in `knowledge/` and open question bodies,
+relative links in the moved page, and matching open question contexts. It preserves
+query strings and fragments and includes the affected files in the batch.
+`--title` changes the front-matter title, adds the old title as an alias, and
+updates the H1 when it matches the old title. The command reports a distinct H1.
 
-`kb rm PATH` lists the knowledge pages linking to the target and refuses the
-deletion until those links are removed. Both commands leave `sources/` and
-`questions/resolved/` intact. Links from those directories never block deletion.
+`kb rm PATH` ignores self-links and lists other knowledge pages linking to
+the target and open questions whose context resolves to it. Before retrying,
+remove or redirect those links and change the contexts or resolve the questions.
+Links in `sources/` and `questions/resolved/` are exempt from the deletion check.
 
 #### `kb edit extract` and `kb edit merge`
 
@@ -664,6 +668,8 @@ outcome with its locator or reason, and each question resolved. Section
 destinations use heading slugs such as `knowledge/home/hvac.md#weekly-timer-behavior`.
 Repeated slugs receive numeric suffixes in article order. An empty slug keeps the
 numbered locator.
+For a chain of moves in a page batch, the commit's page scope lists the original
+and final paths.
 The commit runs the content hook. If the commit fails before it is created,
 finish unstages only the paths it staged and leaves worktree bytes unchanged.
 If Git cannot unstage them, finish preserves the files and reports the paths that need

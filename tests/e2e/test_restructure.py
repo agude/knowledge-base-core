@@ -136,7 +136,8 @@ def test_merge_nests_sections_preserves_colliding_notes_and_commits_question_con
         kb,
         INDEX,
         "Wiki",
-        "## Start\n\n[Old](operations.md#summary) [Page](operations.md) [Top](operations.md#top).\n",
+        "## Start\n\n[Old](operations.md?view=full#summary) "
+        "[Page](operations.md) [Top](operations.md#top).\n",
     )
     question = kb.content / QUESTION
     question.write_text(question.read_text().replace("context: infra", f"context: {SOURCE}"))
@@ -155,7 +156,7 @@ def test_merge_nests_sections_preserves_colliding_notes_and_commits_question_con
     assert "[ref]: ../index.md#start" in merged
     assert "[Old](#child)" in merged
     index = (kb.content / INDEX).read_text(encoding="utf-8")
-    assert "[Old](team/details.md#summary-1)" in index
+    assert "[Old](team/details.md?view=full#summary-1)" in index
     assert "[Page](team/details.md) [Top](team/details.md)" in index
     assert f'context: "{DESTINATION}"' in question.read_text()
     assert kb.git("rev-parse", "HEAD") == base

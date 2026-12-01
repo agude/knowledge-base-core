@@ -3,6 +3,7 @@
 import os
 import stat
 from collections import defaultdict
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -32,20 +33,22 @@ def move(
     old: str,
     target: Path,
     title: str | None,
-) -> None:
+) -> str | None:
     """Prepare every content edit and register changed paths with the page batch."""
     new = target.relative_to(root).as_posix()
     index = LinkIndex(root)
+    content = snapshot.Worktree(root)
     linking_pages = {link.source.locator.path for link in index.inbound(old)}
     page_edits = []
+    note = None
     for path in sorted(linking_pages | {old}):
         original = articles.page_path(root, path, "mv")
         article = articles.read(root, path, "mv")
         document = model.parse(path, article.text)
         moved = path == old
-        text = _rewrite_links(snapshot.Worktree(root), document, article.text, old, new)
+        text = _rewrite_links(content, document, article.text, old, new)
         if moved and title is not None and title != document.title:
-            text = _rename(text, document, title)
+            text, note = _rename(text, document, title)
         if moved or text != article.text:
             page_edits.append(
                 Edit(original, target if moved else original, (article.bom + text).encode())
@@ -59,8 +62,9 @@ def move(
         "mv",
         removed=old,
         created=new,
-        questions=question_edits(root, old, new, "mv"),
+        questions=question_edits(root, old, new, "mv", rewrite_links=True),
     )
+    return note
 
 
 def apply_batch(
@@ -89,14 +93,32 @@ def apply_batch(
     )
     manifest_edit = Edit(manifest, manifest, curation.render_batch(updated).encode())
 
-    if created is not None:
-        fixed_directory(root, created.rsplit("/", 1)[0], command=who, create=True)
-    temporary = scratch.shared_directory(git_directory, who)
-    _apply(
-        temporary,
-        [*page_edits, *question_changes, manifest_edit],
-        root / removed if removed is not None else None,
-    )
+    def make_target_directory(rollback: ExitStack) -> None:
+        def remove_on_failure(directory: Path) -> None:
+            rollback.callback(directory.rmdir)
+
+        if created is not None:
+            fixed_directory(
+                root,
+                created.rsplit("/", 1)[0],
+                command=who,
+                create=True,
+                on_create=remove_on_failure,
+            )
+
+    try:
+        temporary = scratch.shared_directory(git_directory, who)
+        _apply(
+            temporary,
+            [*page_edits, *question_changes, manifest_edit],
+            root / removed if removed is not None else None,
+            make_target_directory,
+        )
+    except OSError as error:
+        detail = error.strerror or str(error)
+        path = error.filename2 or error.filename
+        location = f" ({path})" if path is not None else ""
+        raise KbError(f"{who}: could not apply page edits: {detail}{location}") from error
 
 
 def _rewrite_links(
@@ -108,7 +130,7 @@ def _rewrite_links(
     lines = text.split("\n")
     for reference in links.references(document):
         local = reference.local_target(decode_percent_escapes=True)
-        if local is None or not reference.destination.partition("#")[0]:
+        if local is None or not links.split_destination(reference.destination)[0]:
             continue
         try:
             destination = content.resolve(local.path)
@@ -120,9 +142,9 @@ def _rewrite_links(
             continue
 
         span = reference.span
-        _, separator, fragment = lines[span.line][span.start : span.end].partition("#")
+        _, suffix = links.split_destination(lines[span.line][span.start : span.end])
         relative = Path(os.path.relpath(destination, source_directory)).as_posix()
-        changes[span.line][span] = quote(relative, safe="/") + separator + fragment
+        changes[span.line][span] = quote(relative, safe="/") + suffix
 
     for line, edits in changes.items():
         for span in sorted(edits, key=lambda item: item.start, reverse=True):
@@ -130,33 +152,78 @@ def _rewrite_links(
     return "\n".join(lines)
 
 
-def _rename(text: str, document: model.Document, title: str) -> str:
+def _rename(text: str, document: model.Document, title: str) -> tuple[str, str | None]:
     aliases = document.items("aliases")
     old_title = document.title
+    note = None
+    if document.h1 is None:
+        note = "Note: the page has no H1 to update."
+    elif document.h1 != old_title:
+        note = f"Note: kept the H1 {document.h1!r} because it differs from the old title."
+    else:
+        lines = model.split_raw_lines(text)
+        index = document.h1_positions[0]
+        line = lines[index]
+        ending = line[len(line.rstrip("\r\n")) :]
+        heading = f"# {title.strip()}"
+        if model.heading(heading) != (1, title.strip()):
+            heading += " #"
+        lines[index] = heading + ending
+        text = "".join(lines)
     if old_title and all(names.normalize(old_title) != names.normalize(alias) for alias in aliases):
         text = model.edit_front_matter_list(text, "aliases", (*aliases, old_title))
-    return model.edit_front_matter(text, "title", title, quoted=True)
+    return model.edit_front_matter(text, "title", title, quoted=True), note
 
 
-def question_edits(root: Path, old: str, new: str, who: str) -> list[Edit]:
-    edits: list[Edit] = []
-    directory = fixed_directory(root, OPEN_QUESTIONS, command=who, create=False, optional=True)
-    if directory is None:
-        return edits
-    for path in sorted(set(corpus.markdown_files(root, OPEN_QUESTIONS))):
-        if not path.startswith(f"{OPEN_QUESTIONS}/"):
-            continue
-        target = root / path
-        raw = target.read_bytes()
+def questions_with_context(root: Path, page: str) -> list[str]:
+    """List open questions whose stored context resolves to the page."""
+    matching = []
+    for path, raw in _open_questions(root, "rm"):
         document = model.parse_front_matter(path, corpus.decode_text(raw))
+        if areas.canonical_area(root, document.scalar("context")) == page:
+            matching.append(path)
+    return matching
+
+
+def question_edits(
+    root: Path, old: str, new: str, who: str, *, rewrite_links: bool = False
+) -> list[Edit]:
+    """Update matching contexts and, for moves, links in open question bodies."""
+    edits: list[Edit] = []
+    content = snapshot.Worktree(root)
+    parse = model.parse if rewrite_links else model.parse_front_matter
+    for path, raw in _open_questions(root, who):
+        text = corpus.decode_text(raw)
+        document = parse(path, text)
+        updated = _rewrite_links(content, document, text, old, new) if rewrite_links else text
         if areas.canonical_area(root, document.scalar("context")) == old:
-            bom, text = corpus.split_bom(raw.decode("utf-8"))
-            updated = model.edit_front_matter(text, "context", new, quoted=True)
+            updated = model.edit_front_matter(updated, "context", new, quoted=True)
+        if updated != text:
+            try:
+                bom, _ = corpus.split_bom(raw.decode("utf-8"))
+            except UnicodeDecodeError as error:
+                raise KbError(f"{who}: {path} is not valid UTF-8: {error.reason}") from error
+            target = root / path
             edits.append(Edit(target, target, (bom + updated).encode()))
     return edits
 
 
-def _apply(scratch_directory: Path, edits: list[Edit], moved_from: Path | None) -> None:
+def _open_questions(root: Path, who: str) -> Iterator[tuple[str, bytes]]:
+    directory = fixed_directory(root, OPEN_QUESTIONS, command=who, create=False, optional=True)
+    if directory is None:
+        return
+    for path in sorted(set(corpus.markdown_files(root, OPEN_QUESTIONS))):
+        if not path.startswith(f"{OPEN_QUESTIONS}/"):
+            continue
+        yield path, (root / path).read_bytes()
+
+
+def _apply(
+    scratch_directory: Path,
+    edits: list[Edit],
+    moved_from: Path | None,
+    make_target_directory: Callable[[ExitStack], None] | None = None,
+) -> None:
     """Stage all replacement bytes and roll back completed edits on write failure."""
     with TemporaryDirectory(prefix="page-edit-", dir=scratch_directory) as directory:
         temporary = Path(directory)
@@ -172,6 +239,8 @@ def _apply(scratch_directory: Path, edits: list[Edit], moved_from: Path | None) 
             prepared.append((edit, replacement, backup))
 
         with ExitStack() as rollback:
+            if make_target_directory is not None:
+                make_target_directory(rollback)
             for edit, replacement, backup in prepared:
                 if edit.original == edit.target:
                     replacement.replace(edit.target)

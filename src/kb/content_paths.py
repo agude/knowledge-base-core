@@ -1,5 +1,6 @@
 """Validation for fixed writable directories under the content root."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 from kb.errors import KbError
@@ -12,6 +13,7 @@ def fixed_directory(
     command: str,
     create: bool,
     optional: bool = False,
+    on_create: Callable[[Path], None] | None = None,
 ) -> Path | None:
     """Resolve a fixed content directory without following directory symlinks."""
     components = relative.split("/")
@@ -39,6 +41,8 @@ def fixed_directory(
         for path in paths:
             if not path.exists():
                 path.mkdir()
+                if on_create is not None:
+                    on_create(path)
             if path.is_symlink():
                 raise KbError(f"{command}: content directory is a symlink: {relative}")
             if not path.is_dir() or not path.resolve().is_relative_to(root_resolved):

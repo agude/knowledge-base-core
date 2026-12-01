@@ -47,12 +47,12 @@ META_SPEC = Spec(
 )
 MV_SPEC = Spec(
     usage="mv OLD NEW [--title NEW_TITLE]",
-    summary="Move a page and update links and open question contexts in a page batch.",
+    summary="Move a page and update links and open questions in a page batch.",
     valued=frozenset({"--title"}),
 )
 RM_SPEC = Spec(
     usage="rm PATH",
-    summary="Remove a page with no incoming knowledge links in a page batch.",
+    summary="Remove a page with no links from other pages or open question contexts.",
 )
 EXTRACT_SPEC = Spec(
     usage="edit extract ARTICLE#SECTION --to PATH [--title T] [--summary TEXT]",
@@ -136,16 +136,17 @@ def run_mv(words: Sequence[str]) -> int:
         _scan(directory, "mv", (old, new) if title is None else (old, new, title))
         if title is not None:
             _check_names(root, old, (title,))
-        page_move.move(
+        note = page_move.move(
             root, directory, batch, curate.batch_path(root, batch.id), old, target, title
         )
-        return f"Moved: {old} -> {new}"
+        report = f"Moved: {old} -> {new}"
+        return f"{report}\n{note}" if note else report
 
     return _locked(MV_SPEC, "mv", move)
 
 
 def run_rm(words: Sequence[str]) -> int:
-    """Remove a page only after its incoming links have been cleared."""
+    """Remove a page after clearing its external backlinks and question contexts."""
     parsed = args.parse(RM_SPEC, words)
     if parsed.help:
         sys.stdout.write(RM_SPEC.help_text())
@@ -159,9 +160,23 @@ def run_rm(words: Sequence[str]) -> int:
         target = _require_page(root, path, "rm")
         curate.check_page_scope(root, batch, path, "rm")
         _scan(directory, "rm", (path,))
-        linking = sorted({link.source.locator.path for link in LinkIndex(root).inbound(path)})
+        linking = sorted(
+            {link.source.locator.path for link in LinkIndex(root).inbound(path)} - {path}
+        )
+        questions = page_move.questions_with_context(root, path)
+        blockers = []
         if linking:
-            raise KbError("\n".join([f"rm: pages link to {path}:", *(f"  {p}" for p in linking)]))
+            blockers.extend([f"rm: pages link to {path}:", *(f"  {p}" for p in linking)])
+        if questions:
+            blockers.extend(
+                [
+                    f"rm: open questions have context {path}:",
+                    *(f"  {question}" for question in questions),
+                    "First change the context or resolve each listed question.",
+                ]
+            )
+        if blockers:
+            raise KbError("\n".join(blockers))
         target.unlink()
         return f"Removed: {path}"
 

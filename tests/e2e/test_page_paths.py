@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+import pytest
+
 from .harness import Kb
 from .test_page_batch import _ok, _refused
 
@@ -73,6 +75,7 @@ def test_move_updates_relative_links_and_question_context_in_one_batch(git_kb: K
     moved = kb.content / NEW
     moved_bytes = moved.read_bytes()
     assert moved_bytes.startswith(b'\xef\xbb\xbf---\r\ntitle: "Household finances"\r\n')
+    assert b"# Household finances\r\n" in moved_bytes
     assert b'aliases:\r\n  - "Personal finance"\r\n  - "Finances"\r\n' in moved_bytes
     assert b"[Taxes](../user/taxes.md) [Self](finances.md#budget) [Anchor](#budget)" in moved_bytes
     assert b"[Receipt](../../sources/vendor-guide.md)" in moved_bytes
@@ -97,7 +100,7 @@ def test_move_updates_relative_links_and_question_context_in_one_batch(git_kb: K
     assert kb.git("rev-parse", "HEAD^") == before
     assert kb.git("status", "--porcelain") == ""
     assert f'context: "{NEW}"' in kb.git("show", f"HEAD:{OPEN}")
-    assert f"Open question contexts updated:\n- {OPEN}" in kb.git("log", "-1", "--format=%B")
+    assert f"Open questions updated:\n- {OPEN}" in kb.git("log", "-1", "--format=%B")
 
 
 def test_remove_lists_knowledge_backlinks_and_ignores_exempt_files(git_kb: Kb) -> None:
@@ -139,3 +142,109 @@ def test_plain_move_preserves_the_original_aliases(git_kb: Kb) -> None:
     _ok(git_kb, "curate", "start", "--pages", OLD)
     _ok(git_kb, "mv", OLD, NEW)
     assert (git_kb.content / NEW).read_bytes() == text.encode()
+
+
+@pytest.mark.parametrize("link", ["#budget", "finances.md#budget"])
+def test_remove_ignores_self_links(git_kb: Kb, link: str) -> None:
+    article = _write(git_kb, OLD, _page("Finances", f"[Budget]({link})\n\n## Budget\n"))
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", OLD)
+
+    _ok(git_kb, "rm", OLD)
+
+    assert not article.exists()
+
+
+@pytest.mark.parametrize("move_first", [False, True])
+def test_remove_lists_links_and_open_question_contexts(git_kb: Kb, move_first: bool) -> None:
+    _write(git_kb, OLD, _page("Finances", "Budget.\n"))
+    linking = _write(git_kb, NEARBY, _page("Taxes", "[Finances](finances.md)\n"))
+    _write(git_kb, OPEN, '---\ntitle: Open\ncontext: "./user/finances.md"\n---\n')
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", OLD)
+    path = OLD
+    if move_first:
+        _ok(git_kb, "mv", OLD, NEW)
+        path = NEW
+
+    refused = git_kb("rm", path)
+
+    assert refused.returncode == 1
+    assert f"pages link to {path}" in refused.stderr
+    assert NEARBY in refused.stderr
+    assert OPEN in refused.stderr
+    assert "change the context or resolve" in refused.stderr
+    assert (git_kb.content / path).is_file()
+
+    linking.write_text(_page("Taxes", "Budget.\n"), encoding="utf-8")
+    _refused(git_kb, ("rm", path), OPEN)
+
+
+def test_rename_keeps_a_distinct_h1_and_reports_it(git_kb: Kb) -> None:
+    text = _page("Finances", "Budget.\n").replace("# Finances", "# Budget and accounts")
+    _write(git_kb, OLD, text)
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", OLD)
+
+    report = _ok(git_kb, "mv", OLD, NEW, "--title", "Household finances")
+
+    moved = (git_kb.content / NEW).read_text()
+    assert 'title: "Household finances"' in moved
+    assert "# Budget and accounts\n" in moved
+    assert "H1" in report and "Budget and accounts" in report
+
+
+def test_move_rewrites_question_body_with_an_unrelated_context(git_kb: Kb) -> None:
+    _write(git_kb, OLD, _page("Finances", "## Budget\n"))
+    original = (
+        '---\ntitle: Open\ncontext: "knowledge/infra"\n---\n\n'
+        f"[Budget][report] `[example](../../{OLD})`\n\n"
+        f'[report]: ../../{OLD}#budget "Report"\n'
+    )
+    question = _write(git_kb, OPEN, original)
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", OLD)
+
+    _ok(git_kb, "mv", OLD, NEW)
+    _ok(git_kb, "curate", "finish")
+
+    expected = original.replace(f"[report]: ../../{OLD}", f"[report]: ../../{NEW}")
+    assert question.read_text() == expected
+    assert git_kb.git("show", f"HEAD:{OPEN}") == expected
+
+
+def test_move_preserves_query_and_fragment_text(git_kb: Kb) -> None:
+    target = "knowledge/money/reports/finances.md"
+    query = "?view=full&tag=%2f"
+    _write(
+        git_kb,
+        OLD,
+        _page("Finances", f"[Taxes](taxes.md{query}#summary) [Again]({query}#budget)\n"),
+    )
+    _write(git_kb, NEARBY, _page("Taxes", "## Summary\n"))
+    inbound = _write(git_kb, INBOUND, _page("Budget", f"[Page](../user/finances.md{query})\n"))
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", OLD)
+
+    _ok(git_kb, "mv", OLD, target)
+
+    moved = (git_kb.content / target).read_text()
+    assert f"[Taxes](../../user/taxes.md{query}#summary) [Again]({query}#budget)" in moved
+    assert f"[Page](../money/reports/finances.md{query})" in inbound.read_text()
+
+
+def test_chained_moves_list_only_endpoints_in_commit_page_scope(git_kb: Kb) -> None:
+    final = "knowledge/money/accounts.md"
+    _write(git_kb, OLD, _page("Finances", "Budget.\n"))
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", OLD)
+
+    _ok(git_kb, "mv", OLD, NEW)
+    _ok(git_kb, "mv", NEW, final)
+    _ok(git_kb, "curate", "finish")
+
+    message = git_kb.git("log", "-1", "--format=%B")
+    assert message.split("Page scope:\n")[1].split("\n\n")[0].splitlines() == [
+        f"- {OLD}",
+        f"- {final}",
+    ]

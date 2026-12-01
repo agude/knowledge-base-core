@@ -153,6 +153,20 @@ def test_run_cases_uses_the_curated_ranking() -> None:
     assert outcomes[0].hit
 
 
+def test_eval_preserves_reserved_locators_and_maps_other_heading_slugs(tmp_path: Path) -> None:
+    path = "knowledge/report.md"
+    article = tmp_path / path
+    article.parent.mkdir()
+    article.write_text(
+        "---\ntitle: Report\n---\n# Report\n\nLead.\n\n## Title\n\n## Top\n\n## Details\n",
+        encoding="utf-8",
+    )
+    labels = (f"{path}#title", f"{path}#top", f"{path}#details")
+    outcome = evaluate.run_cases(tmp_path, [evaluate.Case("report", "report", labels, True)])[0]
+
+    assert outcome.case.expected == (*labels[:2], f"{path}#3")
+
+
 def test_main_scores_the_named_set_and_its_content(capsys: pytest.CaptureFixture[str]) -> None:
     questions = FIXTURES / "retrieval-question-v1" / "questions.json"
     assert evaluate.main([str(questions)]) == 0
