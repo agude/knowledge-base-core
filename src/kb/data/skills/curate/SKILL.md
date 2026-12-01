@@ -90,8 +90,30 @@ Completion records the observation's destinations in the batch manifest.
 A commit hook sets `updated` to today's UTC date on staged articles when
 needed. Add a plain-text `as of YYYY-MM-DD` next to facts that change.
 Use `kb lint --stale [N]` to find the oldest dated facts in Status and
-Open items. `kb lint` checks article structure, metadata, and local Markdown links
-before publication. Legacy section markers and front-matter `sources`,
+Open items.
+
+Cite Decisions entries, History entries, and facts with an `as of` date.
+Put a named footnote reference beside the claim, for example
+`[^invoice-paid]`. Include its definition in the text you pass to `kb edit`.
+The edit puts definitions after the last section and keeps definitions shared
+by other sections. Use any of these citation forms as the definition body:
+
+- A Markdown link to a `sources/` record, relative to the article.
+- An inline-code observation locator such as
+  `observations/archived/20261014T205754-bd258adc.md#3`, relative to the
+  content root. Use a section number or heading slug when citing a section.
+- Plain text `Alex, YYYY-MM-DD` for a fact Alex supplied.
+
+```markdown
+The invoice is paid in full as of 2026-10-14.[^invoice-paid]
+
+[^invoice-paid]: [Receipt](../../sources/2026-10-14-3gen-receipt.md)
+```
+
+Indent continuation lines by four spaces. `kb read` and `kb recall` show
+definitions after the sections that cite them. `kb lint` checks article
+structure, metadata, local links, and footnotes before publication. Legacy
+section markers and front-matter `sources`,
 `ttl`, and `verified` produce deprecation warnings.
 
 Settle each item with exactly one outcome:

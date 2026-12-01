@@ -303,7 +303,7 @@ def article_candidates(document: Document) -> list[Candidate]:
     title = document.title or ""
     aliases = ArticleMeta.read(document).aliases
     candidates: list[Candidate] = []
-    top = document.prose(document.body_start, document.top_end)
+    top = document.prose(document.body_start, document.top_end, skip_footnotes=True)
     if top:
         heading = document.h1 or title or PurePosixPath(document.path).stem
         unit = make_unit(title, aliases, document.top_headings, top)
@@ -316,7 +316,7 @@ def article_candidates(document: Document) -> list[Candidate]:
             title,
             aliases,
             [section.heading, *subheadings],
-            document.prose(section.start, section.end),
+            document.prose(section.start, section.end, skip_footnotes=True),
         )
         candidates.append(Candidate(section.key, section.heading, unit))
     return candidates

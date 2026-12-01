@@ -1,8 +1,9 @@
 """Locators: the names kb prints and accepts.
 
 A locator is PATH, or PATH#FRAGMENT. The fragment is "title" (the front
-matter title), "top" (the body before the first H2), "N" (the Nth H2 with
-its H3s), or "N.M" (the Mth H3 under the Nth H2). Resolving PATH to a file
+    matter title), "top" (the body before the first H2), "N" (the Nth H2 with
+    its H3s), or "N.M" (the Mth H3 under the Nth H2). Observation sections
+    also accept heading slugs. Resolving PATH to a file
 needs the file system, so the corpus module does it. This module parses a
 locator, selects the text it names, and formats the header line.
 """
@@ -47,7 +48,7 @@ def parse_locator(text: str) -> Locator:
     if not separator:
         return Locator(path, None)
     if NUMBERED.fullmatch(fragment):
-        fragment = ".".join(str(int(part)) for part in fragment.split("."))
+        fragment = ".".join(part.lstrip("0") or "0" for part in fragment.split("."))
     return Locator(path, fragment)
 
 
@@ -87,6 +88,11 @@ def select(document: Document, fragment: str) -> Selection | None:
     if fragment == "top":
         return Selection(document.h1 or document.title or "", document.top_lines(), None)
     section = document.section(fragment)
+    if section is None and document.path.startswith("observations/") and fragment:
+        slug = lower_heading(fragment)
+        section = next(
+            (item for item in document.sections if heading_slug(item.heading) == slug), None
+        )
     if section is None:
         return None
     return Selection(section.heading, document.section_lines(section), section)

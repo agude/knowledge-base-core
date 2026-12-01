@@ -280,7 +280,7 @@ def _candidate_pairs(root: Path, scope: str | None) -> list[tuple[Document, sear
 
 def section_block(document: Document, candidate: search.Candidate) -> str:
     section = None if candidate.fragment == "top" else document.section(candidate.fragment)
-    lines = document.top_lines() if section is None else document.section_lines(section)
+    lines = document.cited_lines(section)
     head = locators.article_header(
         document, f"{document.path}#{candidate.fragment}", candidate.heading, section
     )

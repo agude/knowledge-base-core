@@ -50,3 +50,9 @@ def test_references_use_the_first_definition_and_normalize_label_whitespace() ->
 
 def test_malformed_definitions_and_undefined_references_do_not_create_targets() -> None:
     assert links.destinations(["[unused][missing]", "[label]: <unclosed"]) == []
+
+
+def test_footnote_definitions_are_skipped_but_their_links_are_checked() -> None:
+    assert links.destinations(
+        ["Fact.[^note]", "[^note]: [Receipt](sources/receipt.md)", "    [More](more.md)"]
+    ) == [(2, "sources/receipt.md"), (3, "more.md")]

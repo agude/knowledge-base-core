@@ -33,7 +33,8 @@ from datetime import datetime
 from typing import Protocol
 
 from kb import addressing
-from kb.model import Document, fence_closes, fence_opening
+from kb.markdown import fence_closes, fence_opening
+from kb.model import Document
 
 MERGE_THRESHOLD = 1024
 SPLIT_THRESHOLD = 4000

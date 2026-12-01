@@ -32,7 +32,8 @@ it returns the best observations, transcripts, and questions as evidence. Add
 kb read knowledge/infra/backups.md#2
 ```
 
-`kb read` and `kb recall` also show the oldest `as of YYYY-MM-DD` date
+`kb read` and `kb recall` append cited footnote definitions to each displayed
+section. They also show the oldest `as of YYYY-MM-DD` date
 in the displayed section when it has one. Use the dates beside individual
 facts to judge how old they are and whether they are still current.
 

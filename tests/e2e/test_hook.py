@@ -314,3 +314,26 @@ def test_commit_references_use_the_effective_index(git_kb: Kb, partial: bool) ->
     assert run_git(git_kb.content, "write-tree") == before
     assert (git_kb.content / source_path).read_text(encoding="utf-8") == source
     assert target.read_text(encoding="utf-8") == ARTICLE
+
+
+def test_footnote_observation_must_resolve_in_the_staged_snapshot(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    observation = "observations/archived/20261015T120000-b1c2d3e4.md"
+    _write(git_kb, observation, "# Observation\n\n## Schedule\n\nNightly.\n")
+    relpath = "knowledge/infra/footnotes.md"
+    _write(
+        git_kb,
+        relpath,
+        ARTICLE.rstrip() + f"[^schedule]\n\n[^schedule]: `{observation}#schedule`.\n",
+    )
+    run_git(git_kb.content, "add", "--", relpath)
+
+    invalid = _commit(git_kb, "Cite an unstaged observation")
+
+    assert invalid.returncode == 1
+    assert f"unresolved footnote observation: {observation}#schedule" in invalid.stderr
+
+    run_git(git_kb.content, "add", "--", observation)
+    valid = _commit(git_kb, "Cite a staged observation")
+    assert valid.returncode == 0, valid.stderr
+    assert f"updated: {TODAY}" in _committed(git_kb, relpath)
