@@ -21,7 +21,7 @@ def test_help_lists_the_subcommands(git_kb: Kb) -> None:
 
     assert result.returncode == 0
     assert result.stdout.startswith(
-        "Usage: kb edit {replace,append,insert,move,remove,meta} ...\n\n"
+        "Usage: kb edit {replace,append,insert,move,remove,meta,extract,merge} ...\n\n"
     )
     insert = git_kb("edit", "insert", "--help")
     assert insert.stdout.startswith(

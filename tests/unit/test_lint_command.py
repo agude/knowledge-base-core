@@ -40,15 +40,17 @@ def test_cli_strict_promotes_only_deprecation_warnings(
 
     assert cli.main(["lint", "knowledge/example.md"]) == 0
     assert capsys.readouterr().out == (
+        "knowledge/example.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
         "knowledge/example.md:7: warning: deprecated: test-only syntax\n"
         "knowledge/example.md:11: warning: duplicate H2 text: Repeated\n"
-        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
+        "Lint: 0 errors, 3 warnings in 1 file(s)\n"
     )
     assert cli.main(["lint", "--strict", "knowledge/example.md"]) == 1
     assert capsys.readouterr().out == (
+        "knowledge/example.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
         "knowledge/example.md:7: error: deprecated: test-only syntax\n"
         "knowledge/example.md:11: warning: duplicate H2 text: Repeated\n"
-        "Lint: 1 error, 1 warning in 1 file(s)\n"
+        "Lint: 1 error, 2 warnings in 1 file(s)\n"
     )
 
 
@@ -95,8 +97,10 @@ def test_run_parses_each_path_once_and_does_not_write_or_use_external_services(
     result = lint_command.run(["knowledge/rules/backups.md", "knowledge/rules/backups.md"])
 
     assert result == 0
-    assert parsed == ["knowledge/rules/backups.md", "knowledge/infra/nas.md"]
-    assert capsys.readouterr().out == "Lint: 0 errors, 0 warnings in 1 file(s)\n"
+    assert sorted(parsed) == sorted(
+        path.relative_to(content).as_posix() for path in (content / "knowledge").rglob("*.md")
+    )
+    assert capsys.readouterr().out.startswith("knowledge/infra/backups.md:1: warning: V3:")
     assert _tree_bytes(content) == before
 
 
@@ -134,6 +138,7 @@ def test_each_reference_target_is_parsed_once(
     assert result == 0
     assert parsed == ["knowledge/source.md", "knowledge/target.md"]
     assert capsys.readouterr().out == (
+        "knowledge/source.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
         "knowledge/source.md:4: warning: deprecated: front matter sources\n"
-        "Lint: 0 errors, 1 warning in 1 file(s)\n"
+        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
     )

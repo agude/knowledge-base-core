@@ -162,3 +162,26 @@ def _scan(text: str, start: int) -> tuple[tuple[Reference, ...], tuple[Observati
             if locator.startswith("observations/"):
                 observations.append(Observation(locator, line))
     return tuple(references), tuple(observations)
+
+
+def rename_labels(notes: Footnotes, raw: list[str], renamed: dict[str, str]) -> list[str]:
+    """Rename parsed references and definition labels, preserving hidden examples."""
+    if not renamed:
+        return raw
+    references = {(ref.line, ref.label) for ref in notes.references}
+    references.update(
+        (ref.line, ref.label) for note in notes.definitions for ref in note.references
+    )
+    references.update((note.start, note.label) for note in notes.definitions)
+    text = "".join(raw)
+    newlines = [match.start() for match in re.finditer("\n", text)]
+
+    def rename(match: re.Match[str]) -> str:
+        label = (match["label"] or "").casefold()
+        line = bisect_right(newlines, match.start())
+        if label in renamed and (line, label) in references:
+            return f"[^{renamed[label]}]"
+        return match[0]
+
+    lines = _INLINE.sub(rename, text).split("\n")
+    return [line + "\n" for line in lines[:-1]] + ([lines[-1]] if lines[-1] else [])

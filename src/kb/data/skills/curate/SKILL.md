@@ -46,6 +46,23 @@ lists backlinks, remove or redirect those links before retrying. Links in
 `sources/` and resolved questions stay intact and are exempt from the
 deletion check. Run lint on the affected pages and finish the batch.
 
+To split out a section, run `kb edit extract ARTICLE#SECTION --to PATH
+[--title T] [--summary TEXT]`. Include ARTICLE in the page batch and use
+an unused path under `knowledge/` for PATH. The command moves subsections
+and cited footnotes, leaves a linked summary, and rewrites inbound links
+to the moved headings. Supply a summary or replace the placeholder before
+finishing.
+
+To combine duplicate pages, include both pages in `start --pages` and run
+`kb edit merge FROM INTO [--under HEADING]`. The command moves content
+into INTO, keeps FROM's title and aliases as aliases, and rewrites inbound
+links and open question contexts. It renames colliding footnote labels and
+removes FROM. Both commands add the affected files to the page batch.
+
+Run lint on the affected pages. V3 checks inbound links across all
+knowledge pages, including pages outside the batch. Review newly orphaned
+pages, then run `kb curate finish`.
+
 ## Start or resume a batch
 
 Start by synchronizing with the remote and selecting a bounded set of pending

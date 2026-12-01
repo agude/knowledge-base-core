@@ -87,7 +87,9 @@ def test_move_updates_relative_links_and_question_context_in_one_batch(git_kb: K
     assert shorthand.read_text() == f'---\ncontext: "{NEW}"\n---\n'
     assert {file: file.read_bytes() for file in exempt} == exempt
     assert f"{NEW}#title" in _ok(kb, "read", "Finances")
-    assert "0 errors, 0 warnings" in _ok(kb, "lint", NEW, NEARBY, INBOUND)
+    findings = _ok(kb, "lint", NEW, NEARBY, INBOUND)
+    assert ": error:" not in findings
+    assert f"{INBOUND}:1: warning: V3:" in findings
     assert kb.git("rev-parse", "HEAD") == before
     assert kb.git("diff", "--cached", "--name-only") == ""
 

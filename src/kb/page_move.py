@@ -19,7 +19,7 @@ OPEN_QUESTIONS = "questions/open"
 
 @dataclass(frozen=True)
 class Edit:
-    original: Path
+    original: Path | None
     target: Path
     content: bytes
 
@@ -38,7 +38,6 @@ def move(
     index = LinkIndex(root)
     linking_pages = {link.source.locator.path for link in index.inbound(old)}
     page_edits = []
-    scoped_pages = [*batch.pages, new]
     for path in sorted(linking_pages | {old}):
         original = articles.page_path(root, path, "mv")
         article = articles.read(root, path, "mv")
@@ -51,20 +50,53 @@ def move(
             page_edits.append(
                 Edit(original, target if moved else original, (article.bom + text).encode())
             )
-            scoped_pages.append(path)
+    apply_batch(
+        root,
+        git_directory,
+        batch,
+        manifest,
+        page_edits,
+        "mv",
+        removed=old,
+        created=new,
+        questions=question_edits(root, old, new, "mv"),
+    )
 
-    question_edits = _question_edits(root, old, new)
-    scoped_questions = [item.target.relative_to(root).as_posix() for item in question_edits]
+
+def apply_batch(
+    root: Path,
+    git_directory: Path,
+    batch: curation.Batch,
+    manifest: Path,
+    page_edits: list[Edit],
+    who: str,
+    *,
+    removed: str | None = None,
+    created: str | None = None,
+    questions: list[Edit] | None = None,
+) -> None:
+    """Register the affected paths and apply the batch's edits as one operation."""
+    question_changes = questions or []
+    scoped_pages = [created] if created is not None else []
+    scoped_pages.extend(item.target.relative_to(root).as_posix() for item in page_edits)
+    if removed is not None:
+        scoped_pages.append(removed)
+    scoped_questions = [item.target.relative_to(root).as_posix() for item in question_changes]
     updated = replace(
         batch,
-        pages=tuple(dict.fromkeys(scoped_pages)),
+        pages=tuple(dict.fromkeys((*batch.pages, *scoped_pages))),
         questions=tuple(dict.fromkeys((*batch.questions, *scoped_questions))),
     )
     manifest_edit = Edit(manifest, manifest, curation.render_batch(updated).encode())
 
-    fixed_directory(root, new.rsplit("/", 1)[0], command="mv", create=True)
-    temporary = scratch.shared_directory(git_directory, "mv")
-    _apply(temporary, [*page_edits, *question_edits, manifest_edit], root / old)
+    if created is not None:
+        fixed_directory(root, created.rsplit("/", 1)[0], command=who, create=True)
+    temporary = scratch.shared_directory(git_directory, who)
+    _apply(
+        temporary,
+        [*page_edits, *question_changes, manifest_edit],
+        root / removed if removed is not None else None,
+    )
 
 
 def _rewrite_links(
@@ -106,9 +138,9 @@ def _rename(text: str, document: model.Document, title: str) -> str:
     return model.edit_front_matter(text, "title", title, quoted=True)
 
 
-def _question_edits(root: Path, old: str, new: str) -> list[Edit]:
+def question_edits(root: Path, old: str, new: str, who: str) -> list[Edit]:
     edits: list[Edit] = []
-    directory = fixed_directory(root, OPEN_QUESTIONS, command="mv", create=False, optional=True)
+    directory = fixed_directory(root, OPEN_QUESTIONS, command=who, create=False, optional=True)
     if directory is None:
         return edits
     for path in sorted(set(corpus.markdown_files(root, OPEN_QUESTIONS))):
@@ -124,16 +156,17 @@ def _question_edits(root: Path, old: str, new: str) -> list[Edit]:
     return edits
 
 
-def _apply(scratch_directory: Path, edits: list[Edit], moved_from: Path) -> None:
+def _apply(scratch_directory: Path, edits: list[Edit], moved_from: Path | None) -> None:
     """Stage all replacement bytes and roll back completed edits on write failure."""
-    with TemporaryDirectory(prefix="mv-", dir=scratch_directory) as directory:
+    with TemporaryDirectory(prefix="page-edit-", dir=scratch_directory) as directory:
         temporary = Path(directory)
         prepared = []
         for number, edit in enumerate(edits):
             replacement = temporary / f"new-{number}"
             backup = temporary / f"old-{number}"
             replacement.write_bytes(edit.content)
-            replacement.chmod(stat.S_IMODE(edit.original.stat().st_mode))
+            if edit.original is not None:
+                replacement.chmod(stat.S_IMODE(edit.original.stat().st_mode))
             if edit.original == edit.target:
                 os.link(edit.original, backup)
             prepared.append((edit, replacement, backup))
@@ -145,8 +178,9 @@ def _apply(scratch_directory: Path, edits: list[Edit], moved_from: Path) -> None
                     rollback.callback(backup.replace, edit.target)
                 else:
                     if edit.target.exists() or edit.target.is_symlink():
-                        raise KbError(f"mv: path already exists: {edit.target}")
+                        raise KbError(f"path already exists: {edit.target}")
                     os.link(replacement, edit.target)
                     rollback.callback(edit.target.unlink)
-            moved_from.unlink()
+            if moved_from is not None:
+                moved_from.unlink()
             rollback.pop_all()

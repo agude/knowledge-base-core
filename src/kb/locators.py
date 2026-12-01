@@ -82,15 +82,29 @@ def heading_slug(heading: str) -> str:
 
 def section_slugs(document: Document) -> dict[str, str]:
     """Map numbered sections to unique heading anchors in document order."""
-    keys = {section.start: section.key for section in document.sections}
-    hidden = document.fenced_lines | {
-        index
-        for comment in document.metadata_comments
-        if comment.closed
-        for index in range(comment.span.start, comment.span.end)
+    anchors = heading_anchors(document)
+    return {
+        section.key: anchors[section.start]
+        for section in document.sections
+        if section.start in anchors
     }
+
+
+def heading_anchors(document: Document) -> dict[int, str]:
+    """Map heading lines at every level to their unique anchors."""
+
+    hidden = (
+        document.fenced_lines
+        | document.footnotes.definition_lines
+        | {
+            index
+            for comment in document.metadata_comments
+            if comment.closed
+            for index in range(comment.span.start, comment.span.end)
+        }
+    )
     occurrences: Counter[str] = Counter()
-    slugs: dict[str, str] = {}
+    anchors: dict[int, str] = {}
     for index in range(document.body_start, len(document.lines)):
         if index in hidden:
             continue
@@ -103,9 +117,9 @@ def section_slugs(document: Document) -> dict[str, str]:
             occurrences[base] += 1
             anchor = f"{base}-{occurrences[base]}"
         occurrences[anchor] = 0
-        if base and index in keys:
-            slugs[keys[index]] = anchor
-    return slugs
+        if base:
+            anchors[index] = anchor
+    return anchors
 
 
 def display_title(document: Document) -> str:

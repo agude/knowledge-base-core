@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from .harness import Kb
+from .harness import Kb, link_fixture_pages
 
 ARTICLE = "knowledge/infra/invoice.md"
 OBSERVATION = "observations/archived/20261014T205754-bd258adc.md"
@@ -35,6 +35,7 @@ def test_receipt_and_observation_are_valid_citations(git_kb: Kb, fragment: str |
         "# Payment\n\n## Inquiry\n\n## Invoice\n\n## Payment confirmation\n\nPayment received.\n",
     )
 
+    link_fixture_pages(git_kb)
     linted = git_kb("lint", ARTICLE)
     assert linted.returncode == 0, linted.stdout + linted.stderr
     assert linted.stdout == "Lint: 0 errors, 0 warnings in 1 file(s)\n"
@@ -69,6 +70,7 @@ def test_lint_reports_footnote_errors_at_their_source_lines(git_kb: Kb) -> None:
         "[^used]: Alex, 2026-10-14\n",
     )
 
+    link_fixture_pages(git_kb)
     result = git_kb("lint", ARTICLE)
 
     assert result.returncode == 1

@@ -25,7 +25,7 @@ kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict]  # check articles before publication
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
-kb edit {replace,append,insert,move,remove,meta} ...
+kb edit {replace,append,insert,move,remove,meta,extract,merge} ...
 kb mv OLD NEW [--title NEW_TITLE]
 kb rm PATH
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
@@ -246,6 +246,11 @@ Use heading slugs in local links from `knowledge/`, for example
 as `kb read` and `kb edit`. Links in `sources/` and `questions/resolved/`
 are exempt from dangling-link checks.
 
+V3 warns about pages with no inbound Markdown links from another page under
+`knowledge/`. Every lint run that checks a page scans the whole corpus for
+orphans. The check exempts `knowledge/index.md` and
+`knowledge/AREA/index.md`. The content hook uses the staged snapshot.
+
 V4 reports an error when a selected page shares a front matter title or
 alias with another page under `knowledge/`. The check uses the same name
 matching as `kb read` and lists the conflicting paths. The content hook
@@ -341,6 +346,33 @@ preserves section fragments and includes the affected files in the batch.
 `kb rm PATH` lists the knowledge pages linking to the target and refuses the
 deletion until those links are removed. Both commands leave `sources/` and
 `questions/resolved/` intact. Links from those directories never block deletion.
+
+#### `kb edit extract` and `kb edit merge`
+
+```sh
+kb edit extract ARTICLE#SECTION --to PATH [--title T] [--summary TEXT]
+kb edit merge FROM INTO [--under HEADING]
+```
+
+Start a page batch with `kb curate start --pages PATH...`. Include the
+existing source page for extract, or both pages for merge. The commands add
+rewritten knowledge pages and open questions to the batch. Run `kb lint` and
+`kb curate finish` to validate and commit the result.
+
+Extract takes a section number, heading, or heading slug. It creates an
+unused Markdown path under `knowledge/` from the `page` template and moves
+the section, its subsections, and their footnotes into it. The original
+heading stays with a summary and a link to the new page. `--title` defaults
+to the section heading. Omitting `--summary` leaves a one-line placeholder
+that lint reports as a warning. Links to the extracted heading go to the
+new page, and links to its descendants retain their anchors.
+
+Merge moves FROM's lead and sections into INTO and removes FROM. Sections
+go before INTO's final Related section if present. Use `--under HEADING`
+to nest them under an existing section. FROM's title and aliases become
+aliases on INTO. Inbound knowledge links and open question contexts point
+to INTO. Links to surviving headings use their new anchors. Footnotes with
+colliding labels get distinct labels and retain their citations.
 
 #### `kb edit`
 

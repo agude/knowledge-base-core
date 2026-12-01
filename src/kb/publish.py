@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kb import corpus, curation, lint, locators, model, names, snapshot
+from kb.link_index import LinkIndex
 
 ARTICLES = "knowledge"
 SOURCES = "sources"
@@ -192,7 +193,11 @@ def validate(
             lint.reference_findings(root, documents[relpath], documents, content=content)
         )
     previously_invalid = None if baseline is None else _invalid_references(root, baseline)
-    return classify(findings, changed, vanished, previously_invalid=previously_invalid)
+    verdict = classify(findings, changed, vanished, previously_invalid=previously_invalid)
+    if changed or any(is_article(path) for path in vanished):
+        orphans = lint.orphan_findings(LinkIndex(root, content=content, documents=documents))
+        verdict = Verdict(verdict.blocking, (*verdict.warnings, *orphans), verdict.preexisting)
+    return verdict
 
 
 def _invalid_references(root: Path, content: snapshot.Content) -> frozenset[tuple[str, str, str]]:

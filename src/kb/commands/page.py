@@ -10,6 +10,7 @@ from kb import (
     args,
     articles,
     corpus,
+    curation,
     dates,
     git,
     lint,
@@ -17,8 +18,10 @@ from kb import (
     model,
     names,
     page_move,
+    page_structure,
     scratch,
     secrets,
+    sections,
 )
 from kb.args import Spec
 from kb.commands import curate
@@ -50,6 +53,16 @@ MV_SPEC = Spec(
 RM_SPEC = Spec(
     usage="rm PATH",
     summary="Remove a page with no incoming knowledge links in a page batch.",
+)
+EXTRACT_SPEC = Spec(
+    usage="edit extract ARTICLE#SECTION --to PATH [--title T] [--summary TEXT]",
+    summary="Extract a section and leave a linked summary in the original page.",
+    valued=frozenset({"--to", "--title", "--summary"}),
+)
+MERGE_SPEC = Spec(
+    usage="edit merge FROM INTO [--under HEADING]",
+    summary="Merge two pages and update inbound links and open question contexts.",
+    valued=frozenset({"--under"}),
 )
 TEMPLATES = ("page", "project")
 
@@ -155,6 +168,146 @@ def run_rm(words: Sequence[str]) -> int:
     return _locked(RM_SPEC, "rm", remove)
 
 
+def run_restructure(action: str, words: Sequence[str]) -> int:
+    """Run a structural edit inside a page batch."""
+    spec = EXTRACT_SPEC if action == "extract" else MERGE_SPEC
+    parsed = args.parse(spec, words)
+    if parsed.help:
+        sys.stdout.write(spec.help_text())
+        return 0
+    if action == "extract":
+        destination = parsed.values.get("--to")
+        if len(parsed.words) != 1 or destination is None:
+            raise spec.usage_error()
+        return _locked(
+            spec,
+            "edit",
+            lambda root, directory: _extract(
+                root,
+                directory,
+                parsed.words[0],
+                destination,
+                parsed.values,
+            ),
+        )
+    if len(parsed.words) != 2:
+        raise spec.usage_error()
+    source, target = parsed.words
+    return _locked(
+        spec,
+        "edit",
+        lambda root, directory: _merge(
+            root,
+            directory,
+            source,
+            target,
+            parsed.values.get("--under"),
+        ),
+    )
+
+
+def _extract(
+    root: Path,
+    directory: Path,
+    locator: str,
+    destination: str,
+    options: dict[str, str],
+) -> str:
+    batch = curate.require_page_batch(root, "edit")
+    supplied = parse_locator(locator)
+    source = _read_scoped(root, batch, supplied.path)
+    _require_unused_path(root, destination, "edit")
+    document = model.parse(source.relpath, source.text)
+    section = page_structure.find_section(document, supplied.fragment or "")
+    title = options.get("--title", section.heading)
+    summary = options.get("--summary", lint.EXTRACT_PLACEHOLDER).strip()
+    if not summary:
+        raise KbError("edit: --summary must contain text")
+    _scan(directory, "edit", (locator, destination, title, summary))
+    _check_names(root, destination, (title,))
+    sections.check_prose(summary)
+    template = render_template(
+        "page", title, page_structure.extraction_lead(source.relpath, destination)
+    )
+    plan = page_structure.extract(
+        document, source.text, section, model.parse(destination, template), summary
+    )
+    edits = _structure_edits(root, plan, created=destination)
+    page_move.apply_batch(
+        root,
+        directory,
+        batch,
+        curate.batch_path(root, batch.id),
+        edits,
+        "edit",
+        created=destination,
+    )
+    return f"Extracted: {source.relpath}#{section.key} -> {destination}"
+
+
+def _merge(
+    root: Path,
+    directory: Path,
+    source_path: str,
+    target_path: str,
+    under: str | None,
+) -> str:
+    batch = curate.require_page_batch(root, "edit")
+    source = _read_scoped(root, batch, source_path)
+    target = _read_scoped(root, batch, target_path)
+    if source.relpath == target.relpath:
+        raise KbError("edit: merge requires two distinct pages")
+    document = model.parse(source.relpath, source.text)
+    destination = model.parse(target.relpath, target.text)
+    section = page_structure.find_section(destination, under) if under is not None else None
+    _scan(directory, "edit", (source_path, target_path, under or ""))
+    plan = page_structure.merge(document, source.text, destination, target.text, section)
+    edits = _structure_edits(root, plan, destination=destination)
+    questions = page_move.question_edits(root, source.relpath, target.relpath, "edit")
+    page_move.apply_batch(
+        root,
+        directory,
+        batch,
+        curate.batch_path(root, batch.id),
+        edits,
+        "edit",
+        removed=source.relpath,
+        questions=questions,
+    )
+    return f"Merged: {source.relpath} -> {target.relpath}"
+
+
+def _read_scoped(root: Path, batch: curation.Batch, path: str) -> articles.Article:
+    resolved = corpus.resolve_path(root, path, "edit")
+    if resolved is None:
+        raise KbError(f"edit: no such page: {path}")
+    _require_page(root, resolved, "edit")
+    curate.check_page_scope(root, batch, resolved, "edit")
+    return articles.read(root, resolved, "edit")
+
+
+def _structure_edits(
+    root: Path,
+    plan: page_structure.Restructure,
+    *,
+    created: str | None = None,
+    destination: model.Document | None = None,
+) -> list[page_move.Edit]:
+    changes = []
+    for path, text in plan.edits(root):
+        target = articles.page_path(root, path, "edit")
+        if path == created:
+            changes.append(page_move.Edit(None, target, text.encode()))
+            continue
+        if destination is not None and path == destination.path:
+            text = page_structure.merge_aliases(text, plan.source, destination)
+        article = articles.read(root, path, "edit")
+        content = (article.bom + text).encode()
+        if content != article.original:
+            changes.append(page_move.Edit(target, target, content))
+    return changes
+
+
 def _locked(spec: Spec, who: str, action: Callable[[Path, Path], str]) -> int:
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
@@ -187,17 +340,22 @@ def _create(
     curate.check_page_scope(root, batch, path, "new")
     _scan(directory, "new", (path, title, *aliases))
     _check_names(root, path, (title, *aliases))
+    text = render_template(template, title, lint.TEMPLATE_PLACEHOLDER, aliases)
+    articles.create(root, directory, path, text, "new")
+    return f"Created: {path}\nWarning: unfinished page template placeholder. Replace the lead before publishing."
+
+
+def render_template(template: str, title: str, lead: str, aliases: tuple[str, ...] = ()) -> str:
+    """Render a page template and its required front matter."""
     body = files("kb").joinpath("data", "templates", f"{template}.md").read_text(encoding="utf-8")
     heading = title.strip()
     if model.heading(f"# {heading}") != (1, heading):
         heading += " #"
-    text = "---\n---\n\n" + body.format(title=heading, lead=lint.TEMPLATE_PLACEHOLDER)
+    text = "---\n---\n\n" + body.format(title=heading, lead=lead)
     text = model.edit_front_matter(text, "title", title, quoted=True)
     if aliases:
         text = model.edit_front_matter_list(text, "aliases", aliases)
-    text = model.edit_front_matter(text, "updated", dates.now(os.environ).date().isoformat())
-    articles.create(root, directory, path, text, "new")
-    return f"Created: {path}\nWarning: unfinished page template placeholder. Replace the lead before publishing."
+    return model.edit_front_matter(text, "updated", dates.now(os.environ).date().isoformat())
 
 
 def _require_page(root: Path, path: str, who: str) -> Path:

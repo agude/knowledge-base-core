@@ -2,7 +2,7 @@
 
 import pytest
 
-from .harness import Kb
+from .harness import Kb, link_fixture_pages
 
 
 def test_help_describes_paths_and_switches(kb: Kb) -> None:
@@ -26,6 +26,7 @@ def test_clean_article_has_the_exact_summary(kb: Kb) -> None:
         encoding="utf-8",
     )
 
+    link_fixture_pages(kb)
     result = kb("lint", "knowledge/clean.md")
 
     assert result.returncode == 0
@@ -51,6 +52,7 @@ def test_v4_finds_duplicate_titles_and_aliases_outside_the_selected_path(
             f"---\n{front}\nupdated: 2026-11-30\n---\n# Heading\n", encoding="utf-8"
         )
 
+    link_fixture_pages(kb)
     for path, other in ((first_path, second_path), (second_path, first_path)):
         result = kb("lint", path)
 
@@ -70,10 +72,12 @@ def test_v4_allows_repeated_names_within_one_page(kb: Kb) -> None:
         encoding="utf-8",
     )
 
+    link_fixture_pages(kb)
     assert kb("lint", path).stdout == "Lint: 0 errors, 0 warnings in 1 file(s)\n"
 
 
 def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
+    link_fixture_pages(kb)
     result = kb("lint", "knowledge/rules")
 
     assert result.returncode == 1
@@ -124,6 +128,7 @@ def test_no_path_checks_all_markdown_files_under_knowledge(kb: Kb) -> None:
 
 
 def test_warning_only_output_exits_successfully(kb: Kb) -> None:
+    link_fixture_pages(kb)
     result = kb("lint", "knowledge/rules/heading-warnings.md")
 
     assert result.returncode == 0
@@ -149,6 +154,7 @@ def test_reports_structural_findings_in_path_and_line_order(kb: Kb) -> None:
     )
     (kb.content / "knowledge" / "sample.md").write_text(content, encoding="utf-8")
 
+    link_fixture_pages(kb)
     result = kb("lint", "knowledge/sample.md")
 
     assert result.returncode == 1
@@ -182,6 +188,7 @@ def test_each_legacy_marker_warns_once_and_strict_lint_promotes_it(kb: Kb) -> No
 
     finding = f"{article}:8: warning: deprecated: section marker\n"
 
+    link_fixture_pages(kb)
     normal = kb("lint", article)
     strict = kb("lint", "--strict", article)
 
@@ -205,6 +212,7 @@ def test_strict_promotes_each_legacy_front_matter_warning_to_an_error(kb: Kb) ->
         for line, field in enumerate(("ttl", "verified", "sources"), 4)
     )
 
+    link_fixture_pages(kb)
     normal = kb("lint", article)
     strict = kb("lint", "--strict", article)
 
@@ -298,6 +306,7 @@ def test_missing_and_escaping_references_report_their_source_lines(kb: Kb) -> No
         encoding="utf-8",
     )
 
+    link_fixture_pages(kb)
     result = kb("lint", "knowledge/references.md")
 
     assert result.returncode == 1
@@ -360,6 +369,7 @@ def test_existing_link_fragments_resolve(kb: Kb) -> None:
         encoding="utf-8",
     )
 
+    link_fixture_pages(kb)
     result = kb("lint", "knowledge/reference-source.md")
 
     assert result.returncode == 0
@@ -386,6 +396,7 @@ def test_external_mailto_and_absolute_references_are_skipped(kb: Kb) -> None:
         encoding="utf-8",
     )
 
+    link_fixture_pages(kb)
     result = kb("lint", "knowledge/external-references.md")
 
     assert result.returncode == 0

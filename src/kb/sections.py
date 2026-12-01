@@ -153,6 +153,12 @@ def _without_definition_span(span: LineSpan | None, occupied: set[int]) -> LineS
     return LineSpan(start, end) if start < end else None
 
 
+def check_prose(text: str) -> None:
+    """Refuse a heading or unclosed fence in a section summary."""
+    if parse_block(text).headings:
+        raise EditError("a section summary must contain prose without headings")
+
+
 def parse_block(text: str) -> Block:
     """Parse writer text; refuse text that cannot be placed safely."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")

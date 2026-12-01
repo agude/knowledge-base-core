@@ -11,7 +11,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from .harness import Kb, make_subdirectory_kb, run_git
+from .harness import Kb, link_fixture_pages, make_subdirectory_kb, run_git
 
 TODAY = "2026-10-26"
 ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
@@ -187,6 +187,7 @@ def test_a_legacy_article_lints_with_warnings_and_commits_through_the_hook(git_k
         "updated: 2026-10-20\nverified: invalid\nttl: 0\nsources: missing.md\n",
     ).replace("## 1. Schedule\n", "## 1. Schedule\n<!-- kb-section: status=invalid; ttl=0 -->\n")
     _write(git_kb, relpath, legacy)
+    link_fixture_pages(git_kb)
     linted = git_kb("lint", relpath)
     assert linted.returncode == 0, linted.stderr
     assert linted.stdout == (
@@ -399,3 +400,29 @@ def test_footnote_observation_must_resolve_in_the_staged_snapshot(git_kb: Kb) ->
     valid = _commit(git_kb, "Cite a staged observation")
     assert valid.returncode == 0, valid.stderr
     assert f"updated: {TODAY}" in _committed(git_kb, relpath)
+
+
+def test_hand_commit_reports_an_orphan_created_elsewhere_using_the_index(git_kb: Kb) -> None:
+    kb = git_kb
+    index = "knowledge/index.md"
+    area_index = "knowledge/area/index.md"
+    orphan = "knowledge/area/guide.md"
+    _write(kb, index, ARTICLE.replace("Backups", "Wiki") + "\n[Guide](area/guide.md)\n")
+    _write(kb, area_index, ARTICLE.replace("Backups", "Area"))
+    _write(kb, orphan, ARTICLE.replace("Backups", "Guide") + "\n[Self](#1-schedule)\n")
+    kb.git("add", "--", index, area_index, orphan)
+    kb.git("commit", "-qm", "Link the guide from the index")
+    _install_hook(kb)
+
+    _write(kb, index, ARTICLE.replace("Backups", "Wiki"))
+    linted = kb("lint", index, "--strict")
+    assert f"{orphan}:1: warning: V3:" in linted.stdout
+    assert f"{area_index}:1: warning: V3:" not in linted.stdout
+    kb.git("add", "--", index)
+
+    # A worktree-only link on another page cannot give the guide an inbound staged link.
+    _write(kb, area_index, ARTICLE.replace("Backups", "Area") + "\n[Guide](guide.md)\n")
+    result = _commit(kb, "Remove the last staged link to the guide")
+    assert result.returncode == 0, result.stderr
+    assert f"{orphan}:1: warning: V3:" in result.stderr
+    assert f"{area_index}:1: warning: V3:" not in result.stderr

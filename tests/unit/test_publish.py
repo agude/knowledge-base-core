@@ -152,7 +152,10 @@ def test_validate_warns_about_legacy_sources_in_changed_articles(tmp_path: Path)
     verdict = publish.validate(tmp_path, [publish.Change("M", "knowledge/a.md")])
 
     assert verdict.blocking == ()
-    assert [finding.message for finding in verdict.warnings] == ["deprecated: front matter sources"]
+    assert [finding.message for finding in verdict.warnings] == [
+        "deprecated: front matter sources",
+        "V3: orphan page has no inbound links from other knowledge pages",
+    ]
 
 
 def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> None:

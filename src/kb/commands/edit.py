@@ -63,10 +63,10 @@ SPECS = {
     "remove": REMOVE_SPEC,
 }
 SPEC = Spec(
-    usage="edit {replace,append,insert,move,remove,meta} ...",
+    usage="edit {replace,append,insert,move,remove,meta,extract,merge} ...",
     summary=(
         "Place section text from stdin in a knowledge article and report the resulting "
-        "locators, or edit page front matter with meta. Edits write to the worktree."
+        "locators, edit page metadata, extract sections, or merge pages. Edits write to the worktree."
     ),
 )
 
@@ -79,6 +79,8 @@ def run(words: Sequence[str]) -> int:
     action, *rest = words
     if action == "meta":
         return page.run_meta(rest)
+    if action in {"extract", "merge"}:
+        return page.run_restructure(action, rest)
     spec = SPECS.get(action)
     if spec is None:
         raise KbError(f"Usage: kb {SPEC.usage}")

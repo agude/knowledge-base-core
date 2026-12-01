@@ -2,11 +2,11 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import corpus, footnotes, links, locators, markdown, snapshot
+from kb import corpus, footnotes, links, locators, markdown, model, snapshot
 from kb.model import Document
 
 
@@ -35,17 +35,36 @@ class TextMention:
 
 
 class LinkIndex:
-    """An in-memory index built from the worktree's knowledge/ pages."""
+    """An in-memory index of knowledge pages in a content snapshot."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        content: snapshot.Content | None = None,
+        documents: Mapping[str, Document] | None = None,
+    ) -> None:
         self._pages: dict[str, Document] = {}
+        self._canonical_pages: dict[str, str] = {}
         self._outbound: dict[str, tuple[Link, ...]] = {}
         self._inbound: defaultdict[str, list[Link]] = defaultdict(list)
-        content = snapshot.Worktree(root)
+        content = snapshot.Worktree(root) if content is None else content
         for path in dict.fromkeys(content.markdown_files()):
             if not path.startswith("knowledge/"):
                 continue
-            document = corpus.read_document(root, path)
+            document = documents.get(path) if documents is not None else None
+            if document is None and documents is not None:
+                continue
+            try:
+                self._canonical_pages[path] = content.resolve(path)
+            except (ValueError, OSError, RuntimeError):
+                continue
+            if document is None:
+                document = (
+                    corpus.read_document(root, path)
+                    if isinstance(content, snapshot.Worktree)
+                    else model.parse(path, corpus.decode_text(content.read_bytes(path)))
+                )
             self._pages[path] = document
             outgoing = tuple(_outbound(content, document))
             self._outbound[path] = outgoing
@@ -80,7 +99,10 @@ class LinkIndex:
         return [
             path
             for path in self._pages
-            if all(link.source.locator.path == path for link in self.inbound(path))
+            if not any(
+                self._canonical_pages[link.source.locator.path] != self._canonical_pages[path]
+                for link in self.inbound(self._canonical_pages[path])
+            )
         ]
 
     def text_mentions(self, path: str) -> Iterator[TextMention]:
@@ -99,7 +121,7 @@ class LinkIndex:
                         yield TextMention(_location(document, line), text)
 
 
-def _outbound(content: snapshot.Worktree, document: Document) -> Iterator[Link]:
+def _outbound(content: snapshot.Content, document: Document) -> Iterator[Link]:
     for reference in links.references(document):
         target = reference.local_target(decode_percent_escapes=True)
         if target is None:

@@ -277,7 +277,7 @@ def test_an_invalid_article_refuses_publication_and_writes_nothing(remote_git_kb
     result = kb("curate", "finish", run)
 
     assert result.returncode == 1
-    assert result.stdout == ""
+    assert "knowledge/workflow.md:1: warning: V3:" in result.stdout
     assert "validation refused publication; nothing was written" in result.stderr
     assert "second H1" in result.stderr
     assert _head(kb) == head

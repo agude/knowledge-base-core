@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Self
 
 from kb import corpus, dates, locators, model, names, snapshot
+from kb.link_index import LinkIndex
 from kb.links import references as references
 from kb.meta import ArticleMeta, Invalid
 from kb.model import Document
 
+EXTRACT_PLACEHOLDER = "**TODO: Summarize the extracted section.**"
 MAX_H2_LINES = 50
 MAX_ARTICLE_LINES = 300
 MAX_ARTICLE_H2S = 15
@@ -56,6 +58,17 @@ class StaleDate:
     heading: str
 
 
+def orphan_findings(index: LinkIndex) -> list[Finding]:
+    """Report V3 orphans outside the knowledge and top-level area indexes."""
+    return [
+        Finding(
+            path, 1, "warning", "V3: orphan page has no inbound links from other knowledge pages"
+        )
+        for path in index.orphans()
+        if not (path.endswith("/index.md") and path.count("/") <= 2)
+    ]
+
+
 def name_findings(page_names: Iterable[names.PageName]) -> list[Finding]:
     """Report V4 collisions on each page that declares a shared name."""
     by_name: defaultdict[str, list[names.PageName]] = defaultdict(list)
@@ -96,15 +109,15 @@ def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT)
 
 
 def fragment_resolves(document: Document, fragment: str) -> bool:
-    """Whether a fragment selects text or names an H2/H3 heading in the document."""
+    """Whether a fragment selects text or names a heading in the document."""
     if fragment in {"title", "top"} and locators.select(document, fragment) is not None:
         return True
     if locators.NUMBERED.fullmatch(fragment):
         normalized = ".".join(part.lstrip("0") or "0" for part in fragment.split("."))
         if locators.select(document, normalized) is not None:
             return True
-    # A heading matches by its exact text or by its ASCII GitHub-style slug, the form
-    # that Markdown heading anchors take.
+    # Preserve exact text and legacy ASCII slugs for H2 and H3 locators.
+    # Markdown anchors also cover headings at other levels.
     lowered = locators.lower_heading(fragment)
     return (
         any(
@@ -115,7 +128,7 @@ def fragment_resolves(document: Document, fragment: str) -> bool:
             )
             for section in document.sections
         )
-        or fragment in locators.section_slugs(document).values()
+        or fragment in locators.heading_anchors(document).values()
     )
 
 
@@ -273,12 +286,14 @@ def check_document(document: Document) -> list[Finding]:
     _check_headings(document, findings)
     _check_section_metadata(document, findings)
     _check_footnotes(document, findings)
+    placeholders = {
+        TEMPLATE_PLACEHOLDER: "unfinished page template placeholder",
+        EXTRACT_PLACEHOLDER: "unfinished extracted section summary",
+    }
     for index in range(document.body_start, len(document.lines)):
-        if (
-            document.lines[index].strip() == TEMPLATE_PLACEHOLDER
-            and index not in document.fenced_lines
-        ):
-            _add(findings, document, index + 1, "warning", "unfinished page template placeholder")
+        message = placeholders.get(document.lines[index].strip())
+        if message is not None and index not in document.fenced_lines:
+            _add(findings, document, index + 1, "warning", message)
     for mention in document.as_of_mentions:
         if mention.date is None:
             message = f"malformed as of date, expected YYYY-MM-DD: {mention.text}"

@@ -171,7 +171,10 @@ def test_page_commands_refuse_conflicts_and_writes_outside_scope(git_kb: Kb) -> 
     )
     _ok(kb, "edit", "meta", NEW_PAGE, "aliases", "--add", "Bee")
     _ok(kb, "edit", "replace", f"{NEW_PAGE}#top", stdin="This is the lead.\n")
-    assert "0 errors, 0 warnings" in _ok(kb, "lint", NEW_PAGE)
+    findings = _ok(kb, "lint", NEW_PAGE)
+    assert [line for line in findings.splitlines() if line.startswith(f"{NEW_PAGE}:")] == [
+        f"{NEW_PAGE}:1: warning: V3: orphan page has no inbound links from other knowledge pages"
+    ]
     assert "## Related\n" in (kb.content / NEW_PAGE).read_text(encoding="utf-8")
 
     other = kb.content / OTHER

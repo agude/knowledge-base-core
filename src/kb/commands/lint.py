@@ -10,6 +10,7 @@ from kb import args, corpus, lint, names
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
+from kb.link_index import LinkIndex
 
 WHO = "lint"
 DEFAULT_PATH = "knowledge"
@@ -57,6 +58,11 @@ def run(words: Sequence[str]) -> int:
             for finding in lint.name_findings(names.scan(context.root, document_cache))
             if finding.path in document_cache
         ]
+        if any(path.startswith("knowledge/") for path in document_cache):
+            for path in dict.fromkeys(corpus.markdown_files(context.root, "knowledge")):
+                if path.startswith("knowledge/") and path not in document_cache:
+                    document_cache[path] = corpus.read_document(context.root, path)
+            findings.extend(lint.orphan_findings(LinkIndex(context.root, documents=document_cache)))
         for document in documents:
             findings.extend(lint.check_document(document))
         for document in documents:

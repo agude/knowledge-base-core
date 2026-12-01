@@ -5,9 +5,10 @@ from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
+from typing import TypedDict, cast
 from urllib.parse import unquote
 
-from kb import locators, markdown
+from kb import locators, markdown, model
 from kb.model import Document
 
 _DEFINITION = re.compile(r" {0,3}\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*)")
@@ -26,6 +27,22 @@ class DestinationSpan:
 
 
 @dataclass(frozen=True)
+class _ReferenceUse:
+    label: str
+    start: tuple[int, int]
+    end: tuple[int, int]
+
+
+_Target = tuple[int, DestinationSpan, _ReferenceUse | None]
+
+
+class _Definition(TypedDict):
+    href: str
+    title: str
+    map: list[int]
+
+
+@dataclass(frozen=True)
 class Reference:
     """One Markdown link at a one-based source line."""
 
@@ -33,6 +50,7 @@ class Reference:
     line: int
     destination: str
     span: DestinationSpan
+    use: _ReferenceUse | None = None
 
     def local_target(self, *, decode_percent_escapes: bool = False) -> locators.Locator | None:
         """A relative target joined to the source directory, before filesystem resolution."""
@@ -81,9 +99,56 @@ def references(document: Document) -> list[Reference]:
                     multiline[start] = columns
     visible_lines = [markdown.mask_inline_hidden(line) for line in link_lines]
     return [
-        Reference(document.path, line, target.text, target)
-        for line, target in _destinations(visible_lines, multiline)
+        Reference(document.path, line, target.text, target, use)
+        for line, target, use in _destinations(visible_lines, multiline)
     ]
+
+
+def inline_reference_links(document: Document, text: str) -> str:
+    """Make reference links self-contained before their article is split or merged.
+
+    Keep source line numbers stable for heading and footnote placement.
+    """
+    environment: dict[str, object] = {}
+    markdown.block_tokens(document.lines[document.body_start :], environment)
+    definitions = cast(dict[str, _Definition], environment.get("references", {}))
+    if not definitions:
+        return text
+    by_label = {_label(label): definition for label, definition in definitions.items()}
+    lines = model.split_raw_lines(text)
+    uses = (ref.use for ref in references(document) if ref.use is not None)
+    for use in sorted(uses, key=lambda item: item.start, reverse=True):
+        definition = by_label.get(use.label)
+        if definition is None:
+            continue
+        title = definition["title"].replace("\n", " ").replace("&", "&amp;").replace('"', "&quot;")
+        suffix = f' "{title}"' if title else ""
+        first_line, start = use.start
+        last_line, end = use.end
+        replacement = f"(<{definition['href']}>{suffix})"
+        if first_line == last_line:
+            lines[first_line] = lines[first_line][:start] + replacement + lines[first_line][end:]
+        else:
+            lines[first_line] = lines[first_line][:start] + replacement + _ending(lines[first_line])
+            for index in range(first_line + 1, last_line):
+                lines[index] = _ending(lines[index])
+            lines[last_line] = lines[last_line][end:]
+
+    # Definitions from the moved file must not change the meaning of labels in
+    # the destination, including labels that were previously undefined.
+    all_definitions = [
+        *definitions.values(),
+        *cast(list[_Definition], environment.get("duplicate_refs", [])),
+    ]
+    for definition in all_definitions:
+        start_line, end_line = definition["map"]
+        for index in range(document.body_start + start_line, document.body_start + end_line):
+            lines[index] = _ending(lines[index])
+    return "".join(lines)
+
+
+def _ending(line: str) -> str:
+    return line[len(line.rstrip("\r\n")) :]
 
 
 def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
@@ -92,12 +157,12 @@ def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
     The caller blanks front matter, fences, metadata, and inline code. Reference
     labels ignore case and collapse whitespace; their first definition wins.
     """
-    return [(line, target.text) for line, target in _destinations(lines)]
+    return [(line, target.text) for line, target, _ in _destinations(lines)]
 
 
 def _destinations(
     lines: Sequence[str], multiline: dict[int, list[int]] | None = None
-) -> list[tuple[int, DestinationSpan]]:
+) -> list[_Target]:
     definitions: dict[str, DestinationSpan] = {}
     definition_lines: set[int] = set()
     for line_index, line in enumerate(lines):
@@ -121,7 +186,7 @@ def _destinations(
             definitions.setdefault(_label(match.group(1)), target[0])
             definition_lines.update(range(line_index, target_line + 1))
 
-    found: list[tuple[int, DestinationSpan]] = []
+    found: list[_Target] = []
     blocks = multiline or {}
     line_index = 0
     while line_index < len(lines):
@@ -138,7 +203,7 @@ def _destinations(
 
 def _block_targets(
     lines: list[str], columns: list[int], first: int, definitions: dict[str, DestinationSpan]
-) -> list[tuple[int, DestinationSpan]]:
+) -> list[_Target]:
     """Scan a block and map its offsets back to the original lines and columns."""
     starts = [0]
     for line in lines[:-1]:
@@ -153,9 +218,9 @@ def _block_targets(
 
 def _inline_targets(
     line: str, locate: Callable[[int], tuple[int, int]], definitions: dict[str, DestinationSpan]
-) -> list[tuple[int, DestinationSpan]]:
+) -> list[_Target]:
     """Read balanced link text and its inline target or reference label."""
-    found: list[tuple[int, DestinationSpan]] = []
+    found: list[_Target] = []
     index = 0
     while index < len(line):
         if line[index] == "\\":
@@ -179,7 +244,7 @@ def _inline_targets(
                 span = DestinationSpan(
                     target.text, target_line, column, column + target.end - target.start
                 )
-                found.append((use_line, span))
+                found.append((use_line, span, None))
                 continue
         if after < len(line) and line[after] == "[":
             reference_end = _closing_bracket(line, after)
@@ -188,7 +253,8 @@ def _inline_targets(
                 after = reference_end + 1
         reference_target = definitions.get(_label(label))
         if reference_target is not None:
-            found.append((use_line, reference_target))
+            use = _ReferenceUse(_label(label), locate(closing + 1), locate(after))
+            found.append((use_line, reference_target, use))
             index = after
         else:
             index += 1
