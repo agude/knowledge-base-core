@@ -77,8 +77,10 @@ input. Do not put possible secrets in a title or body.
 Use `kb resolve QUESTION --answer TEXT --destination LOCATOR` to answer an open
 question, or use `--obsolete` in place of `--destination LOCATOR` when the
 question no longer applies. The command moves the question to
-`questions/resolved/` and commits the move outside an open curation batch.
-During an open batch, `kb curate finish` commits the move with the batch.
+`questions/resolved/`. Outside an open curation batch, commit or finish any
+new or edited destination article first so `kb resolve` can commit the move.
+During an open batch, the resolve output names the run, and
+`kb curate finish` commits the move with the batch.
 
 ## Curation
 

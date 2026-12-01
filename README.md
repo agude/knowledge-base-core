@@ -323,20 +323,24 @@ printing the secret.
 destination, or an existing resolved copy. It publishes the resolved file
 atomically, then removes the open file. Outside an open batch it commits
 only the question paths, under the shared writer lock. It refuses staged
-changes to either question path. During an open batch, `kb curate finish`
-includes the move in the batch commit.
+changes to either question path. For an answered question, the destination
+article must exist in HEAD and have no uncommitted changes. Commit or finish
+the article first. During an open batch, `kb curate finish` includes the move
+in the batch commit.
 
-If Git rejects the commit and HEAD is unchanged, `kb resolve` restores the
-open question and removes the resolved copy. If the commit outcome is
-uncertain, the command preserves the files and index for inspection. If the
-process is hard terminated between publication and removal, both files remain
-and another `kb resolve` refuses the existing resolved copy. Inspect the
-resolved copy, then remove the duplicate open file manually before continuing.
+If Git rejects the commit and HEAD is unchanged, `kb resolve` unstages the
+question paths, restores the open question, and removes the resolved copy.
+If unstaging fails or the commit outcome is uncertain, the command preserves
+the files and index for inspection. If the process is hard terminated between
+publication and removal, both files remain and another `kb resolve` refuses the
+existing resolved copy. Inspect the resolved copy, then remove the duplicate
+open file manually before continuing.
 
 Success prints
-`Resolved: questions/open/<file> -> questions/resolved/<file>`. Failures print
-nothing to stdout, use the `resolve:` prefix on stderr, and exit 1. A usage
-error prints the usage line.
+`Resolved: questions/open/<file> -> questions/resolved/<file>`. During an open
+batch, it also prints `Not committed: kb curate finish <run id> will include it.`
+Failures print nothing to stdout, use the `resolve:` prefix on stderr, and
+exit 1. A usage error prints the usage line.
 
 Example gap-to-resolution flow:
 

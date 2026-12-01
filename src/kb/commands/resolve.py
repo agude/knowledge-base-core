@@ -5,6 +5,7 @@ import stat
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -13,6 +14,7 @@ from kb import (
     commit,
     corpus,
     git,
+    git_paths,
     locators,
     lock,
     model,
@@ -42,6 +44,14 @@ SPEC = Spec(
 )
 
 
+@dataclass(frozen=True)
+class ResolutionCommit:
+    previous_head: str | None
+    source: str
+    target: commit.NewFile
+    paths: tuple[str, ...]
+
+
 def run(words: Sequence[str]) -> int:
     """Resolve one question and print its open-to-resolved path transition."""
     parsed = args.parse(SPEC, words)
@@ -60,7 +70,7 @@ def run(words: Sequence[str]) -> int:
 
     try:
         context = load(os.environ, sys.platform, Path.home())
-        source_relpath = _resolve(
+        source_relpath, run_id = _resolve(
             context,
             parsed.words[0],
             answer,
@@ -81,6 +91,8 @@ def run(words: Sequence[str]) -> int:
 
     destination_relpath = source_relpath.replace(f"{OPEN}/", f"{RESOLVED}/", 1)
     sys.stdout.write(f"Resolved: {source_relpath} -> {destination_relpath}\n")
+    if run_id is not None:
+        sys.stdout.write(f"Not committed: kb curate finish {run_id} will include it.\n")
     return 0
 
 
@@ -115,7 +127,7 @@ def _resolve(
     destination_word: str | None,
     obsolete: bool,
     wait: int,
-) -> str:
+) -> tuple[str, str | None]:
     """Validate, scan, and publish a resolved copy while holding the writer lock."""
     root = context.root
     git_directory = lock.git_dir(root, WHO)
@@ -157,23 +169,27 @@ def _resolve(
             raise KbError("\n".join(question.resolution_refusal_lines(found)))
 
         paths = (source_relpath, target_relpath)
-        commit_state = None if curate.has_open_batch(root) else _save_commit_state(root, paths)
+        rendered_bytes = rendered.encode("utf-8")
+        run_id = curate.has_open_batch(root)
+        commit_state = None
+        if run_id is None:
+            commit_state = _save_commit_state(root, paths, rendered_bytes)
+            if canonical_destination is not None:
+                _require_committed_destination(
+                    root, commit_state.previous_head, canonical_destination
+                )
         mode = stat.S_IMODE(source.stat().st_mode)
-        _publish(
-            root, git_directory, source, target, original_bytes, rendered.encode("utf-8"), mode
-        )
+        _publish(root, git_directory, source, target, original_bytes, rendered_bytes, mode)
         if commit_state is not None:
-            previous_head, commit_paths = commit_state
             _commit_resolution(
                 root,
-                previous_head,
-                commit_paths,
+                commit_state,
                 lambda: _restore_question(scan_directory, source, target, original_bytes, mode),
             )
-        return source_relpath
+        return source_relpath, run_id
 
 
-def _save_commit_state(root: Path, paths: tuple[str, str]) -> tuple[str | None, tuple[str, ...]]:
+def _save_commit_state(root: Path, paths: tuple[str, str], rendered: bytes) -> ResolutionCommit:
     """Check that both paths are unstaged and omit an untracked source from the commit."""
     previous_head, error = commit.read_head(root, allow_unborn=True)
     if error is not None:
@@ -186,7 +202,32 @@ def _save_commit_state(root: Path, paths: tuple[str, str]) -> tuple[str | None, 
         raise KbError(
             f"{WHO}: cannot inspect the open question in the index: {tracked.stderr.strip()}"
         )
-    return previous_head, paths if tracked.stdout else (target,)
+    prefix = git_paths.repository_prefix(root, WHO)
+    new_file = commit.NewFile(target, git_paths.to_repository_path(target, prefix), rendered)
+    return ResolutionCommit(previous_head, source, new_file, paths if tracked.stdout else (target,))
+
+
+def _require_committed_destination(root: Path, head: str | None, locator: str) -> None:
+    """Require the destination article in HEAD and clean in the index and worktree."""
+    path, _, _ = locator.partition("#")
+    refusal = (
+        f"{WHO}: destination article must exist in HEAD with no uncommitted changes: {path}. "
+        "Commit or finish the article first."
+    )
+    if head is None:
+        raise KbError(refusal)
+    entry = git.run(root, "--literal-pathspecs", "ls-tree", "-z", head, "--", path)
+    if entry.returncode != 0:
+        raise KbError(f"{WHO}: cannot inspect destination in HEAD: {entry.stderr.strip()}")
+    if not entry.stdout:
+        raise KbError(refusal)
+    status = git.run(
+        root, "--literal-pathspecs", "status", "--porcelain=v1", "-z", "--no-renames", "--", path
+    )
+    if status.returncode != 0:
+        raise KbError(f"{WHO}: cannot inspect destination status: {status.stderr.strip()}")
+    if status.stdout:
+        raise KbError(refusal)
 
 
 def _has_staged_changes(root: Path, paths: Sequence[str]) -> bool:
@@ -196,11 +237,10 @@ def _has_staged_changes(root: Path, paths: Sequence[str]) -> bool:
     return result.returncode == 1
 
 
-def _commit_resolution(
-    root: Path, previous_head: str | None, paths: Sequence[str], restore: Callable[[], None]
-) -> None:
+def _commit_resolution(root: Path, state: ResolutionCommit, restore: Callable[[], None]) -> None:
     """Commit the move and roll it back when the prior HEAD still holds."""
     subject = "Resolve question"
+    paths = state.paths
     reported: str | None = None
     staged_tree: str | None = None
     try:
@@ -216,9 +256,7 @@ def _commit_resolution(
             reported = (result.stderr or result.stdout).rstrip("\n")
             raise KbError(f"{WHO}: commit failed: {reported}")
     except BaseException as error:
-        inspection = commit.inspect(
-            lambda: _inspect_resolution(root, previous_head, subject, paths, staged_tree)
-        )
+        inspection = commit.inspect(lambda: _inspect_resolution(root, state, subject, staged_tree))
         if inspection.outcome == "committed":
             if reported is not None:
                 sys.stderr.write(f"{WHO}: warning: {commit.committed_with_error(reported)}\n")
@@ -229,27 +267,32 @@ def _commit_resolution(
                 WHO, ", ".join(paths), "question files and index", inspection.detail
             )
             raise KbError(message) from error
-        if _has_staged_changes(root, paths):
+        try:
             detail = commit.unstage(root, paths, method="reset")
-            if detail is not None:
-                raise KbError(commit.rollback_failed(WHO, paths, detail)) from error
-        restore()
+            if detail is None:
+                restore()
+        except BaseException as rollback_error:
+            detail = str(rollback_error) or "cleanup was interrupted"
+        if detail is not None:
+            raise KbError(commit.rollback_failed(WHO, paths, detail)) from error
         raise
 
 
 def _inspect_resolution(
     root: Path,
-    previous_head: str | None,
+    state: ResolutionCommit,
     subject: str,
-    paths: Sequence[str],
     staged_tree: str | None,
 ) -> commit.Inspection:
+    previous_head = state.previous_head
     inspection = commit.identify(root, previous_head, subject, allow_unborn=previous_head is None)
     if inspection.outcome != "committed":
         return inspection
     assert inspection.head is not None
-    if staged_tree is not None:
-        difference = git.run(
+    paths = (state.source, state.target.path)
+    if (
+        staged_tree is None
+        or git.run(
             root,
             "--literal-pathspecs",
             "diff",
@@ -258,10 +301,27 @@ def _inspect_resolution(
             inspection.head,
             "--",
             *paths,
+        ).returncode
+        != 0
+    ):
+        return commit.Inspection(
+            "unknown", None, "the new commit differs from the staged resolution"
         )
-        if difference.returncode == 0:
-            return inspection
-    return commit.Inspection("unknown", None, "the new commit differs from the staged resolution")
+    if _has_staged_changes(root, paths):
+        return commit.Inspection("unknown", None, "the index differs from the committed resolution")
+    indexed = git.run(root, "--literal-pathspecs", "ls-files", "-z", "--", state.source)
+    if indexed.returncode != 0:
+        return commit.Inspection("unknown", None, "cannot inspect the open question in the index")
+    if indexed.stdout or os.path.lexists(root / state.source):
+        return commit.Inspection("unknown", None, "the open question still exists")
+    worktree = git.run(
+        root, "--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--", *paths
+    )
+    if worktree.returncode != 0:
+        return commit.Inspection(
+            "unknown", None, "the worktree differs from the committed resolution"
+        )
+    return commit.prove_new_files(root, inspection, (state.target,))
 
 
 def _question_path(root: Path, word: str) -> str:

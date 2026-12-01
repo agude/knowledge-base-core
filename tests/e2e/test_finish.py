@@ -105,6 +105,10 @@ def _settled_batch(kb: Kb) -> str:
         "knowledge/workflow.md#1",
     )
     assert resolved.returncode == 0, resolved.stderr
+    assert resolved.stdout == (
+        f"Resolved: {QUESTION} -> {RESOLVED}\n"
+        f"Not committed: kb curate finish {run} will include it.\n"
+    )
     assert _head(kb) == before_resolve
     assert kb.git("diff", "--cached", "--name-only") == ""
     return run

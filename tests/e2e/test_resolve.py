@@ -6,7 +6,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from .harness import Kb
+from .harness import Kb, make_subdirectory_kb
 
 QUESTION = "questions/open/20261001T090000-bbbb2222.md"
 RESOLVED = "questions/resolved/20261001T090000-bbbb2222.md"
@@ -23,7 +23,14 @@ def _failure(result: CompletedProcess[str], cause: str) -> None:
     assert cause in result.stderr
 
 
-def test_answers_a_question_with_exact_bytes_and_canonical_destination(git_kb: Kb) -> None:
+@pytest.mark.parametrize("nested", [False, True])
+def test_answers_a_question_with_exact_bytes_and_canonical_destination(
+    git_kb: Kb, nested: bool
+) -> None:
+    prefix = ""
+    if nested:
+        git_kb = make_subdirectory_kb(git_kb)
+        prefix = "content/"
     original = _question(git_kb).read_bytes()
     head = git_kb.git("rev-parse", "HEAD")
     expected = (
@@ -56,7 +63,7 @@ def test_answers_a_question_with_exact_bytes_and_canonical_destination(git_kb: K
     assert git_kb.git("rev-parse", "HEAD^") == head
     assert git_kb.git("log", "-1", "--format=%s") == "Resolve question\n"
     assert git_kb.git("diff", "--name-status", "--no-renames", "HEAD^", "HEAD") == (
-        f"D\t{QUESTION}\nA\t{RESOLVED}\n"
+        f"D\t{prefix}{QUESTION}\nA\t{prefix}{RESOLVED}\n"
     )
     assert git_kb.git("status", "--porcelain") == ""
 
@@ -97,6 +104,7 @@ def test_standalone_resolution_preserves_unrelated_staged_changes(
 
 def test_obsoletes_a_question_and_keeps_legacy_questions_without_attribution(git_kb: Kb) -> None:
     relative = "questions/open/old-question.md"
+    target = "questions/resolved/old-question.md"
     question = _question(git_kb, relative)
     original = (
         b'---\ntitle: "Old question"\ncreated: 2026-10-01T00:00:00Z\n---\n\nNo longer relevant.\n'
@@ -113,8 +121,46 @@ def test_obsoletes_a_question_and_keeps_legacy_questions_without_attribution(git
     result = git_kb("resolve", relative, "--answer", "The system was retired.", "--obsolete")
 
     assert result.returncode == 0, result.stderr
-    assert _question(git_kb, "questions/resolved/old-question.md").read_bytes() == expected
+    assert _question(git_kb, target).read_bytes() == expected
     assert not question.exists()
+    assert git_kb.git("diff", "--name-status", "HEAD^", "HEAD") == f"A\t{target}\n"
+    assert git_kb.git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("destination_state", ["untracked", "added", "modified", "staged"])
+def test_refuses_destination_without_a_clean_committed_article(
+    git_kb: Kb, destination_state: str
+) -> None:
+    article = "knowledge/infra/nas.md"
+    original = _question(git_kb, article).read_bytes()
+    if destination_state in {"untracked", "added"}:
+        article = "knowledge/infra/new-nas.md"
+    article_path = _question(git_kb, article)
+    edited = original + b"\nNew guidance.\n"
+    article_path.write_bytes(edited)
+    if destination_state in {"added", "staged"}:
+        git_kb.git("add", "--", article)
+
+    source = _question(git_kb).read_bytes()
+    before = {
+        args: git_kb.git(*args)
+        for args in (
+            ("rev-parse", "HEAD"),
+            ("status", "--porcelain"),
+            ("diff", "--binary"),
+            ("diff", "--cached", "--binary"),
+        )
+    }
+    result = git_kb(
+        "resolve", QUESTION, "--answer", "See the NAS.", "--destination", f"{article}#1"
+    )
+
+    _failure(result, "Commit or finish the article first.")
+    assert _question(git_kb).read_bytes() == source
+    assert not _question(git_kb, RESOLVED).exists()
+    assert article_path.read_bytes() == edited
+    for args, expected in before.items():
+        assert git_kb.git(*args) == expected
 
 
 def test_reads_unicode_answer_from_stdin_and_preserves_quoted_title(git_kb: Kb) -> None:

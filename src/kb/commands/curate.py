@@ -1872,9 +1872,9 @@ def require_clean_tree(root: Path) -> None:
         raise KbError(f"{WHO}: content repository has uncommitted changes: {listing}")
 
 
-def has_open_batch(root: Path) -> bool:
-    """Return whether a batch manifest has been created and still awaits a finish commit."""
-    output = _git_output(
+def has_open_batch(root: Path) -> str | None:
+    """Return the run ID of an untracked or added batch manifest, if any."""
+    status = git.run_bytes(
         root,
         "status",
         "--porcelain=v1",
@@ -1883,17 +1883,24 @@ def has_open_batch(root: Path) -> bool:
         "--no-renames",
         "--",
         BATCHES,
-        message="cannot inspect batch manifests",
+        optional_locks=False,
     )
+    if status.returncode != 0:
+        detail = status.stderr.decode("utf-8", errors="replace").strip()
+        raise KbError(f"{WHO}: cannot inspect batch manifests" + (f": {detail}" if detail else ""))
     prefix = git_paths.repository_prefix(root, WHO)
-    for entry in git_status.parse_porcelain(output, command=WHO):
+    for entry in git_status.parse_porcelain(os.fsdecode(status.stdout), command=WHO):
         if entry.code != "??" and not entry.code.startswith("A"):
             continue
         path = Path(git_paths.to_content_path(entry.path, prefix))
-        if path.parent.as_posix() == BATCHES and path.suffix == ".json":
-            _read_batch(root, path.stem)
-            return True
-    return False
+        if path.parent.as_posix() != BATCHES or path.suffix != ".json":
+            continue
+        try:
+            curation.validate_run_id(path.stem)
+        except curation.StateError:
+            continue
+        return path.stem
+    return None
 
 
 def check_existing_batches(root: Path) -> None:

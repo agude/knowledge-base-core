@@ -11,6 +11,7 @@ Every writer that commits follows this rule:
    delete them, and only if unstaging succeeded.
 """
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -161,20 +162,21 @@ def prove_new_files(root: Path, inspection: Inspection, files: Sequence[NewFile]
 
 def _new_file_difference(root: Path, head: str, new_file: NewFile) -> str | None:
     """Why the commit does not hold this file as saved, or None when it does."""
-    changed = git.run(
+    changed = git.run_bytes(
         root,
         "diff-tree",
         "--root",
         "--no-commit-id",
         "--name-only",
+        "-z",
         "-r",
         head,
         "--",
         f":(top,literal){new_file.repository_path}",
     )
     if changed.returncode != 0:
-        return _detail(changed.stderr, "cannot inspect the new commit's paths")
-    if new_file.repository_path not in changed.stdout.splitlines():
+        return _detail(os.fsdecode(changed.stderr), "cannot inspect the new commit's paths")
+    if os.fsencode(new_file.repository_path) not in changed.stdout.split(b"\0"):
         return "the new commit does not contain the transaction path"
 
     head_content, head_error = _blob(root, f"{head}:{new_file.repository_path}")

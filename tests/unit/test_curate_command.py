@@ -118,6 +118,42 @@ def _write_destination(root: Path) -> Path:
     return destination
 
 
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ("absent", None),
+        ("untracked", RUN),
+        ("added", RUN),
+        ("committed", None),
+        ("modified", None),
+        ("stray", None),
+        ("malformed", RUN),
+        ("added-deleted", RUN),
+    ],
+)
+def test_has_open_batch_uses_manifest_name_and_git_status(
+    tmp_path: Path, state: str, expected: str | None
+) -> None:
+    if state == "absent":
+        root = _make_repo(tmp_path / "content")
+    else:
+        root, _, _ = _completion_fixture(tmp_path)
+        manifest = root / "observations" / "batches" / f"{RUN}.json"
+        relative = manifest.relative_to(root).as_posix()
+        if state in {"added", "added-deleted"}:
+            subprocess.run(["git", "add", "--", relative], cwd=root, check=True)
+        if state in {"committed", "modified"}:
+            _commit_repo(root, relative)
+        if state in {"malformed", "modified"}:
+            manifest.write_bytes(b"{broken JSON\xff")
+        if state == "stray":
+            manifest.rename(manifest.with_name("notes.json"))
+        if state == "added-deleted":
+            manifest.unlink()
+
+    assert curate.has_open_batch(root) == expected
+
+
 def test_start_snapshots_selection_and_reports_related_stale_knowledge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
