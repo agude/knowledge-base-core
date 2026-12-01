@@ -45,12 +45,54 @@ def test_cli_strict_promotes_only_deprecation_warnings(
         "knowledge/example.md:11: warning: duplicate H2 text: Repeated\n"
         "Lint: 0 errors, 3 warnings in 1 file(s)\n"
     )
-    assert cli.main(["lint", "--strict", "knowledge/example.md"]) == 1
+    assert cli.main(["lint", "--strict"]) == 1
     assert capsys.readouterr().out == (
         "knowledge/example.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
         "knowledge/example.md:7: error: deprecated: test-only syntax\n"
         "knowledge/example.md:11: warning: duplicate H2 text: Repeated\n"
         "Lint: 1 error, 2 warnings in 1 file(s)\n"
+    )
+
+
+def test_no_path_groups_warnings_by_kind_and_prints_full_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    knowledge = tmp_path / "knowledge"
+    knowledge.mkdir()
+    for name in ("First", "Second"):
+        (knowledge / f"{name}.md").write_text(
+            f"---\ntitle: {name}\nupdated: 2026-10-20\nverified: 2026-10-20\n---\n"
+            f"# {name}\n## {name}\n## {name}\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+
+    assert cli.main(["lint"]) == 0
+    summary = (
+        "warnings: V3: orphan page has no inbound links from other knowledge pages (2)\n"
+        "warnings: deprecated: front matter verified (2)\n"
+        "warnings: duplicate H2 text (2)\n"
+    )
+    hint = "Pass PATH or --verbose to see all findings.\n"
+    assert capsys.readouterr().out == summary + "Lint: 0 errors, 6 warnings in 2 file(s)\n" + hint
+
+    with (knowledge / "Second.md").open("a", encoding="utf-8") as article:
+        article.write("# Another H1\n")
+    error = "knowledge/Second.md:9: error: second H1 (one article, one H1)\n"
+    totals = "Lint: 1 error, 6 warnings in 2 file(s)\n"
+    assert cli.main(["lint"]) == 1
+    assert capsys.readouterr().out == error + summary + totals + hint
+
+    assert cli.main(["lint", "--verbose"]) == 1
+    assert capsys.readouterr().out == (
+        "knowledge/First.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
+        "knowledge/First.md:4: warning: deprecated: front matter verified\n"
+        "knowledge/First.md:8: warning: duplicate H2 text: First\n"
+        "knowledge/Second.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
+        "knowledge/Second.md:4: warning: deprecated: front matter verified\n"
+        "knowledge/Second.md:8: warning: duplicate H2 text: Second\n" + error + totals
     )
 
 
@@ -102,7 +144,8 @@ def test_run_parses_each_path_once_and_does_not_write_or_use_external_services(
     )
     assert capsys.readouterr().out == (
         "knowledge/rules/backups.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
-        "Lint: 0 errors, 1 warning in 1 file(s)\n"
+        "knowledge/rules/backups.md:6: warning: front-matter title differs from H1\n"
+        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
     )
     assert _tree_bytes(content) == before
 

@@ -38,6 +38,7 @@ class Finding:
     inside the repository. Publication uses it to tell whether a change removed that file.
     reference identifies its kind and original destination across snapshots, regardless
     of line number or the particular validation error.
+    kind groups warnings whose detailed messages vary.
     """
 
     path: str
@@ -47,6 +48,7 @@ class Finding:
     target: str | None = None
     reference: tuple[str, str] | None = None
     is_deprecation: bool = False
+    kind: str | None = None
 
     def __str__(self) -> str:
         return f"{self.path}:{self.line}: {self.severity}: {self.message}"
@@ -294,14 +296,22 @@ def check_document(document: Document, *, strict: bool = False) -> list[Finding]
         TEMPLATE_PLACEHOLDER: "unfinished page template placeholder",
         EXTRACT_PLACEHOLDER: "unfinished extracted section summary",
     }
+    code_lines = markdown.code_block_lines(document.lines[document.body_start :])
     for index in range(document.body_start, len(document.lines)):
         message = placeholders.get(document.lines[index].strip())
-        if message is not None and index not in document.fenced_lines:
-            _add(findings, document, index + 1, "warning", message)
+        if message is not None and index - document.body_start not in code_lines:
+            _add(findings, document, index + 1, "error", message)
     for mention in document.as_of_mentions:
         if mention.date is None:
-            message = f"malformed as of date, expected YYYY-MM-DD: {mention.text}"
-            _add(findings, document, mention.line + 1, "warning", message)
+            kind = "malformed as of date, expected YYYY-MM-DD"
+            _add(
+                findings,
+                document,
+                mention.line + 1,
+                "warning",
+                f"{kind}: {mention.text}",
+                kind=kind,
+            )
     if strict or not _has_deprecated_content(document):
         _check_v8(document, findings)
     return sorted(findings, key=_finding_order)
@@ -589,6 +599,14 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
     if not document.h1_positions:
         _add(findings, document, 1, "error", "no H1")
     else:
+        if document.title is not None and document.title != document.h1:
+            _add(
+                findings,
+                document,
+                document.h1_positions[0] + 1,
+                "warning",
+                "front-matter title differs from H1",
+            )
         for line_index in document.h1_positions[1:]:
             _add(
                 findings,
@@ -613,7 +631,14 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
         (len(h2s), MAX_ARTICLE_H2S, "H2 sections"),
     ):
         if count > maximum:
-            _add(findings, document, 1, "warning", f"article has {count} {unit} (max {maximum})")
+            _add(
+                findings,
+                document,
+                1,
+                "warning",
+                f"article has {count} {unit} (max {maximum})",
+                kind=f"article exceeds {maximum} {unit}",
+            )
 
     seen_headings: set[str] = set()
     for section in h2s:
@@ -629,6 +654,7 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
                 section.start + 1,
                 "warning",
                 f"H2 is {line_count} lines (max {MAX_H2_LINES}): {section.heading}",
+                kind=f"H2 exceeds {MAX_H2_LINES} lines",
             )
         if section.heading in seen_headings:
             _add(
@@ -637,6 +663,7 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
                 section.start + 1,
                 "warning",
                 f"duplicate H2 text: {section.heading}",
+                kind="duplicate H2 text",
             )
         seen_headings.add(section.heading)
 
@@ -652,9 +679,15 @@ def _check_section_metadata(document: Document, findings: list[Finding]) -> None
 
 
 def _add(
-    findings: list[Finding], document: Document, line: int, severity: str, message: str
+    findings: list[Finding],
+    document: Document,
+    line: int,
+    severity: str,
+    message: str,
+    *,
+    kind: str | None = None,
 ) -> None:
-    findings.append(Finding(document.path, line, severity, message))
+    findings.append(Finding(document.path, line, severity, message, kind=kind))
 
 
 def _finding_order(finding: Finding) -> tuple[str, int, int, str]:

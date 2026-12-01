@@ -94,7 +94,7 @@ def test_extract_keeps_shared_and_nested_footnotes_and_rewrites_links(git_kb: Kb
     assert kb.git("status", "--porcelain") == ""
 
 
-def test_extract_subsection_warns_about_the_default_summary(git_kb: Kb) -> None:
+def test_extract_subsection_blocks_on_the_default_summary(git_kb: Kb) -> None:
     kb = git_kb
     _page(kb, INDEX, "Wiki", "")
     _page(
@@ -107,13 +107,22 @@ def test_extract_subsection_warns_about_the_default_summary(git_kb: Kb) -> None:
         "[reference]: index.md",
     )
     _start(kb, SOURCE)
-    _ok(kb, "edit", "extract", f"{SOURCE}#01.01", "--to", DESTINATION, "--title", "Entity")
+    extracted = _ok(
+        kb, "edit", "extract", f"{SOURCE}#01.01", "--to", DESTINATION, "--title", "Entity"
+    )
+    assert "Warning: unfinished extracted section summary. Replace it before publishing." in (
+        extracted
+    )
 
     new = (kb.content / DESTINATION).read_text(encoding="utf-8")
     assert "# Entity\n" in new and "## Child\n" not in new and "\n## Detail\n" in new
     assert "[Home][reference] [there](team/details.md)." in (kb.content / SOURCE).read_text()
-    assert "warning: unfinished extracted section summary" in _ok(kb, "lint", SOURCE)
-    assert "warning: unfinished extracted section summary" in _ok(kb, "curate", "finish")
+    lint_result = kb("lint", SOURCE)
+    assert lint_result.returncode == 1
+    assert "error: unfinished extracted section summary" in lint_result.stdout
+    finish = kb("curate", "finish")
+    assert finish.returncode == 1
+    assert "error: unfinished extracted section summary" in finish.stderr
 
 
 def test_merge_nests_sections_preserves_colliding_notes_and_commits_question_context(

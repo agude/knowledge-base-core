@@ -51,7 +51,8 @@ end of example`.
     assert [ref.label for ref in proof.references] == ["related"]
     assert proof.observations == ()
     assert [item.message for item in lint.check_document(document)] == [
-        "deprecated: section marker"
+        "front-matter title differs from H1",
+        "deprecated: section marker",
     ]
     assert lint.references(document) == []
     assert document.cited_lines(None)[-1] == "[^related]: Alex, 2026-11-29"

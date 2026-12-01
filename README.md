@@ -22,7 +22,7 @@ kb map [PATH]         # list the articles under PATH, with their sections
 kb links ARTICLE [--mentions]  # show links from and to an article
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
-kb lint [PATH...] [--strict]  # check articles before publication
+kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
 kb edit {replace,append,insert,move,remove,meta,extract,merge} ...
@@ -227,7 +227,7 @@ which is a non-negative number of seconds and defaults to 30.
 #### `kb lint`
 
 ```sh
-kb lint [PATH...] [--strict]
+kb lint [PATH...] [--strict] [--verbose]
 kb lint --stale [N]
 ```
 
@@ -235,7 +235,8 @@ With no path, `kb lint` checks every Markdown article under `knowledge/`. A
 path can name one article or a directory under `knowledge/`; paths outside
 that directory are refused. The command reports errors for missing or invalid
 front matter, H1 and code-fence problems, missing local Markdown-link targets, and
-unresolved fragments. It warns when an H2 is longer than 50 lines, repeats
+unresolved fragments. It warns when the front-matter title differs from the H1.
+It also warns when an H2 is longer than 50 lines, repeats
 another H2, or contains a date. It also warns if `## Related` precedes
 another H2 or the article exceeds 300 lines or 15 H2 sections.
 External URLs, `mailto:`, and absolute paths
@@ -265,7 +266,8 @@ checks names in the staged snapshot.
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`,
 `verified`, or `conflict` field in front matter. An unclosed marker, malformed opener, or
 text after the closing delimiter is a syntax error.
-An unfinished lead paragraph from a page template produces a non-blocking warning.
+An unfinished lead paragraph from a page template is a lint error and blocks
+both the content pre-commit hook and `kb curate finish`.
 
 Write `as of YYYY-MM-DD` in plain text next to facts that change. Lint warns
 about date-like text after `as of` that uses another format or gives an invalid
@@ -311,8 +313,10 @@ sections titled Status or Open items, regardless of capitalization.
 Each row shows the locator, heading, and date, oldest first. If a date is
 inside two matching sections, the row uses the H3 locator.
 
-Each finding is printed as `PATH:LINE: error|warning: MESSAGE`, followed by a
-summary such as `Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints
+With no paths, lint prints every error and counts warnings by kind. Pass
+paths, `--verbose`, or `--strict` to print every finding. Detailed findings
+use `PATH:LINE: error|warning: MESSAGE`. The totals line has the form
+`Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints
 `Lint: 0 errors, 0 warnings in N file(s)`. The command exits 1 when it finds
 an error or cannot read its input. Warnings alone exit 0. Deprecation warnings
 have a `deprecated:` prefix. With `--strict`, lint reports and counts them as
@@ -333,12 +337,16 @@ Both commands require an open curation batch and write to its worktree.
 `kb new` requires an unused Markdown path under `knowledge/`. The `page`
 template includes a lead placeholder and Related. The `project` template
 also includes Status, Open items, Decisions, and History. Replace the lead
-with `kb edit replace ARTICLE#top`. The content hook stamps `updated` at commit time.
+with `kb edit replace ARTICLE#top`. `kb new` prints a reminder to replace the
+lead. Lint treats the placeholder as an error. The content hook stamps `updated`
+at commit time.
 
 Titles and aliases must be unique across pages, ignoring case and runs of
 whitespace. Each alias is one shell argument. Pass a list to replace the
 aliases, or use `--add` or `--remove` to change one alias. `--unset` removes
-`ttl`, `verified`, `sources`, or `conflict`. A title edit changes front matter.
+`ttl`, `verified`, or `sources`. A title edit updates the H1 if it matches
+the old title. If the H1 differs or is missing, the command prints a note
+and changes only the front matter.
 
 #### `kb mv` and `kb rm`
 
@@ -385,11 +393,13 @@ the section's prose into the lead. Its subsections keep their nesting under the
 new H1, and its cited footnotes move with the content. The original heading
 stays with a summary and a link to the new page.
 `--title` defaults to the section heading. Omitting `--summary` leaves a one-line
-placeholder that lint reports as a warning. Links to the extracted heading go
-to the new page. Links from within the extracted content to that heading use
-the new page's H1 anchor. Reference-style links in the moved prose and footnotes
-become inline links. Extract lists open questions whose context is the source
-page for the curator to review.
+placeholder and prints a reminder to replace it. Lint treats the placeholder as
+an error, so the content hook and `kb curate finish` block publication until it
+is replaced. Links to the extracted heading go to the new page. Links from
+within the extracted content to that heading use the new page's H1 anchor.
+Reference-style links in the moved prose and footnotes become inline links.
+Extract lists open questions whose context is the source page for the curator
+to review.
 
 Merge moves FROM's lead and sections into INTO and removes FROM. Sections
 go before INTO's final Related section if present. Use `--under HEADING`
@@ -576,9 +586,18 @@ Finish the page batch before resolving questions.
 `kb curate finish` selects the open batch when RUN is omitted. For a page
 batch, it commits the changes to the named pages, new pages, files updated by
 `kb mv`, and the manifest.
+If no pages changed, it deletes the local manifest and closes the batch
+without a commit or push.
 It pushes when `origin` is configured, unless you pass `--no-push`. The version
 4 page manifest records the scope and title. The commit message
-lists the scope and changed pages. Upgrade older clients before using page batches.
+lists the scope and changed pages.
+
+Upgrade every host before using `kb new`, `kb edit meta --unset`, or
+`kb curate start --pages`. After a schema 4 page batch is published,
+v0.6.6 rejects every `kb curate start` and `kb doctor` warns about the
+manifest. v0.6.6 lint rejects pages created with `kb new` or edited with
+`kb edit meta` to unset `ttl` or `verified`. The v0.6.6 pre-commit hook
+therefore rejects commits that stage those pages.
 
 An observation batch requires a byte budget. It counts the UTF-8 bytes that `next` shows for
 each observation, including front matter: the curation view of a session
@@ -700,8 +719,9 @@ Finish validates the publication set before it stages anything. A changed
 article must pass lint and decode as UTF-8. Finish checks local Markdown links
 across articles. It prints warnings in changed articles and refuses publication on
 errors in those articles or newly broken references in unchanged articles.
-Preexisting findings in unchanged articles print under
-`Preexisting (not blocking):` with their count.
+Preexisting reference errors in unchanged articles print individually. Finish
+summarizes all other preexisting findings in one line; pass `--verbose` to
+`kb lint` for their details.
 
 Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
@@ -806,9 +826,9 @@ three-line script that calls this command by its absolute path. See
 - A reference error in an unchanged article blocks publication when the
   reference was valid in HEAD and becomes invalid in the proposed snapshot,
   including after section removal or a target rename. References that were
-  already invalid are listed individually as preexisting. The hook and
-  `kb curate finish` summarize the remaining findings in unchanged articles
-  in one line. Run `kb lint` for each finding.
+  already invalid are listed individually. The hook and `kb curate finish`
+  summarize the remaining findings in unchanged articles in one line. Run
+  `kb lint --verbose` for each finding.
 - After validation, `updated` is set to today's UTC date on each staged article
   whose date differs, and the article is staged again. Lint requires an
   existing `updated` field.

@@ -598,6 +598,11 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     _require_index_clean(root)
     batch = _require_completed_members(root, git_directory, batch)
     changes = _publication_changes(root, batch)
+    manifest = f"{BATCHES}/{batch.id}.json"
+    if batch.pages and all(change.path == manifest for change in changes):
+        batch_path(root, batch.id).unlink()
+        sys.stdout.write(f"Closed batch {batch.id} with nothing to publish.\n")
+        return 0
     verdict = publish.validate(root, changes, baseline=snapshot.read_head(root, WHO))
     for finding in verdict.warnings:
         sys.stdout.write(f"{finding}\n")
@@ -1100,7 +1105,7 @@ def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
                     + " --reason TEXT"
                 )
         omitted = len(members) - MAX_REPORT_ITEMS
-        if omitted:
+        if omitted > 0:
             lines.append(f"  ... {omitted} more {status} item(s)")
 
     for member in batch.members:

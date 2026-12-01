@@ -62,7 +62,7 @@ def test_page_batch_commits_a_new_page_and_metadata_change_once(git_kb: Kb) -> N
     assert f"Page batch: Migrate pages\n  {PAGE}" in _ok(kb, "curate", "status", run)
     assert "No observations in this batch." in _ok(kb, "curate", "next", run)
 
-    _ok(
+    new_output = _ok(
         kb,
         "new",
         NEW_PAGE,
@@ -74,13 +74,22 @@ def test_page_batch_commits_a_new_page_and_metadata_change_once(git_kb: Kb) -> N
         "Bee",
         "--alias=Project B",
     )
+    assert "Warning: unfinished page template placeholder. Replace the lead before publishing." in (
+        new_output
+    )
     _ok(kb, "edit", "meta", PAGE, "ttl", "--unset")
 
     assert kb.git("rev-parse", "HEAD") == before
     assert kb.git("diff", "--cached", "--name-only") == ""
-    assert "warning: unfinished page template placeholder" in _ok(kb, "lint", NEW_PAGE, "--strict")
+    lint_result = kb("lint", NEW_PAGE)
+    assert lint_result.returncode == 1
+    assert "error: unfinished page template placeholder" in lint_result.stdout
+    _refused(kb, ("curate", "finish"), "error: unfinished page template placeholder")
+    assert kb.git("rev-parse", "HEAD") == before
+    assert kb.git("diff", "--cached", "--name-only") == ""
+    assert (kb.content / manifest).is_file()
+    _ok(kb, "edit", "replace", f"{NEW_PAGE}#top", stdin="This is the lead.\n")
     result = _ok(kb, "curate", "finish")
-    assert "warning: unfinished page template placeholder" in result
     assert "Committed locally" in result
 
     assert kb.git("rev-parse", "HEAD^") == before
@@ -110,15 +119,15 @@ def test_page_batch_commits_a_new_page_and_metadata_change_once(git_kb: Kb) -> N
     assert kb.git("rev-parse", "HEAD^") == before
 
 
-def test_meta_edits_preserve_bom_crlf_body_and_hook_date(git_kb: Kb) -> None:
+def test_meta_edits_keep_title_and_h1_in_sync_and_preserve_bom_and_crlf(git_kb: Kb) -> None:
     kb = git_kb
     _prepare(kb)
     _start(kb)
-    _ok(kb, "edit", "meta", "a.md", "title", 'New: "A"')
+    _ok(kb, "edit", "meta", "a.md", "title", 'New: "A" #')
     _ok(kb, "edit", "meta", PAGE, "aliases", "Alpha", 'A "quote" \\ slash')
     _ok(kb, "edit", "meta", PAGE, "aliases", "--add", " A Second Name ")
     _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", "a  second name")
-    for key in ("ttl", "verified", "sources", "conflict"):
+    for key in ("ttl", "verified", "sources"):
         _ok(kb, "edit", "meta", PAGE, key, "--unset")
     _ok(kb, "edit", "meta", PAGE, "sources", "--unset")
 
@@ -126,14 +135,34 @@ def test_meta_edits_preserve_bom_crlf_body_and_hook_date(git_kb: Kb) -> None:
     assert (
         text
         == (
-            '\ufeff---\r\ntitle: "New: \\"A\\""\r\nupdated: 2026-10-20\r\n\r\n'
+            '\ufeff---\r\ntitle: "New: \\"A\\" #"\r\nupdated: 2026-10-20\r\n\r\n'
+            "conflict: unresolved\r\n"
             'aliases:\r\n  - "Alpha"\r\n  - "A \\"quote\\" \\\\ slash"\r\n'
-            "---\r\n\r\n# A\r\n\r\nA lead.\r\n"
+            '---\r\n\r\n# New: "A" # #\r\n\r\nA lead.\r\n'
         ).encode()
     )
+    _refused(kb, ("edit", "meta", PAGE, "conflict", "--unset"), "unsupported front-matter field")
+    assert (kb.content / PAGE).read_bytes() == text
+    lint_result = _ok(kb, "lint", PAGE)
+    assert "warning: deprecated: front matter conflict" in lint_result
+    assert "front-matter title differs from H1" not in lint_result
     _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", "alpha")
     _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", 'A "quote" \\ slash')
     assert b"aliases:" not in (kb.content / PAGE).read_bytes()
+
+
+def test_meta_title_edit_leaves_a_different_h1_and_prints_a_note(git_kb: Kb) -> None:
+    kb = git_kb
+    _prepare(kb)
+    _start(kb, OTHER)
+
+    result = _ok(kb, "edit", "meta", OTHER, "title", "Another title")
+
+    assert "Note: kept the existing H1 because it differs from the old title." in result
+    text = (kb.content / OTHER).read_text(encoding="utf-8")
+    assert 'title: "Another title"\n' in text
+    assert "\n# C\n" in text
+    assert f"{OTHER}:7: warning: front-matter title differs from H1" in _ok(kb, "lint", OTHER)
 
 
 def test_page_commands_refuse_conflicts_and_writes_outside_scope(git_kb: Kb) -> None:
@@ -216,6 +245,25 @@ def test_finish_publishes_page_batches_to_origin(remote_git_kb: Kb) -> None:
     assert "Published: origin/main" in _ok(kb, "curate", "finish", run)
     assert kb.git("rev-parse", "origin/main") == kb.git("rev-parse", "HEAD")
     assert f"Page scope:\n- {PAGE}\n- {OTHER}" in kb.git("log", "-1", "--format=%B")
+
+
+def test_finish_closes_an_empty_page_batch_without_committing_or_pushing(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _prepare(kb)
+    kb.git("push", "-q", "origin", "main")
+    before = kb.git("rev-parse", "HEAD")
+    remote_before = kb.git("rev-parse", "origin/main")
+    run = _start(kb)
+    manifest = kb.content / "observations" / "batches" / f"{run}.json"
+    assert manifest.is_file()
+
+    assert _ok(kb, "curate", "finish") == f"Closed batch {run} with nothing to publish.\n"
+
+    assert not manifest.exists()
+    assert kb.git("status", "--porcelain") == ""
+    assert kb.git("rev-parse", "HEAD") == before
+    assert kb.git("rev-parse", "origin/main") == remote_before
+    _start(kb)
 
 
 @pytest.mark.parametrize(

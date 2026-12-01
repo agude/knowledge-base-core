@@ -49,14 +49,13 @@ class Verdict:
         remaining_count = len(self.preexisting) - len(references)
         lines: list[str] = []
         if references:
-            lines.append(f"Preexisting (not blocking): {len(references)}")
             lines.extend(f"  {finding}" for finding in references)
         if remaining_count:
             warning_count = sum(finding.severity == "warning" for finding in self.preexisting)
             label = "warnings" if remaining_count == warning_count else "findings"
             lines.append(
                 f"Preexisting {label} in unchanged articles: {remaining_count} "
-                "(run kb lint for details)"
+                "(run kb lint --verbose for details)"
             )
         return lines
 

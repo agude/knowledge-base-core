@@ -260,10 +260,13 @@ def test_preexisting_warnings_are_summarized_before_the_commit(
     code, out, err = _run(capsys, "curate", "finish", run, "--no-push")
 
     assert code == 0, err
-    assert "Preexisting (not blocking): 1\n  knowledge/old.md:" in out
-    assert "Preexisting warnings in unchanged articles: 14 (run kb lint for details)" in out
+    assert "  knowledge/old.md:" in out
+    assert "Preexisting (not blocking)" not in out
+    assert (
+        "Preexisting warnings in unchanged articles: 21 (run kb lint --verbose for details)" in out
+    )
     assert "V3:" not in out
-    assert len(out.splitlines()) == 5
+    assert len(out.splitlines()) == 4
 
 
 @pytest.mark.parametrize("action", ["extract", "merge"])

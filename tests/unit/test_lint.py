@@ -129,7 +129,7 @@ def test_v8_does_not_borrow_a_later_sentence_citation() -> None:
 
 def test_missing_and_duplicate_h1_findings() -> None:
     assert inspect(valid_article("## Section\n")) == [(1, "error", "no H1")]
-    assert inspect(valid_article("# First\n# Second\n")) == [
+    assert inspect(valid_article("# Example\n# Second\n")) == [
         (6, "error", "second H1 (one article, one H1)")
     ]
 
@@ -138,6 +138,68 @@ def test_h1_inside_a_fence_does_not_count() -> None:
     text = valid_article("```markdown\n# Example\n```\n")
 
     assert inspect(text) == [(1, "error", "no H1")]
+
+
+@pytest.mark.parametrize(
+    ("body", "ending", "expected"),
+    [
+        (
+            f"# Example\n\n{lint.TEMPLATE_PLACEHOLDER}\n",
+            "\n",
+            ["unfinished page template placeholder"],
+        ),
+        (
+            f"# Example\n\n{lint.EXTRACT_PLACEHOLDER}\n",
+            "\n",
+            ["unfinished extracted section summary"],
+        ),
+        (
+            f"# Example\n\n{lint.TEMPLATE_PLACEHOLDER}\n{lint.EXTRACT_PLACEHOLDER}\n",
+            "\n",
+            [
+                "unfinished page template placeholder",
+                "unfinished extracted section summary",
+            ],
+        ),
+        (
+            f"# Example\n\n- {lint.TEMPLATE_PLACEHOLDER}\n  - {lint.EXTRACT_PLACEHOLDER}\n",
+            "\n",
+            [],
+        ),
+        (
+            f"# Example\n\n| Summary |\n|---|\n| {lint.TEMPLATE_PLACEHOLDER} |\n",
+            "\n",
+            [],
+        ),
+        (
+            f"# Example\n\n```markdown\n{lint.TEMPLATE_PLACEHOLDER}\n```\n",
+            "\n",
+            [],
+        ),
+        (
+            f"# Example\n\n    {lint.EXTRACT_PLACEHOLDER}\n",
+            "\n",
+            [],
+        ),
+        (
+            f"# Example\n\n{lint.TEMPLATE_PLACEHOLDER}\n",
+            "\r\n",
+            ["unfinished page template placeholder"],
+        ),
+    ],
+)
+def test_placeholders_are_errors_only_as_markdown_prose(
+    body: str, ending: str, expected: list[str]
+) -> None:
+    text = valid_article(body).replace("\n", ending)
+    document = model.parse("knowledge/test.md", text)
+
+    assert [
+        (finding.severity, finding.message)
+        for finding in lint.check_document(document)
+        if finding.message
+        in {"unfinished page template placeholder", "unfinished extracted section summary"}
+    ] == [("error", message) for message in expected]
 
 
 def test_unclosed_fence_is_reported_at_its_opening_line() -> None:

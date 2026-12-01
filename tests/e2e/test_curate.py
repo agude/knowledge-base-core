@@ -481,6 +481,7 @@ def test_status_reports_changed_and_missing_pending_inputs_with_drop_commands(kb
     assert result.returncode == 1
     assert f"Run: kb curate drop {run_id} changed.md --reason TEXT" in result.stdout
     assert f"Run: kb curate drop {run_id} 'missing item.md' --reason TEXT" in result.stdout
+    assert "more pending item(s)" not in result.stdout
 
 
 def test_status_checks_every_pending_member_beyond_the_display_limit(kb: Kb) -> None:

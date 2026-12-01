@@ -28,14 +28,20 @@ Use the printed run ID for `RUN`. The batch includes the named pages and any
 new pages. `start --pages` is local and selects no observations. Use `kb edit`
 for content, `kb edit meta ARTICLE title TITLE` for the front-matter title,
 and `kb edit meta ARTICLE aliases ALIAS...` for the alias list. Use `--add`
-or `--remove` to change one alias. Use `--unset` for `ttl`, `verified`,
-`sources`, or `conflict`. The content hook stamps `updated`.
+or `--remove` to change one alias. Use `--unset` for `ttl`, `verified`, or
+`sources`. A title edit updates the H1 if it matches the old title and
+prints a note otherwise. Lint warns when the H1 differs from the front-matter
+title. The content hook stamps `updated`.
 
 Choose the `page` template for a lead and Related, or `project` to include
 Status, Open items, Decisions, and History. Replace the template placeholder
-with `kb edit replace ARTICLE#top` before finishing. Review lint warnings
-as part of this check. Lint error V4 lists pages that share a front matter
-title or alias, ignoring case and runs of whitespace.
+with `kb edit replace ARTICLE#top`. The placeholder is a lint error that
+blocks both the content pre-commit hook and `kb curate finish`; `kb new`
+prints a reminder to replace it. If no pages
+changed, `kb curate finish` deletes the local manifest and closes the batch
+without publishing. Review lint findings as part of this check. Lint error
+V4 lists pages that share a front matter title or alias, ignoring case and
+runs of whitespace.
 
 To move a named page, run `kb mv OLD NEW [--title NEW_TITLE]` with paths
 under `knowledge/`. The command updates incoming links in knowledge pages and
@@ -57,7 +63,9 @@ To split out a section, run `kb edit extract ARTICLE#SECTION --to PATH
 an unused path under `knowledge/` for PATH. The command places the section's
 prose in the new page's lead, moves subsections and cited footnotes, leaves a
 linked summary, and rewrites inbound links to the moved headings. Supply a
-summary or replace the placeholder before finishing. Review the contexts of
+summary or replace the default placeholder before finishing. The default
+placeholder is a lint error that blocks the hook and finish; extract prints a
+reminder to replace it. Review the contexts of
 any open questions that extract lists.
 
 To combine duplicate pages, include both pages in `start --pages` and run
@@ -214,9 +222,10 @@ The invoice is paid in full as of 2026-10-14.[^invoice-paid]
 
 Indent continuation lines by four spaces. `kb read` and `kb recall` show
 definitions after the sections that cite them. `kb lint` checks article
-structure, metadata, local links, and footnotes before publication. Legacy
-section markers and front-matter `sources`,
-`ttl`, and `verified` produce deprecation warnings.
+structure, metadata, local links, and footnotes before publication. Pass
+paths, `--verbose`, or `--strict` to see every warning. With no paths or
+flags, lint counts warnings by kind. Legacy section markers and front-matter `sources`,
+`ttl`, `verified`, and `conflict` produce deprecation warnings.
 
 Settle each item with exactly one outcome:
 
@@ -270,7 +279,8 @@ and pushes. It refuses pending work, interrupted archives, staged changes,
 and files outside the batch. Lint errors in changed articles and newly broken
 references in unchanged articles block publication. Finish lists warnings in
 changed articles and preexisting reference errors. It summarizes the remaining
-findings in unchanged articles. If publication fails after the local commit,
+findings in unchanged articles. Run `kb lint --verbose` to see their details.
+If publication fails after the local commit,
 resolve the reported cause and run `kb sync` or repeat `kb curate finish RUN`;
 the repeat pushes the existing commit without creating another. Use
 `--no-push` only when the user requests a local commit or the machine is

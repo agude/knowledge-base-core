@@ -40,7 +40,8 @@ META_SPEC = Spec(
     usage="edit meta ARTICLE KEY [VALUE... | --unset | --add ALIAS | --remove ALIAS]",
     summary=(
         "Set the front-matter title or replace the alias list. Use --add or --remove "
-        "with one alias. Use --unset for ttl, verified, sources, or conflict. "
+        "with one alias. Use --unset for ttl, verified, or sources. "
+        "A title edit also updates a matching H1. "
         "Requires an open curation batch."
     ),
     switches=frozenset({"--unset", "--add", "--remove"}),
@@ -65,6 +66,7 @@ MERGE_SPEC = Spec(
     valued=frozenset({"--under"}),
 )
 TEMPLATES = ("page", "project")
+UNSET_FIELDS = frozenset({"ttl", "verified", "sources"})
 
 
 def run_new(words: Sequence[str]) -> int:
@@ -98,7 +100,7 @@ def run_meta(words: Sequence[str]) -> int:
         raise META_SPEC.usage_error()
     article, key, *values = parsed.words
     operation = next(iter(parsed.switches), None)
-    if key in lint.RETIRED_PAGE_FIELDS:
+    if key in UNSET_FIELDS:
         if operation != "--unset" or values:
             raise META_SPEC.usage_error()
     elif key == "title":
@@ -259,6 +261,10 @@ def _extract(
         created=destination,
     )
     report = [f"Extracted: {source.relpath}#{section.key} -> {destination}"]
+    if summary == lint.EXTRACT_PLACEHOLDER:
+        report.append(
+            "Warning: unfinished extracted section summary. Replace it before publishing."
+        )
     if questions:
         report.extend(
             [
@@ -373,10 +379,7 @@ def _create(
 def render_template(template: str, title: str, lead: str, aliases: tuple[str, ...] = ()) -> str:
     """Render a page template and its required front matter."""
     body = files("kb").joinpath("data", "templates", f"{template}.md").read_text(encoding="utf-8")
-    heading = title.strip()
-    if model.heading(f"# {heading}") != (1, heading):
-        heading += " #"
-    text = "---\n---\n\n" + body.format(title=heading, lead=lead)
+    text = "---\n---\n\n" + body.format(title=_heading_text(title), lead=lead)
     text = model.edit_front_matter(text, "title", title, quoted=True)
     if aliases:
         text = model.edit_front_matter_list(text, "aliases", aliases)
@@ -430,8 +433,9 @@ def _edit_meta(
         else:
             _check_names(root, path, values)
     if key == "title":
-        text = model.edit_front_matter(original.text, key, values[0], quoted=True)
+        text, note = _edit_title(path, original.text, values[0])
     else:
+        note = ""
         if operation in {"--add", "--remove"}:
             existing = model.parse_front_matter(path, original.text).items("aliases")
             requested = names.normalize(values[0])
@@ -442,7 +446,28 @@ def _edit_meta(
                 values = kept
         text = model.edit_front_matter_list(original.text, key, values)
     changed = articles.write(root, directory, original, text, "edit")
-    return f"{'Edited' if changed else 'Unchanged'}: {path}"
+    return f"{'Edited' if changed else 'Unchanged'}: {path}{note}"
+
+
+def _edit_title(path: str, text: str, title: str) -> tuple[str, str]:
+    document = model.parse(path, text)
+    note = ""
+    if document.h1 is None:
+        note = "\nNote: the article has no H1 to update."
+    elif document.h1 != document.title:
+        note = "\nNote: kept the existing H1 because it differs from the old title."
+    elif document.h1 != title:
+        lines = text.split("\n")
+        position = document.h1_positions[0]
+        ending = "\r" if lines[position].endswith("\r") else ""
+        lines[position] = f"# {_heading_text(title)}{ending}"
+        text = "\n".join(lines)
+    return model.edit_front_matter(text, "title", title, quoted=True), note
+
+
+def _heading_text(title: str) -> str:
+    heading = title.strip()
+    return heading if model.heading(f"# {heading}") == (1, heading) else heading + " #"
 
 
 def _check_names(root: Path, path: str, values: tuple[str, ...]) -> None:

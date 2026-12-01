@@ -24,6 +24,16 @@ def block_tokens(lines: Sequence[str], env: dict[str, object] | None = None) -> 
     return _BLOCKS.parse("\n".join(lines) + "\n", env)
 
 
+def code_block_lines(lines: Sequence[str]) -> frozenset[int]:
+    """Return source line indexes covered by fenced or indented code blocks."""
+    return frozenset(
+        line
+        for token in block_tokens(lines)
+        if token.type in {"code_block", "fence"} and token.map is not None
+        for line in range(*token.map)
+    )
+
+
 def inline_text(source: str, env: dict[str, object]) -> str:
     """Visible text from one source line, using the document's reference definitions."""
     tokens = _INLINE.parseInline(source, env)[0]

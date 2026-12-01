@@ -132,9 +132,7 @@ def test_only_errors_in_changed_articles_block(
 
 
 def test_validate_blocks_an_unchanged_reference_to_a_deleted_article(tmp_path: Path) -> None:
-    _write(
-        tmp_path, "knowledge/index.md", ARTICLE.replace("# Backups", "# Index") + "\n[b](b.md)\n"
-    )
+    _write(tmp_path, "knowledge/index.md", ARTICLE.replace("Backups", "Index") + "\n[b](b.md)\n")
     _write(tmp_path, "knowledge/b.md", ARTICLE)
     (tmp_path / "knowledge/b.md").unlink()
 

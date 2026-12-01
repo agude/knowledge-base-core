@@ -212,15 +212,17 @@ def test_preexisting_warnings_are_summarized_and_reference_errors_are_listed(
     assert hook.pre_commit(root, NOW) == 0
 
     err = capsys.readouterr().err
-    assert "hook: Preexisting (not blocking): 1" in err
+    assert "hook:   knowledge/old.md:" in err
     assert "knowledge/old.md:" in err and "link target: missing.md" in err
     assert "second H1" not in err
     assert "knowledge/a.md:4: warning: deprecated: front matter ttl" in err
-    assert "Preexisting findings in unchanged articles: 14 (run kb lint for details)" in err
+    assert (
+        "Preexisting findings in unchanged articles: 14 (run kb lint --verbose for details)" in err
+    )
     assert [line for line in err.splitlines() if ": warning: V3:" in line] == [
         "hook: knowledge/a.md:1: warning: V3: orphan page has no inbound links from other knowledge pages"
     ]
-    assert len(err.splitlines()) == 6
+    assert len(err.splitlines()) == 5
 
 
 def test_unclosed_marker_and_broken_link_are_both_reported(
@@ -461,7 +463,9 @@ def test_an_invalid_incoming_reference_is_not_newly_broken_by_target_removal(
 
     assert hook.pre_commit(root, NOW) == 0
 
-    assert "Preexisting (not blocking): 1" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "missing local Markdown link target: b.md#absent" in err
+    assert "Preexisting (not blocking)" not in err
     assert git(root, "write-tree") == before
 
 

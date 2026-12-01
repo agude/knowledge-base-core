@@ -58,7 +58,7 @@ _KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(.*)")
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _ITEM = re.compile(r"[ \t]*-[ \t]+(.*)")
 _HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
-_CLOSING_HASHES = re.compile(r"(.*[^#\s])[ \t]+#+")
+_CLOSING_HASHES = re.compile(r"(.*\S)[ \t]+#+")
 _ESCAPED = re.compile(r'\\(["\\])')
 _METADATA_START = re.compile(r"[ \t]*<!--[ \t]*kb-section(?=[: \t]|-->|$)")
 

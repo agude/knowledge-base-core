@@ -146,7 +146,7 @@ def test_v8_ignores_nested_bullets_under_a_cited_history_entry(git_kb: Kb) -> No
     assert "V8:" not in result.stderr
 
 
-def test_hand_commit_with_a_template_placeholder_warns_and_stamps(git_kb: Kb) -> None:
+def test_hand_commit_with_a_template_placeholder_is_blocked(git_kb: Kb) -> None:
     _install_hook(git_kb)
     relpath = "knowledge/unfinished.md"
     _write(
@@ -157,12 +157,13 @@ def test_hand_commit_with_a_template_placeholder_warns_and_stamps(git_kb: Kb) ->
         ),
     )
     git_kb.git("add", "--", relpath)
+    before = git_kb.git("rev-parse", "HEAD")
 
     result = _commit(git_kb, "Add an unfinished draft")
 
-    assert result.returncode == 0, result.stderr
-    assert f"{relpath}:9: warning: unfinished page template placeholder" in result.stderr
-    assert f"updated: {TODAY}" in _committed(git_kb, relpath)
+    assert result.returncode == 1
+    assert f"{relpath}:9: error: unfinished page template placeholder" in result.stderr
+    assert git_kb.git("rev-parse", "HEAD") == before
 
 
 def test_as_of_and_style_warnings_do_not_block_hand_edits(git_kb: Kb) -> None:
@@ -479,10 +480,16 @@ def test_hand_commit_reports_an_orphan_created_elsewhere_using_the_index(git_kb:
     scoped = kb("lint", index, "--strict")
     assert "V3:" not in scoped.stdout
     linted = kb("lint")
-    assert f"{orphan}:1: warning: V3:" in linted.stdout
-    assert f"{nested_index}:1: warning: V3:" in linted.stdout
-    assert f"{area_index}:1: warning: V3:" not in linted.stdout
-    assert f"{cited}:1: warning: V3:" not in linted.stdout
+    assert any(
+        line.startswith("warnings: V3: orphan page has no inbound links from other knowledge pages")
+        for line in linted.stdout.splitlines()
+    )
+    assert orphan not in linted.stdout
+    detailed = kb("lint", "--verbose")
+    assert f"{orphan}:1: warning: V3:" in detailed.stdout
+    assert f"{nested_index}:1: warning: V3:" in detailed.stdout
+    assert f"{area_index}:1: warning: V3:" not in detailed.stdout
+    assert f"{cited}:1: warning: V3:" not in detailed.stdout
     kb.git("add", "--", index)
 
     # A worktree-only link on another page cannot give the guide an inbound staged link.

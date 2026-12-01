@@ -10,11 +10,12 @@ def test_help_describes_paths_and_switches(kb: Kb) -> None:
 
     assert result.returncode == 0
     assert result.stdout == (
-        "Usage: kb lint [PATH...] [--strict]\n"
+        "Usage: kb lint [PATH...] [--strict] [--verbose]\n"
         "       kb lint --stale [N]\n\n"
         "Check article structure and metadata. PATH is under knowledge/ "
         "(default: all of knowledge/). --strict treats deprecation warnings as errors "
         "and applies V8 to every page.\n"
+        "Without PATH or --strict, warnings are summarized unless you pass --verbose.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20).\n"
     )
     assert result.stderr == ""
@@ -39,7 +40,7 @@ def test_v8_requires_dates_and_citations_only_after_page_migration(kb: Kb) -> No
     migrated = "knowledge/migrated.md"
     legacy = "knowledge/legacy.md"
     body = (
-        "# Example\n\n## Status\n\n"
+        "# Migrated\n\n## Status\n\n"
         "Current as of 2026-11-01.[^good] Another current as of 2026-11-02.\n\n"
         "## Decisions\n\n- 2026-11-03: Decision without a citation.\n\n"
         "## History\n\n- Previous value without a date.[^good]\n\n"
@@ -50,7 +51,8 @@ def test_v8_requires_dates_and_citations_only_after_page_migration(kb: Kb) -> No
         encoding="utf-8",
     )
     (kb.content / legacy).write_text(
-        "---\ntitle: Legacy\nupdated: 2026-11-30\nttl: 30\n---\n" + body,
+        "---\ntitle: Legacy\nupdated: 2026-11-30\nttl: 30\n---\n"
+        + body.replace("# Migrated", "# Legacy"),
         encoding="utf-8",
     )
     link_fixture_pages(kb)
@@ -104,11 +106,12 @@ def test_v4_finds_duplicate_titles_and_aliases_outside_the_selected_path(
         result = kb("lint", path)
 
         assert result.returncode == 1
-        finding, summary = result.stdout.splitlines()
+        lines = result.stdout.splitlines()
+        finding = next(line for line in lines if ": error: V4:" in line)
         assert finding.startswith(f"{path}:")
-        assert ": error: V4:" in finding
         assert finding.endswith(f"also used by {other}")
-        assert summary == "Lint: 1 error, 0 warnings in 1 file(s)"
+        assert any(": warning: front-matter title differs from H1" in line for line in lines)
+        assert lines[-1] == "Lint: 1 error, 1 warning in 1 file(s)"
 
 
 def test_v4_allows_repeated_names_within_one_page(kb: Kb) -> None:
@@ -129,7 +132,12 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
 
     assert result.returncode == 1
     assert result.stdout == (
+        "knowledge/rules/backups.md:6: warning: front-matter title differs from H1\n"
+        "knowledge/rules/crlf-line-endings.md:6: warning: front-matter title differs from H1\n"
         "knowledge/rules/frontmatter-block-lists.md:8: warning: deprecated: front matter sources\n"
+        "knowledge/rules/frontmatter-block-lists.md:14: warning: front-matter title differs from H1\n"
+        "knowledge/rules/frontmatter-quoted.md:7: warning: front-matter title differs from H1\n"
+        "knowledge/rules/heading-errors.md:6: warning: front-matter title differs from H1\n"
         "knowledge/rules/heading-errors.md:7: error: second H1 (one article, one H1)\n"
         "knowledge/rules/heading-errors.md:8: error: unclosed code fence\n"
         "knowledge/rules/heading-warnings.md:7: warning: H2 is 51 lines (max 50): Repeated heading\n"
@@ -159,7 +167,7 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
         "knowledge/rules/section-metadata.md:58: warning: deprecated: section marker\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing title\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing updated\n"
-        "Lint: 11 errors, 19 warnings in 15 file(s)\n"
+        "Lint: 11 errors, 24 warnings in 15 file(s)\n"
     )
     assert result.stderr == ""
 
@@ -170,7 +178,7 @@ def test_no_path_checks_all_markdown_files_under_knowledge(kb: Kb) -> None:
     result = kb("lint")
 
     assert result.returncode == 1
-    assert result.stdout.endswith(f"in {expected_files} file(s)\n")
+    assert f"in {expected_files} file(s)\n" in result.stdout
     assert "sources/vendor-guide.md" not in result.stdout
 
 
@@ -207,10 +215,11 @@ def test_reports_structural_findings_in_path_and_line_order(kb: Kb) -> None:
     assert result.returncode == 1
     assert result.stdout == (
         "knowledge/sample.md:3: error: updated is not a YYYY-MM-DD date\n"
+        "knowledge/sample.md:5: warning: front-matter title differs from H1\n"
         "knowledge/sample.md:6: error: second H1 (one article, one H1)\n"
         "knowledge/sample.md:7: warning: H2 is 51 lines (max 50): Repeated\n"
         "knowledge/sample.md:58: warning: duplicate H2 text: Repeated\n"
-        "Lint: 2 errors, 2 warnings in 1 file(s)\n"
+        "Lint: 2 errors, 3 warnings in 1 file(s)\n"
     )
     assert result.stderr == ""
 
@@ -220,7 +229,9 @@ def test_path_outside_knowledge_is_a_usage_error(kb: Kb) -> None:
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == ("Usage: kb lint [PATH...] [--strict]\n       kb lint --stale [N]\n")
+    assert result.stderr == (
+        "Usage: kb lint [PATH...] [--strict] [--verbose]\n       kb lint --stale [N]\n"
+    )
 
 
 def test_each_legacy_marker_warns_once_and_strict_lint_promotes_it(kb: Kb) -> None:
@@ -312,6 +323,7 @@ def test_stale_default_limits_output_to_twenty_dates(kb: Kb) -> None:
     [
         (("0",), "Option --stale must be a positive integer"),
         (("--strict",), "Usage: kb lint"),
+        (("--verbose",), "Usage: kb lint"),
         (("2", "knowledge/infra"), "Usage: kb lint"),
     ],
 )

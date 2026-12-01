@@ -2,6 +2,7 @@
 
 import os
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -15,14 +16,15 @@ from kb.link_index import LinkIndex
 WHO = "lint"
 DEFAULT_PATH = "knowledge"
 SPEC = Spec(
-    usage="lint [PATH...] [--strict]\n       kb lint --stale [N]",
+    usage="lint [PATH...] [--strict] [--verbose]\n       kb lint --stale [N]",
     summary=(
         "Check article structure and metadata. PATH is under knowledge/ (default: all of "
         "knowledge/). --strict treats deprecation warnings as errors and applies V8 to every "
         "page.\n"
+        "Without PATH or --strict, warnings are summarized unless you pass --verbose.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20)."
     ),
-    switches=frozenset({"--strict", "--stale"}),
+    switches=frozenset({"--strict", "--verbose", "--stale"}),
 )
 
 
@@ -36,7 +38,7 @@ def run(words: Sequence[str]) -> int:
     stale_limit = None
     paths_to_check = parsed.words
     if "--stale" in parsed.switches:
-        if "--strict" in parsed.switches or len(parsed.words) > 1:
+        if parsed.switches - {"--stale"} or len(parsed.words) > 1:
             raise SPEC.usage_error()
         stale_limit = (
             args.positive_int(parsed.words[0], "--stale")
@@ -97,11 +99,17 @@ def run(words: Sequence[str]) -> int:
     )
     errors = sum(finding.severity == "error" for finding in findings)
     warnings = len(findings) - errors
-    lines = [
-        f"{finding.path}:{finding.line}: {finding.severity}: {finding.message}"
-        for finding in findings
-    ]
+    show_all = bool(paths_to_check or parsed.switches & {"--strict", "--verbose"})
+    summarize_warnings = warnings > 0 and not show_all
+    lines = [str(finding) for finding in findings if show_all or finding.severity == "error"]
+    if summarize_warnings:
+        counts = Counter(
+            finding.kind or finding.message for finding in findings if finding.severity == "warning"
+        )
+        lines.extend(f"warnings: {kind} ({counts[kind]})" for kind in sorted(counts))
     lines.append(_summary(errors, warnings, len(documents)))
+    if summarize_warnings:
+        lines.append("Pass PATH or --verbose to see all findings.")
     sys.stdout.write("\n".join(lines) + "\n")
     return 1 if errors else 0
 
