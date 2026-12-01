@@ -964,7 +964,7 @@ def test_inbound_reference_resolver_ignores_external_paths_and_reports_local_pat
     inbound = root / "knowledge" / "inbound.md"
     inbound.write_text(
         "---\ntitle: Inbound\n---\n\n[external](https://example.invalid/a.md)\n"
-        "[pending](../observations/pending/item.md#1)\n",
+        "[pending](../observations/pending/item.md#evidence)\n",
         encoding="utf-8",
         newline="",
     )

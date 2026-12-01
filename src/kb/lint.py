@@ -106,12 +106,16 @@ def fragment_resolves(document: Document, fragment: str) -> bool:
     # A heading matches by its exact text or by its ASCII GitHub-style slug, the form
     # that Markdown heading anchors take.
     lowered = locators.lower_heading(fragment)
-    return any(
-        section.level in (2, 3)
-        and (
-            section.heading == fragment or locators.legacy_heading_slug(section.heading) == lowered
+    return (
+        any(
+            section.level in (2, 3)
+            and (
+                section.heading == fragment
+                or locators.legacy_heading_slug(section.heading) == lowered
+            )
+            for section in document.sections
         )
-        for section in document.sections
+        or fragment in locators.section_slugs(document).values()
     )
 
 
@@ -124,10 +128,27 @@ def reference_findings(
 ) -> list[Finding]:
     """Check local links and cited observations, caching each Markdown target."""
     findings: list[Finding] = []
+    if source.path.startswith(("sources/", "questions/resolved/")):
+        return findings
     content = snapshot.Worktree(root) if content is None else content
     for reference in references(source):
-        target = reference.local_target()
+        target = reference.local_target(decode_percent_escapes=True)
         if target is None:
+            continue
+        fragment = target.fragment
+        if (
+            fragment
+            and source.path.startswith("knowledge/")
+            and locators.NUMBERED.fullmatch(fragment)
+        ):
+            findings.append(
+                Finding(
+                    reference.source_path,
+                    reference.line,
+                    "error",
+                    f"use a heading slug instead of a numeric link fragment: {reference.destination}",
+                )
+            )
             continue
 
         try:
@@ -158,7 +179,6 @@ def reference_findings(
                 )
             )
             continue
-        fragment = target.fragment
         if not fragment or not relpath.endswith(".md"):
             continue
 

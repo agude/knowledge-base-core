@@ -30,11 +30,11 @@ met, and 0 otherwise.
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
-from kb import corpus, evidence
+from kb import corpus, evidence, locators
 from kb.commands import recall
 from kb.context import Context
 from kb.errors import KbError
@@ -165,8 +165,14 @@ def run_cases(root: Path, cases: Sequence[Case], mode: str = CURATED) -> list[Ou
     kept for the next.
     """
     context = Context(root=root, today=date.today())
+    anchors = _section_anchors(root)
     outcomes: list[Outcome] = []
     for case in cases:
+        case = replace(
+            case,
+            expected=tuple(anchors.get(label, label) for label in case.expected),
+            superseded=tuple(anchors.get(label, label) for label in case.superseded),
+        )
         words = [case.query]
         if mode == CURATED:
             outcomes.append(Outcome(case, tuple(recall.ranked_locators(root, words))))
@@ -185,6 +191,17 @@ def run_cases(root: Path, cases: Sequence[Case], mode: str = CURATED) -> list[Ou
             rows = [row for row in chosen.evidence if row.kind == "transcript"]
         outcomes.append(Outcome(case, ranked, tuple(row.path for row in rows), _chars(rows[:TOP])))
     return outcomes
+
+
+def _section_anchors(root: Path) -> dict[str, str]:
+    """Map stable knowledge labels to the numbered locators recall returns."""
+    anchors = {}
+    for path in corpus.markdown_files(root, "knowledge"):
+        document = corpus.read_document(root, path)
+        for section, slug in locators.section_slugs(document).items():
+            if not locators.NUMBERED.fullmatch(slug):
+                anchors[f"{path}#{slug}"] = f"{path}#{section}"
+    return anchors
 
 
 def _chars(rows: Sequence[evidence.Item]) -> int:

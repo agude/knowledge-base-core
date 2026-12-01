@@ -62,6 +62,8 @@ COMMANDS: tuple[Command, ...] = (
         run=edit_command.run,
     ),
     Command(name="new", summary="Create a page from a template.", run=page_command.run_new),
+    Command(name="mv", summary="Move a page and update its links.", run=page_command.run_mv),
+    Command(name="rm", summary="Remove an unlinked page.", run=page_command.run_rm),
     Command(
         name="resolve",
         summary="Resolve an open question to a curated answer or mark it obsolete.",

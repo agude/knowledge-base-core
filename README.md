@@ -5,7 +5,7 @@ articles and source documents, and the observations and questions behind them.
 `recall`, `read`, `map`, `links`, `questions`, and `evidence` are read-only. `kb observe`
 records an observation, `kb gap` records an open question, and `kb sync` can
 record finished Claude Code, Codex, and Goose transcripts. `kb lint`,
-`kb new`, `kb edit`, and `kb resolve` provide curator checks and explicit
+`kb new`, `kb edit`, `kb mv`, `kb rm`, and `kb resolve` provide curator checks and explicit
 updates.
 `kb curate` runs resumable batches for pending observations or selected pages.
 `finish` validates a batch, commits it once, and pushes it. The content
@@ -26,6 +26,8 @@ kb lint [PATH...] [--strict]  # check articles before publication
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
 kb edit {replace,append,insert,move,remove,meta} ...
+kb mv OLD NEW [--title NEW_TITLE]
+kb rm PATH
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
 kb curate {start,status,next,complete,amend,defer,drop,finish} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
@@ -217,7 +219,7 @@ publication.
 ### Curation commands
 
 `kb lint` is read-only and works without locks, Git, or network access.
-`kb new` and `kb edit` leave their edits in the worktree. `kb resolve` commits the
+`kb new`, `kb edit`, `kb mv`, and `kb rm` leave their edits in the worktree. `kb resolve` commits the
 question move outside an open curation batch. Writers use the shared lock and wait
 according to `KB_LOCK_WAIT`,
 which is a non-negative number of seconds and defaults to 30.
@@ -238,6 +240,11 @@ another H2, or contains a date. It also warns if `## Related` precedes
 another H2 or the article exceeds 300 lines or 15 H2 sections.
 External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
+Use heading slugs in local links from `knowledge/`, for example
+`[Restart order](nas.md#restart-order)`. Numeric fragments such as
+`nas.md#1` are lint errors. Numbered locators still work in commands such
+as `kb read` and `kb edit`. Links in `sources/` and `questions/resolved/`
+are exempt from dangling-link checks.
 
 V4 reports an error when a selected page shares a front matter title or
 alias with another page under `knowledge/`. The check uses the same name
@@ -312,6 +319,28 @@ Titles and aliases must be unique across pages, ignoring case and runs of
 whitespace. Each alias is one shell argument. Pass a list to replace the
 aliases, or use `--add` or `--remove` to change one alias. `--unset` removes
 `ttl`, `verified`, `sources`, or `conflict`. A title edit changes front matter.
+
+#### `kb mv` and `kb rm`
+
+```sh
+kb curate start --pages knowledge/user/finances.md
+kb mv knowledge/user/finances.md knowledge/money/finances.md --title "Household finances"
+kb lint knowledge/money/finances.md
+kb curate finish
+```
+
+Both commands require a page batch and use content-relative Markdown paths
+under `knowledge/`. Include the page you intend to move or remove in
+`start --pages`. The destination of a move must be unused.
+
+`kb mv` updates inbound Markdown links in `knowledge/`, relative links in
+the moved page, and matching `context` fields in `questions/open/`. It
+preserves section fragments and includes the affected files in the batch.
+`--title` changes the front-matter title and adds the old title as an alias.
+
+`kb rm PATH` lists the knowledge pages linking to the target and refuses the
+deletion until those links are removed. Both commands leave `sources/` and
+`questions/resolved/` intact. Links from those directories never block deletion.
 
 #### `kb edit`
 
@@ -457,9 +486,10 @@ and an optional title. Use `kb edit` and `kb edit meta` on the named pages
 or pages added during the batch. Use `kb new` to add a page.
 Finish the page batch before resolving questions.
 `kb curate finish` selects the open batch when RUN is omitted. For a page
-batch, it commits the changes to the named pages, new pages, and the manifest.
+batch, it commits the changes to the named pages, new pages, files updated by
+`kb mv`, and the manifest.
 It pushes when `origin` is configured, unless you pass `--no-push`. The version
-4 page manifest records the requested scope and title. The commit message
+4 page manifest records the scope and title. The commit message
 lists the scope and changed pages. Upgrade older clients before using page batches.
 
 An observation batch requires a byte budget. It counts the UTF-8 bytes that `next` shows for

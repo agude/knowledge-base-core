@@ -37,6 +37,15 @@ with `kb edit replace ARTICLE#top` before finishing. Review lint warnings
 as part of this check. Lint error V4 lists pages that share a front matter
 title or alias, ignoring case and runs of whitespace.
 
+To move a named page, run `kb mv OLD NEW [--title NEW_TITLE]` with paths
+under `knowledge/`. The command updates inbound links, relative links in
+the moved page, and open question contexts. It adds the affected files to
+the page batch. Use `--title` to change the front-matter title and preserve
+the old title as an alias. Run `kb rm PATH` to remove a named page. If it
+lists backlinks, remove or redirect those links before retrying. Links in
+`sources/` and resolved questions stay intact and are exempt from the
+deletion check. Run lint on the affected pages and finish the batch.
+
 ## Start or resume a batch
 
 Start by synchronizing with the remote and selecting a bounded set of pending
@@ -98,6 +107,9 @@ copy secrets or temporary task details into articles.
 When a fact changes, use `kb links ARTICLE --mentions` to find pages that link
 to the article or name its title or aliases. Read the matching sections and
 update every affected claim in the same batch.
+Use heading slugs in Markdown links, for example
+`[Restart order](nas.md#restart-order)`. Reserve numbered article locators
+for commands such as `kb read` and `kb edit`.
 
 For an incorporated fact, write the text and let `kb edit` place it. Do not
 splice text into article files by hand. Pass the text on stdin:

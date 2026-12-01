@@ -143,7 +143,11 @@ def test_report_without_answerable_or_required_cases_says_n_a() -> None:
 
 def test_run_cases_uses_the_curated_ranking() -> None:
     content = FIXTURES / "content"
-    cases = [evaluate.Case("restart", "nas restart order", ("knowledge/infra/nas.md#1",), False)]
+    cases = [
+        evaluate.Case(
+            "restart", "nas restart order", ("knowledge/infra/nas.md#restart-order",), False
+        )
+    ]
     outcomes = evaluate.run_cases(content, cases)
     assert outcomes[0].ranked[0] == "knowledge/infra/nas.md#1"
     assert outcomes[0].hit

@@ -70,7 +70,7 @@ def test_run_parses_each_path_once_and_does_not_write_or_use_external_services(
     shutil.copytree(FIXTURE, content)
     source = content / "knowledge" / "rules" / "backups.md"
     source.write_text(
-        source.read_text(encoding="utf-8") + "\n[existing](../infra/nas.md#1)\n",
+        source.read_text(encoding="utf-8") + "\n[existing](../infra/nas.md#restart-order)\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("KB_CONTENT", str(content))
@@ -115,7 +115,7 @@ def test_each_reference_target_is_parsed_once(
     (knowledge / "source.md").write_text(
         "---\ntitle: Source\nupdated: 2026-10-20\n"
         "sources:\n  - knowledge/target.md#1\n  - knowledge/target.md#Section\n---\n"
-        "# Source\n[one](target.md#1)\n[two](target.md#Section)\n",
+        "# Source\n[one](target.md#section)\n[two](target.md#Section)\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("KB_CONTENT", str(content))

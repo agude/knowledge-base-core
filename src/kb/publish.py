@@ -239,6 +239,16 @@ def render_message(
         lines.append("Articles changed:")
         lines.extend(f"- {change.path} ({_change_word(change)})" for change in articles)
         lines.append("")
+    if batch.questions:
+        updated_questions = [change.path for change in listed if change.path in batch.questions]
+        if updated_questions:
+            lines.extend(
+                [
+                    "Open question contexts updated:",
+                    *(f"- {path}" for path in updated_questions),
+                    "",
+                ]
+            )
     if not batch.pages:
         lines.append("Outcomes:")
         anchors = _destination_anchors(

@@ -10,7 +10,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/question-operations.md#1"
+        "knowledge/question-operations.md#restart-the-api-service"
       ],
       "requires_all": false
     },
@@ -30,7 +30,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/question-operations.md#3"
+        "knowledge/question-operations.md#backup-location"
       ],
       "requires_all": false
     },
@@ -41,7 +41,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/question-operations.md#4"
+        "knowledge/question-operations.md#api-hostname"
       ],
       "requires_all": false
     },
@@ -52,7 +52,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/question-operations.md#2"
+        "knowledge/question-operations.md#deploy-the-api-service"
       ],
       "requires_all": false
     },
@@ -63,7 +63,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/network.md#1",
+        "knowledge/network.md#peer-details",
         "knowledge/network.md#top"
       ],
       "requires_all": false
@@ -75,7 +75,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/temporal.md#1"
+        "knowledge/temporal.md#current-deploy-target"
       ],
       "requires_all": false
     },
@@ -86,7 +86,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/temporal.md#2"
+        "knowledge/temporal.md#previous-deploy-target"
       ],
       "requires_all": false
     },
@@ -97,7 +97,7 @@
       "query_mode": "question",
       "unanswerable": false,
       "expected": [
-        "knowledge/conflicts.md#1"
+        "knowledge/conflicts.md#backup-destination-conflict"
       ],
       "requires_all": false
     },

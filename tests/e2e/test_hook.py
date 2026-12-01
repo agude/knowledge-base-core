@@ -340,7 +340,9 @@ def test_observe_and_gap_commits_run_the_hook_without_waiting_for_the_lock(
 def test_commit_references_use_the_effective_index(git_kb: Kb, partial: bool) -> None:
     _install_hook(git_kb)
     source_path = "knowledge/infra/index-only.md"
-    source = ARTICLE.replace("Backups", "Index") + "\nSee [target](untracked-target.md#1).\n"
+    source = (
+        ARTICLE.replace("Backups", "Index") + "\nSee [target](untracked-target.md#1-schedule).\n"
+    )
     _write(git_kb, source_path, source)
     target = _write(git_kb, "knowledge/infra/untracked-target.md", ARTICLE)
     run_git(git_kb.content, "add", "--", source_path)
@@ -355,6 +357,24 @@ def test_commit_references_use_the_effective_index(git_kb: Kb, partial: bool) ->
     assert run_git(git_kb.content, "write-tree") == before
     assert (git_kb.content / source_path).read_text(encoding="utf-8") == source
     assert target.read_text(encoding="utf-8") == ARTICLE
+
+
+@pytest.mark.parametrize("fragment", ["1", "%30%31.1"])
+def test_hand_edit_cannot_commit_a_numeric_markdown_fragment(git_kb: Kb, fragment: str) -> None:
+    _install_hook(git_kb)
+    path = "knowledge/infra/numbered-link.md"
+    article = ARTICLE.replace("Backups", "Numbered link")
+    _write(git_kb, path, f"{article}\n[Schedule](#{fragment})\n")
+    run_git(git_kb.content, "add", "--", path)
+    head = run_git(git_kb.content, "rev-parse", "HEAD")
+
+    lint = git_kb("lint", path)
+    result = _commit(git_kb, "Add a numeric fragment by hand")
+
+    assert lint.returncode == result.returncode == 1
+    assert "use a heading slug instead of a numeric link fragment" in lint.stdout
+    assert "use a heading slug instead of a numeric link fragment" in result.stderr
+    assert run_git(git_kb.content, "rev-parse", "HEAD") == head
 
 
 def test_footnote_observation_must_resolve_in_the_staged_snapshot(git_kb: Kb) -> None:

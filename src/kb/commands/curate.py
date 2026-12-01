@@ -665,7 +665,7 @@ def _require_completed_members(
                 updated, dataclasses.replace(member, destinations=renumbered)
             )
     if updated != batch:
-        _replace_manifest(git_directory, _batch_path(root, batch.id), updated)
+        _replace_manifest(git_directory, batch_path(root, batch.id), updated)
     return updated
 
 
@@ -763,7 +763,10 @@ def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Chan
                 paths.append(("D", entry.old_path))
         for status, path in paths:
             if batch.pages and path != manifest:
-                if articles.is_page_path(path) and (path in batch.pages or status == "A"):
+                in_page_scope = articles.is_page_path(path) and (
+                    path in batch.pages or status == "A"
+                )
+                if in_page_scope or (status == "M" and path in batch.questions):
                     changes.append(publish.Change(status, path))
                 else:
                     refused.append(path)
@@ -1247,7 +1250,7 @@ def _complete(
         hashlib.sha256(rendered).hexdigest(),
     )
     intent_batch = curation.replace_member(batch, intent)
-    manifest = _batch_path(root, batch.id)
+    manifest = batch_path(root, batch.id)
     try:
         _replace_manifest(git_directory, manifest, intent_batch)
         return _resume_archive(context, git_directory, intent_batch, intent)
@@ -1300,7 +1303,7 @@ def _transition_member(
     updated_batch = curation.replace_member(batch, updated)
     _replace_manifest(
         git_directory,
-        _batch_path(context.root, batch.id),
+        batch_path(context.root, batch.id),
         updated_batch,
     )
     return f"{outcome.capitalize()}: {filename} in batch {batch.id}\n"
@@ -1362,7 +1365,7 @@ def _resume_archive(
 
     completed = curation.finish_archive(member)
     completed_batch = curation.replace_member(batch, completed)
-    _replace_manifest(git_directory, _batch_path(root, batch.id), completed_batch)
+    _replace_manifest(git_directory, batch_path(root, batch.id), completed_batch)
     return _archived_line(member.filename)
 
 
@@ -1387,7 +1390,7 @@ def _amend(
     )
     amended = dataclasses.replace(member, destinations=destinations)
     _replace_manifest(
-        git_directory, _batch_path(root, batch.id), curation.replace_member(batch, amended)
+        git_directory, batch_path(root, batch.id), curation.replace_member(batch, amended)
     )
     listing = ", ".join(destination.locator for destination in destinations)
     return f"Amended: {filename} -> {listing}\n"
@@ -1515,7 +1518,7 @@ def inbound_references(root: Path) -> dict[Path, list[str]]:
     return found
 
 
-def _batch_path(root: Path, run_id: str) -> Path:
+def batch_path(root: Path, run_id: str) -> Path:
     """The validated file path for a batch manifest that must already exist."""
     directory = _fixed_directory(root, BATCHES, create=False)
     assert directory is not None
@@ -1866,6 +1869,16 @@ def require_open_batch(root: Path, who: str) -> curation.Batch:
     batch = read_open_batch(root)
     if batch is None:
         raise KbError(f"{who}: start a batch with kb curate start --pages PATH...")
+    return batch
+
+
+def require_page_batch(root: Path, who: str) -> curation.Batch:
+    """Require a named page batch for a change to page paths."""
+    batch = require_open_batch(root, who)
+    if not batch.pages:
+        raise KbError(
+            f"{who}: finish the observation batch and start kb curate start --pages PATH..."
+        )
     return batch
 
 

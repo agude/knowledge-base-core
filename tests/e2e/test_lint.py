@@ -348,7 +348,7 @@ def test_existing_link_fragments_resolve(kb: Kb) -> None:
         "  - observations/archived/20260412T101500-a1b2c3d4.md\n"
         "---\n"
         "# Reference source\n"
-        "[numbered](target.md#2.1)\n"
+        "[child](target.md#child-heading)\n"
         "[exact](<../sources/vendor-guide.md#Firmware update>)\n"
         "`[inline code](missing-inline.md)`\n"
         "```markdown\n"

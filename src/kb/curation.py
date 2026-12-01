@@ -108,6 +108,7 @@ class Batch:
     base_commit: str | None = None
     pages: tuple[str, ...] = ()
     title: str | None = None
+    questions: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate_batch(self)
@@ -293,7 +294,10 @@ def load_batch(text: str) -> Batch:
     version = value.get("schema_version")
     if type(version) is not int or version not in SUPPORTED_VERSIONS:
         raise StateError(f"unsupported batch schema version: {version!r}")
-    _exact_fields(value, _PAGE_FIELDS if version == PAGE_SCHEMA_VERSION else _TOP_FIELDS, "batch")
+    fields: tuple[str, ...] = _TOP_FIELDS
+    if version == PAGE_SCHEMA_VERSION:
+        fields = (*_PAGE_FIELDS, "questions") if "questions" in value else _PAGE_FIELDS
+    _exact_fields(value, fields, "batch")
     members_value = value["members"]
     if not isinstance(members_value, list):
         raise StateError("batch members must be an array")
@@ -307,6 +311,9 @@ def load_batch(text: str) -> Batch:
             raise StateError("page batch must have kind 'pages' and a pages array")
         pages = tuple(_string(path, "batch page") for path in value["pages"])
         title = _nullable_string(value["title"], "batch title")
+    questions = value.get("questions", [])
+    if not isinstance(questions, list):
+        raise StateError("batch questions must be an array")
     return Batch(
         schema_version=version,
         id=_string(value["id"], "batch id"),
@@ -318,6 +325,7 @@ def load_batch(text: str) -> Batch:
         base_commit=base_commit,
         pages=pages,
         title=title,
+        questions=tuple(_string(path, "batch question") for path in questions),
     )
 
 
@@ -343,7 +351,7 @@ def validate_batch(batch: Batch) -> None:
     if batch.schema_version == PAGE_SCHEMA_VERSION:
         _validate_page_batch(batch)
         return
-    if batch.pages or batch.title is not None:
+    if batch.pages or batch.title is not None or batch.questions:
         raise StateError("only page batches can have pages or a title")
     if not batch.members:
         raise StateError("batch must contain at least one member")
@@ -371,6 +379,14 @@ def _validate_page_batch(batch: Batch) -> None:
         raise StateError("page batches need Markdown paths under knowledge/")
     if len(batch.pages) != len(set(batch.pages)):
         raise StateError("page batch contains duplicate paths")
+    if any(
+        not path.startswith("questions/open/")
+        or not articles.is_page_path("knowledge/" + path.removeprefix("questions/open/"))
+        for path in batch.questions
+    ):
+        raise StateError("page batch questions must be Markdown paths under questions/open/")
+    if len(batch.questions) != len(set(batch.questions)):
+        raise StateError("page batch contains duplicate question paths")
     if batch.title is not None and (
         not _valid_reason(batch.title)
         or "\0" in batch.title
@@ -578,6 +594,8 @@ def _batch_object(batch: Batch) -> dict[str, object]:
     }
     if batch.pages:
         value.update(kind="pages", pages=list(batch.pages), title=batch.title)
+    if batch.questions:
+        value["questions"] = list(batch.questions)
     return value
 
 

@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from kb import lint, model
 
 
@@ -17,6 +19,13 @@ def inspect(text: str) -> list[tuple[int, str, str]]:
 def valid_article(body: str) -> str:
     """An article with valid required front matter."""
     return f"---\ntitle: Example\nupdated: 2026-10-20\n---\n{body}"
+
+
+@pytest.mark.parametrize("path", ["sources/receipt.md", "questions/resolved/q.md"])
+def test_historical_records_can_contain_dangling_links(tmp_path: Path, path: str) -> None:
+    document = model.parse(path, "[Old page](../../knowledge/moved.md#1)\n")
+
+    assert lint.reference_findings(tmp_path, document, {}) == []
 
 
 def test_missing_and_duplicate_h1_findings() -> None:

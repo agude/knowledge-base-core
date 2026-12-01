@@ -736,7 +736,7 @@ def test_finish_refuses_newly_broken_incoming_anchors_before_staging(
     make_content: Callable[..., Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = make_content(origin=False)
-    source = ARTICLE + "\nSee [workflow](workflow.md#2).\n"
+    source = ARTICLE.replace("Workflow", "Index") + "\nSee [workflow](workflow.md#2-second).\n"
     (root / "knowledge/index.md").write_text(source, encoding="utf-8")
     (root / "knowledge/workflow.md").write_text(ARTICLE + "\n## 2. Second\n", encoding="utf-8")
     git(root, "add", "--all")
@@ -750,7 +750,7 @@ def test_finish_refuses_newly_broken_incoming_anchors_before_staging(
 
     assert code == 1
     assert out == ""
-    assert "missing local Markdown link anchor '#2'" in err
+    assert "missing local Markdown link anchor '#2-second'" in err
     assert git(root, "write-tree") == before
     assert git(root, "rev-parse", "HEAD") == head
     assert (root / "knowledge/index.md").read_text(encoding="utf-8") == source

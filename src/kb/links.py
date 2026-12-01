@@ -1,7 +1,8 @@
 """Read inline and reference-style Markdown links from articles."""
 
 import re
-from collections.abc import Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
@@ -15,12 +16,23 @@ _EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 @dataclass(frozen=True)
+class DestinationSpan:
+    """The destination text, excluding angle brackets, at zero-based source offsets."""
+
+    text: str
+    line: int
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
 class Reference:
     """One Markdown link at a one-based source line."""
 
     source_path: str
     line: int
     destination: str
+    span: DestinationSpan
 
     def local_target(self, *, decode_percent_escapes: bool = False) -> locators.Locator | None:
         """A relative target joined to the source directory, before filesystem resolution."""
@@ -45,8 +57,10 @@ def references(document: Document) -> list[Reference]:
         if comment.closed:
             last = comment.span.end - 1
             link_lines[comment.span.start : last] = [""] * (last - comment.span.start)
-            link_lines[last] = link_lines[last].partition("-->")[2]
+            hidden, delimiter, visible = link_lines[last].partition("-->")
+            link_lines[last] = " " * (len(hidden) + len(delimiter)) + visible
 
+    multiline: dict[int, list[int]] = {}
     for token in markdown.block_tokens(document.lines[document.body_start :]):
         if token.map is None:
             continue
@@ -56,8 +70,20 @@ def references(document: Document) -> list[Reference]:
         elif token.type in {"inline", "html_block"}:
             block = "\n".join(link_lines[start:end])
             link_lines[start:end] = markdown.mask_inline_hidden(block).split("\n")
+            if token.type == "inline" and "\n" in token.content:
+                columns = [
+                    line.find(part)
+                    for line, part in zip(
+                        document.lines[start:end], token.content.split("\n"), strict=False
+                    )
+                ]
+                if all(column >= 0 for column in columns):
+                    multiline[start] = columns
     visible_lines = [markdown.mask_inline_hidden(line) for line in link_lines]
-    return [Reference(document.path, line, target) for line, target in destinations(visible_lines)]
+    return [
+        Reference(document.path, line, target.text, target)
+        for line, target in _destinations(visible_lines, multiline)
+    ]
 
 
 def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
@@ -66,27 +92,70 @@ def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
     The caller blanks front matter, fences, metadata, and inline code. Reference
     labels ignore case and collapse whitespace; their first definition wins.
     """
-    definitions: dict[str, str] = {}
+    return [(line, target.text) for line, target in _destinations(lines)]
+
+
+def _destinations(
+    lines: Sequence[str], multiline: dict[int, list[int]] | None = None
+) -> list[tuple[int, DestinationSpan]]:
+    definitions: dict[str, DestinationSpan] = {}
     definition_lines: set[int] = set()
     for line_index, line in enumerate(lines):
+        if line_index in definition_lines:
+            continue
         match = _DEFINITION.fullmatch(line)
         if match is None or match.group(1).startswith("^"):
             continue
-        target = _destination(match.group(2), 0)
+        target_line = line_index
+        start = match.start(2)
+        if not match[2]:
+            environment: dict[str, object] = {}
+            markdown.block_tokens(lines[line_index : line_index + 2], environment)
+            if "references" not in environment:
+                continue
+            target_line += 1
+            line = lines[target_line]
+            start = _skip_space(line, 0)
+        target = _destination(line, start, target_line)
         if target is not None:
             definitions.setdefault(_label(match.group(1)), target[0])
-            definition_lines.add(line_index)
+            definition_lines.update(range(line_index, target_line + 1))
 
-    found: list[tuple[int, str]] = []
-    for line_index, line in enumerate(lines):
+    found: list[tuple[int, DestinationSpan]] = []
+    blocks = multiline or {}
+    line_index = 0
+    while line_index < len(lines):
+        columns = blocks.get(line_index, [0])
         if line_index not in definition_lines:
-            found.extend((line_index + 1, target) for target in _line_targets(line, definitions))
+            block = [
+                "" if index in definition_lines else lines[index][column:]
+                for index, column in enumerate(columns, line_index)
+            ]
+            found.extend(_block_targets(block, columns, line_index, definitions))
+        line_index += len(columns)
     return found
 
 
-def _line_targets(line: str, definitions: dict[str, str]) -> list[str]:
+def _block_targets(
+    lines: list[str], columns: list[int], first: int, definitions: dict[str, DestinationSpan]
+) -> list[tuple[int, DestinationSpan]]:
+    """Scan a block and map its offsets back to the original lines and columns."""
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+
+    def locate(offset: int) -> tuple[int, int]:
+        line = bisect_right(starts, offset) - 1
+        return first + line, columns[line] + offset - starts[line]
+
+    return _inline_targets("\n".join(lines), locate, definitions)
+
+
+def _inline_targets(
+    line: str, locate: Callable[[int], tuple[int, int]], definitions: dict[str, DestinationSpan]
+) -> list[tuple[int, DestinationSpan]]:
     """Read balanced link text and its inline target or reference label."""
-    found: list[str] = []
+    found: list[tuple[int, DestinationSpan]] = []
     index = 0
     while index < len(line):
         if line[index] == "\\":
@@ -101,11 +170,16 @@ def _line_targets(line: str, definitions: dict[str, str]) -> list[str]:
             continue
         label = line[index + 1 : closing]
         after = closing + 1
+        use_line = locate(index)[0] + 1
         if after < len(line) and line[after] == "(":
             inline = _inline_target(line, after + 1)
             if inline is not None:
                 target, index = inline
-                found.append(target)
+                target_line, column = locate(target.start)
+                span = DestinationSpan(
+                    target.text, target_line, column, column + target.end - target.start
+                )
+                found.append((use_line, span))
                 continue
         if after < len(line) and line[after] == "[":
             reference_end = _closing_bracket(line, after)
@@ -114,7 +188,7 @@ def _line_targets(line: str, definitions: dict[str, str]) -> list[str]:
                 after = reference_end + 1
         reference_target = definitions.get(_label(label))
         if reference_target is not None:
-            found.append(reference_target)
+            found.append((use_line, reference_target))
             index = after
         else:
             index += 1
@@ -140,10 +214,10 @@ def _closing_bracket(text: str, start: int) -> int | None:
     return None
 
 
-def _inline_target(text: str, start: int) -> tuple[str, int] | None:
+def _inline_target(text: str, start: int) -> tuple[DestinationSpan, int] | None:
     """Read a destination followed by an optional title and the closing parenthesis."""
     start = _skip_space(text, start)
-    target = _destination(text, start)
+    target = _destination(text, start, 0)
     if target is None:
         return None
     destination, end = target
@@ -161,7 +235,7 @@ def _inline_target(text: str, start: int) -> tuple[str, int] | None:
     return None
 
 
-def _destination(text: str, start: int) -> tuple[str, int] | None:
+def _destination(text: str, start: int, line: int) -> tuple[DestinationSpan, int] | None:
     """Read an angle-delimited target or a bare target with balanced parentheses."""
     index = start
     angled = index < len(text) and text[index] == "<"
@@ -171,13 +245,13 @@ def _destination(text: str, start: int) -> tuple[str, int] | None:
     depth = 0
     while index < len(text):
         character = text[index]
-        if character == "\\" and index + 1 < len(text):
+        if character == "\\" and index + 1 < len(text) and text[index + 1] != "\n":
             index += 2
             continue
         if angled:
             if character == ">":
-                return _unescape(text[start:index]), index + 1
-            if character == "<":
+                return DestinationSpan(_unescape(text[start:index]), line, start, index), index + 1
+            if character in "<\n":
                 return None
         elif character.isspace() or (character == ")" and depth == 0):
             break
@@ -188,7 +262,7 @@ def _destination(text: str, start: int) -> tuple[str, int] | None:
         index += 1
     if angled or depth:
         return None
-    return _unescape(text[start:index]), index
+    return DestinationSpan(_unescape(text[start:index]), line, start, index), index
 
 
 def _skip_space(text: str, index: int) -> int:

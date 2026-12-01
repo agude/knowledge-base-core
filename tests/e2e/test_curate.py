@@ -1138,8 +1138,8 @@ def test_complete_rejects_preexisting_archive_metadata(git_kb: Kb, existing_fiel
 @pytest.mark.parametrize(
     "reference",
     [
-        "# Inbound\n\n[the pending note](../observations/pending/referenced.md#1)\n",
-        "# Inbound\n\n[the pending note][pending]\n\n[pending]: ../observations/pending/referenced.md#1\n",
+        "# Inbound\n\n[the pending note](../observations/pending/referenced.md#evidence)\n",
+        "# Inbound\n\n[the pending note][pending]\n\n[pending]: ../observations/pending/referenced.md#evidence\n",
     ],
 )
 def test_complete_rejects_inbound_pending_markdown_links(git_kb: Kb, reference: str) -> None:

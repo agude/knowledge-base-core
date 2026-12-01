@@ -1,4 +1,4 @@
-"""Create pages and edit page front matter inside curation batches."""
+"""Create, move, remove, and edit page metadata inside curation batches."""
 
 import os
 import sys
@@ -6,11 +6,25 @@ from collections.abc import Callable, Sequence
 from importlib.resources import files
 from pathlib import Path
 
-from kb import args, articles, corpus, dates, git, lint, lock, model, names, scratch, secrets
+from kb import (
+    args,
+    articles,
+    corpus,
+    dates,
+    git,
+    lint,
+    lock,
+    model,
+    names,
+    page_move,
+    scratch,
+    secrets,
+)
 from kb.args import Spec
 from kb.commands import curate
 from kb.context import load
 from kb.errors import KbError
+from kb.link_index import LinkIndex
 from kb.locators import parse_locator
 
 NEW_SPEC = Spec(
@@ -27,6 +41,15 @@ META_SPEC = Spec(
         "Requires an open curation batch."
     ),
     switches=frozenset({"--unset", "--add", "--remove"}),
+)
+MV_SPEC = Spec(
+    usage="mv OLD NEW [--title NEW_TITLE]",
+    summary="Move a page and update links and open question contexts in a page batch.",
+    valued=frozenset({"--title"}),
+)
+RM_SPEC = Spec(
+    usage="rm PATH",
+    summary="Remove a page with no incoming knowledge links in a page batch.",
 )
 TEMPLATES = ("page", "project")
 
@@ -81,6 +104,57 @@ def run_meta(words: Sequence[str]) -> int:
     )
 
 
+def run_mv(words: Sequence[str]) -> int:
+    """Move a page and retain its previous title as an alias when renamed."""
+    parsed = args.parse(MV_SPEC, words)
+    if parsed.help:
+        sys.stdout.write(MV_SPEC.help_text())
+        return 0
+    if len(parsed.words) != 2:
+        raise MV_SPEC.usage_error()
+    old, new = parsed.words
+    title = parsed.values.get("--title")
+
+    def move(root: Path, directory: Path) -> str:
+        batch = curate.require_page_batch(root, "mv")
+        _require_page(root, old, "mv")
+        target = _require_unused_path(root, new, "mv")
+        curate.check_page_scope(root, batch, old, "mv")
+        _scan(directory, "mv", (old, new) if title is None else (old, new, title))
+        if title is not None:
+            _check_names(root, old, (title,))
+        page_move.move(
+            root, directory, batch, curate.batch_path(root, batch.id), old, target, title
+        )
+        return f"Moved: {old} -> {new}"
+
+    return _locked(MV_SPEC, "mv", move)
+
+
+def run_rm(words: Sequence[str]) -> int:
+    """Remove a page only after its incoming links have been cleared."""
+    parsed = args.parse(RM_SPEC, words)
+    if parsed.help:
+        sys.stdout.write(RM_SPEC.help_text())
+        return 0
+    if len(parsed.words) != 1:
+        raise RM_SPEC.usage_error()
+    path = parsed.words[0]
+
+    def remove(root: Path, directory: Path) -> str:
+        batch = curate.require_page_batch(root, "rm")
+        target = _require_page(root, path, "rm")
+        curate.check_page_scope(root, batch, path, "rm")
+        _scan(directory, "rm", (path,))
+        linking = sorted({link.source.locator.path for link in LinkIndex(root).inbound(path)})
+        if linking:
+            raise KbError("\n".join([f"rm: pages link to {path}:", *(f"  {p}" for p in linking)]))
+        target.unlink()
+        return f"Removed: {path}"
+
+    return _locked(RM_SPEC, "rm", remove)
+
+
 def _locked(spec: Spec, who: str, action: Callable[[Path, Path], str]) -> int:
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
@@ -109,17 +183,8 @@ def _create(
     root: Path, directory: Path, path: str, template: str, title: str, aliases: tuple[str, ...]
 ) -> str:
     batch = curate.require_open_batch(root, "new")
-    target = articles.page_path(root, path, "new")
-    if target.exists():
-        raise KbError(f"new: path already exists: {path}")
+    _require_unused_path(root, path, "new")
     curate.check_page_scope(root, batch, path, "new")
-    ignored = git.run(root, "check-ignore", "-q", "--", path)
-    if ignored.returncode == 0:
-        raise KbError(f"new: Git ignores the page path: {path}")
-    if ignored.returncode != 1:
-        raise KbError(
-            f"new: cannot check whether Git ignores the page path: {ignored.stderr.strip()}"
-        )
     _scan(directory, "new", (path, title, *aliases))
     _check_names(root, path, (title, *aliases))
     body = files("kb").joinpath("data", "templates", f"{template}.md").read_text(encoding="utf-8")
@@ -133,6 +198,27 @@ def _create(
     text = model.edit_front_matter(text, "updated", dates.now(os.environ).date().isoformat())
     articles.create(root, directory, path, text, "new")
     return f"Created: {path}\nWarning: unfinished page template placeholder. Replace the lead before publishing."
+
+
+def _require_page(root: Path, path: str, who: str) -> Path:
+    target = articles.page_path(root, path, who)
+    if not target.is_file():
+        raise KbError(f"{who}: no such page: {path}")
+    return target
+
+
+def _require_unused_path(root: Path, path: str, who: str) -> Path:
+    target = articles.page_path(root, path, who)
+    if target.exists():
+        raise KbError(f"{who}: path already exists: {path}")
+    ignored = git.run(root, "check-ignore", "-q", "--", path)
+    if ignored.returncode == 0:
+        raise KbError(f"{who}: Git ignores the page path: {path}")
+    if ignored.returncode != 1:
+        raise KbError(
+            f"{who}: cannot check whether Git ignores the page path: {ignored.stderr.strip()}"
+        )
+    return target
 
 
 def _edit_meta(

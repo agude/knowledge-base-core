@@ -305,7 +305,7 @@ def test_references_must_resolve_in_the_index(
     root = repo(tmp_path / "content", files)
     target = root / "knowledge/target.md"
     target.write_text(target_text + "\n## 2. Only in worktree\n", encoding="utf-8")
-    source = ARTICLE + "\nSee [target](target.md#2).\n"
+    source = ARTICLE + "\nSee [target](target.md#2-only-in-worktree).\n"
     stage_text(root, "knowledge/a.md", source)
     before = git(root, "write-tree")
 
@@ -379,9 +379,9 @@ def test_references_to_indexed_targets_pass(tmp_path: Path, target_state: str) -
         tmp_path / "content",
         {"knowledge/a.md": ARTICLE.encode(), "knowledge/target.md": target_text.encode()},
     )
-    fragment = "1"
+    fragment = "1-schedule"
     if target_state == "staged":
-        fragment = "2"
+        fragment = "2-new-section"
         stage_text(root, "knowledge/target.md", target_text + "\n## 2. New section\n")
     stage_text(root, "knowledge/a.md", ARTICLE + f"\nSee [target](target.md#{fragment}).\n")
 
@@ -426,7 +426,7 @@ def test_stamping_preserves_worktree_crlf_when_git_normalizes_the_index(tmp_path
 def test_section_removal_blocks_an_unchanged_incoming_reference(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    source = ARTICLE.replace("Backups", "Index") + "\nSee [b](b.md#2).\n"
+    source = ARTICLE.replace("Backups", "Index") + "\nSee [b](b.md#2-second).\n"
     root = repo(
         tmp_path / "content",
         {
@@ -439,7 +439,7 @@ def test_section_removal_blocks_an_unchanged_incoming_reference(
 
     assert hook.pre_commit(root, NOW) == 1
 
-    assert "missing local Markdown link anchor '#2'" in capsys.readouterr().err
+    assert "missing local Markdown link anchor '#2-second'" in capsys.readouterr().err
     assert git(root, "write-tree") == before
     assert (root / "knowledge/a.md").read_text(encoding="utf-8") == source
     assert (root / "knowledge/b.md").read_text(encoding="utf-8") == ARTICLE
@@ -448,7 +448,7 @@ def test_section_removal_blocks_an_unchanged_incoming_reference(
 def test_an_invalid_incoming_reference_is_not_newly_broken_by_target_removal(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    source = ARTICLE + "\nSee [b](b.md#99).\n"
+    source = ARTICLE + "\nSee [b](b.md#absent).\n"
     root = repo(
         tmp_path / "content",
         {"knowledge/a.md": source.encode(), "knowledge/b.md": ARTICLE.encode()},
@@ -463,7 +463,7 @@ def test_an_invalid_incoming_reference_is_not_newly_broken_by_target_removal(
 
 
 def test_renaming_a_target_refuses_the_unchanged_incoming_reference(tmp_path: Path) -> None:
-    source = ARTICLE.replace("Backups", "Index") + "\nSee [b](b.md#1).\n"
+    source = ARTICLE.replace("Backups", "Index") + "\nSee [b](b.md#1-schedule).\n"
     root = repo(
         tmp_path / "content",
         {"knowledge/a.md": source.encode(), "knowledge/b.md": ARTICLE.encode()},
