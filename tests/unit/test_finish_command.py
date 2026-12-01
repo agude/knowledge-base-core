@@ -33,8 +33,7 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "finish@example.invalid",
 }
 ARTICLE = (
-    "---\ntitle: Workflow\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
-    "# Workflow\n\n## 1. Fact\n\nA durable fact.\n"
+    "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n# Workflow\n\n## 1. Fact\n\nA durable fact.\n"
 )
 
 
@@ -244,7 +243,7 @@ def test_preexisting_findings_are_printed_before_the_commit(
 ) -> None:
     root = make_content()
     (root / "knowledge" / "old.md").write_text(
-        "---\ntitle: Old\nupdated: 2026-10-20\nverified: 2026-10-20\n---\n# A\n# B\n",
+        "---\ntitle: Old\nupdated: 2026-10-20\n---\n# A\n# B\n",
         encoding="utf-8",
     )
     git(root, "add", "--all")

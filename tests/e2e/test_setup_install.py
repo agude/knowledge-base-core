@@ -19,10 +19,7 @@ from .harness import (
     toml_path,
 )
 
-ARTICLE = (
-    "---\ntitle: Backups\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
-    "# Backups\n\n## 1. Schedule\n\nNightly.\n"
-)
+ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
 MARKER = "# Installed by kb setup. Do not edit; run kb setup again to update.\n"
 
 

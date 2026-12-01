@@ -1,6 +1,5 @@
 ---
 title: Unclosed front matter
-verified: 2026-10-20
 
 # Unclosed Front Matter
 

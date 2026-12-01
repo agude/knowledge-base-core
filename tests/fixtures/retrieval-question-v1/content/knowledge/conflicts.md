@@ -1,7 +1,6 @@
 ---
 title: "Unresolved Deployment Conflicts"
-verified: 2026-10-03
-ttl: domain
+updated: 2026-10-03
 ---
 
 # Unresolved Deployment Conflicts

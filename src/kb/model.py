@@ -35,7 +35,14 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-SECTION_FIELDS = ("verified", "synced", "ttl", "effective", "status", "supersedes", "sources")
+DEPRECATED_METADATA_FIELDS = frozenset({"ttl", "verified"})
+SECTION_FIELDS = DEPRECATED_METADATA_FIELDS | {
+    "synced",
+    "effective",
+    "status",
+    "supersedes",
+    "sources",
+}
 METADATA_OPEN = "<!-- kb-section:"
 
 FrontValue = str | tuple[str, ...]
@@ -820,6 +827,8 @@ def _metadata_fields(
         entries.append(MetadataEntry(name, value, line_index))
         if name not in SECTION_FIELDS:
             diagnostics.append(MetadataDiagnostic(line_index, f"unknown field '{name}'"))
+            continue
+        if name in DEPRECATED_METADATA_FIELDS:
             continue
         if name in seen_fields and seen_fields[name] != value:
             diagnostics.append(

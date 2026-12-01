@@ -7,10 +7,7 @@ import pytest
 
 from kb import curation, lint, publish
 
-ARTICLE = (
-    "---\ntitle: Backups\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
-    "# Backups\n\n## 1. Schedule\n\nNightly.\n"
-)
+ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
 
 
 def _write(root: Path, relpath: str, text: str) -> None:
@@ -134,21 +131,6 @@ def test_only_errors_in_changed_articles_block(
     assert verdict.preexisting == ()
 
 
-def test_validate_requires_ttl_only_for_changed_articles(tmp_path: Path) -> None:
-    no_ttl = "---\ntitle: T\nupdated: 2026-10-20\nverified: 2026-10-20\n---\n# T\n\n## 1. A\n\nX.\n"
-    _write(tmp_path, "knowledge/old.md", no_ttl)
-    _write(tmp_path, "knowledge/new.md", no_ttl)
-
-    unchanged = publish.validate(tmp_path, [])
-    assert unchanged.blocking == ()
-    assert unchanged.preexisting == ()
-
-    changed = publish.validate(tmp_path, [publish.Change("A", "knowledge/new.md")])
-    assert [finding.path for finding in changed.blocking] == ["knowledge/new.md"]
-    assert [finding.message for finding in changed.blocking] == ["front matter missing ttl"]
-    assert changed.preexisting == ()
-
-
 def test_validate_blocks_an_unchanged_reference_to_a_deleted_article(tmp_path: Path) -> None:
     _write(
         tmp_path, "knowledge/index.md", ARTICLE.replace("# Backups", "# Index") + "\n[b](b.md)\n"
@@ -164,7 +146,7 @@ def test_validate_blocks_an_unchanged_reference_to_a_deleted_article(tmp_path: P
 
 
 def test_validate_keeps_a_missing_non_markdown_source_preexisting(tmp_path: Path) -> None:
-    text = ARTICLE.replace("ttl: domain\n", "ttl: domain\nsources:\n  - sources/gone.txt\n")
+    text = ARTICLE.replace("\n---\n", "\nsources:\n  - sources/gone.txt\n---\n", 1)
     _write(tmp_path, "knowledge/a.md", text)
 
     verdict = publish.validate(tmp_path, [])

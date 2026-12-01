@@ -17,7 +17,7 @@ from .harness import (
 RUN_RE = re.compile(r"Created batch: ([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\n")
 COMMIT_RE = re.compile(r"Commit: ([0-9a-f]{40})\n")
 ARTICLE = (
-    "---\ntitle: Workflow evidence\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
+    "---\ntitle: Workflow evidence\nupdated: 2026-10-20\n---\n"
     "# Workflow evidence\n\n## 1. Incorporated fact\n\nA durable workflow fact.\n\n"
     "## 2. Duplicate fact\n\nA repeated durable fact.\n"
 )

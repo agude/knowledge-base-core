@@ -18,7 +18,6 @@ from kb.commands import recall as recall_command
 from kb.commands import resolve as resolve_command
 from kb.commands import setup as setup_command
 from kb.commands import sync as sync_command
-from kb.commands import verify as verify_command
 from kb.errors import KbError
 
 
@@ -55,13 +54,8 @@ COMMANDS: tuple[Command, ...] = (
         run=gap_command.run,
     ),
     Command(
-        name="verify",
-        summary="Set an article's verified date and a required TTL.",
-        run=verify_command.run,
-    ),
-    Command(
         name="edit",
-        summary="Place section text from stdin in an article, or set its TTL.",
+        summary="Place section text from stdin in an article.",
         run=edit_command.run,
     ),
     Command(

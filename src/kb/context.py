@@ -12,7 +12,7 @@ from kb.platform import config_file
 
 @dataclass(frozen=True)
 class Context:
-    """Where the content repository is, and the date that freshness is judged against."""
+    """The content repository and today's date."""
 
     root: Path
     today: date

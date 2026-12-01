@@ -1,10 +1,8 @@
 ---
 title: "Invalid date"
-updated: 2026-10-20
-verified: 2026-13-40
-ttl: domain
+updated: 2026-13-40
 ---
 
 # Invalid date
 
-The verified value is not a date.
+The updated value is not a date.

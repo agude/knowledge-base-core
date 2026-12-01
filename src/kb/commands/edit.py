@@ -1,4 +1,4 @@
-"""kb edit: place writer-supplied section text in an article, or set its TTL.
+"""kb edit: place writer-supplied section text in an article.
 
 The writer supplies whole sections, or paragraphs to append, on stdin. kb edit decides
 where the text lands, keeps the section metadata that a rewrite omits, checks the result,
@@ -54,23 +54,15 @@ MOVE_SPEC = Spec(
     valued=PLACEMENT,
 )
 REMOVE_SPEC = Spec(usage="edit remove LOCATOR", summary="Delete section LOCATOR.")
-TTL_SPEC = Spec(
-    usage="edit ttl ARTICLE TTL",
-    summary=(
-        "Set the article's ttl (people, status, process, domain, or a day count) without "
-        "changing verified. Use kb verify to record a verification."
-    ),
-)
 SPECS = {
     "replace": REPLACE_SPEC,
     "append": APPEND_SPEC,
     "insert": INSERT_SPEC,
     "move": MOVE_SPEC,
     "remove": REMOVE_SPEC,
-    "ttl": TTL_SPEC,
 }
 SPEC = Spec(
-    usage="edit {replace,append,insert,move,remove,ttl} ...",
+    usage="edit {replace,append,insert,move,remove} ...",
     summary=(
         "Place section text from stdin in a knowledge article and report the resulting "
         "locators. Each edit is checked and written atomically; nothing is committed."
@@ -91,8 +83,7 @@ def run(words: Sequence[str]) -> int:
     if parsed.help:
         sys.stdout.write(spec.help_text())
         return 0
-    expected = 2 if action == "ttl" else 1
-    if len(parsed.words) != expected:
+    if len(parsed.words) != 1:
         raise spec.usage_error()
     placement = _placement(action, spec, parsed.values)
     try:
@@ -113,7 +104,7 @@ def run(words: Sequence[str]) -> int:
             if supplied is not None:
                 _scan(git_directory, supplied)
             article = articles.read(root, relpath, WHO)
-            edit = _operation(action, fragment, placement, supplied, parsed.words)
+            edit = _operation(action, fragment, placement, supplied)
             try:
                 edited = edit(article.text)
             except sections.EditError as error:
@@ -179,7 +170,6 @@ def _operation(
     fragment: str | None,
     placement: tuple[str, str] | None,
     supplied: str | None,
-    words: Sequence[str],
 ) -> Callable[[str], sections.Edited]:
     """The pure edit for one action, bound to its arguments."""
     key = fragment or ""
@@ -194,11 +184,6 @@ def _operation(
         return lambda article: sections.append(article, key, text)
     if action == "remove":
         return lambda article: sections.remove(article, key)
-    if action == "ttl":
-        ttl = words[1]
-        if not lint.valid_ttl(ttl):
-            raise KbError(f"{WHO}: invalid TTL: {ttl}")
-        return lambda article: sections.Edited(sections.set_ttl(article, ttl), None)
     assert placement is not None
     where, anchor = cast(tuple[sections.Placement, str], placement)
     if action == "insert":
@@ -237,11 +222,6 @@ def _check(root: Path, relpath: str, before: str, edited: sections.Edited) -> st
         f"Warning: {item.path}:{item.line}: {item.message}"
         for item in _added(old_findings, new_findings, "warning")
     )
-    if "ttl" not in new.front:
-        lines.append(
-            f"Note: {relpath} has no ttl; curate finish requires one. "
-            f"Set it with: kb edit ttl {relpath} TTL"
-        )
     return "\n".join(lines) + "\n"
 
 

@@ -83,8 +83,8 @@ def test_select_missing_section_is_none() -> None:
 
 
 def test_header_adds_status_and_a_singular_or_plural_source_count() -> None:
-    assert locators.header("a.md#1", "Heading", "fresh, verified 2026-01-01", 1) == (
-        "a.md#1 | Heading | fresh, verified 2026-01-01 | 1 source"
+    assert locators.header("a.md#1", "Heading", "updated 2026-01-01", 1) == (
+        "a.md#1 | Heading | updated 2026-01-01 | 1 source"
     )
     assert locators.header("a.md#1", "Heading", "unknown", 0) == (
         "a.md#1 | Heading | unknown | 0 sources"

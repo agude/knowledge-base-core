@@ -9,8 +9,6 @@ from kb.model import Document, Section
 from kb.transcripts import App
 
 T = TypeVar("T")
-NAMED_TTL_DAYS = {"people": 14, "status": 14, "process": 60, "domain": 180}
-MAX_TTL_DAYS = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -42,16 +40,12 @@ class Invalid:
 class ArticleMeta:
     """An article's front matter fields, converted, as one section sees them.
 
-    verified, ttl, synced, and sources are the section's own, its H2's, or the article's;
-    title, updated, conflict, and aliases are always the article's. A front matter list
-    is not a scalar, so a scalar field holding one reads as None. A ttl of zero converts,
-    because only writers refuse it.
+    Synced and sources can come from the section, its H2, or the article.
+    Title, updated, conflict, and aliases always come from the article.
     """
 
     title: str | None
     updated: date | Invalid | None
-    verified: Located[date] | Invalid | None
-    ttl: Located[int] | Invalid | None
     conflict: str | None
     synced: date | Invalid | None
     sources: tuple[str, ...]
@@ -63,27 +57,11 @@ class ArticleMeta:
         return cls(
             title=document.title,
             updated=_unlocated(_date(resolve(document, None, "updated"))),
-            verified=_date(resolve(document, section, "verified")),
-            ttl=_ttl(resolve(document, section, "ttl")),
             conflict=document.scalar("conflict"),
             synced=_unlocated(_date(resolve(document, section, "synced"))),
             sources=document.items("sources", section),
             aliases=document.items("aliases"),
         )
-
-
-def ttl_days(raw: str) -> int | None:
-    """Parse a named or bounded nonnegative TTL; writers separately reject zero."""
-    if raw in NAMED_TTL_DAYS:
-        return NAMED_TTL_DAYS[raw]
-    if raw.isascii() and raw.isdigit():
-        significant = raw.lstrip("0") or "0"
-        maximum = str(MAX_TTL_DAYS)
-        if len(significant) < len(maximum) or (
-            len(significant) == len(maximum) and significant <= maximum
-        ):
-            return int(significant)
-    return None
 
 
 def _date(located: Located[str] | None) -> Located[date] | Invalid | None:
@@ -92,14 +70,6 @@ def _date(located: Located[str] | None) -> Located[date] | Invalid | None:
         return None
     parsed = dates.parse_date(located.value)
     return Invalid(located.value, located.line) if parsed is None else Located(parsed, located.line)
-
-
-def _ttl(located: Located[str] | None) -> Located[int] | Invalid | None:
-    """A TTL field in days, Invalid when it is not one, or None when absent."""
-    if located is None:
-        return None
-    days = ttl_days(located.value)
-    return Invalid(located.value, located.line) if days is None else Located(days, located.line)
 
 
 def _unlocated(value: Located[date] | Invalid | None) -> date | Invalid | None:

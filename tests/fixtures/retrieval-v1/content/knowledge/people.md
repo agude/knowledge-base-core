@@ -1,7 +1,6 @@
 ---
 title: "Synthetic Ownership Records"
-verified: 2026-09-01
-ttl: people
+updated: 2026-09-01
 ---
 
 # Synthetic Ownership Records

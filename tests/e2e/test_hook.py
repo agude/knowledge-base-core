@@ -14,10 +14,7 @@ import pytest
 from .harness import Kb, make_subdirectory_kb, run_git
 
 TODAY = "2026-10-26"
-ARTICLE = (
-    "---\ntitle: Backups\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
-    "# Backups\n\n## 1. Schedule\n\nNightly.\n"
-)
+ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
 
 
 def _install_hook(kb: Kb) -> Path:
@@ -86,7 +83,7 @@ def test_a_commit_with_lint_warnings_succeeds_and_reports_them(git_kb: Kb) -> No
     result = _commit(git_kb, "Add an article with a duplicate heading")
 
     assert result.returncode == 0, result.stderr
-    assert f"hook: {relpath}:13: warning: duplicate H2 text: 1. Schedule\n" in result.stderr
+    assert f"hook: {relpath}:11: warning: duplicate H2 text: 1. Schedule\n" in result.stderr
     assert f"updated: {TODAY}" in _committed(git_kb, relpath)
 
 
@@ -142,19 +139,31 @@ def test_an_invalid_article_is_rejected_and_nothing_is_changed(git_kb: Kb) -> No
     )
 
 
-def test_a_valid_edit_is_stamped_and_keeps_verified_and_ttl(git_kb: Kb) -> None:
+def test_a_legacy_article_lints_with_warnings_and_commits_through_the_hook(git_kb: Kb) -> None:
+    relpath = "knowledge/infra/backups.md"
+    legacy = ARTICLE.replace(
+        "updated: 2026-10-20\n",
+        "updated: 2026-10-20\nverified: invalid\nttl: 0\n",
+    )
+    _write(git_kb, relpath, legacy)
+    linted = git_kb("lint", relpath)
+    assert linted.returncode == 0, linted.stderr
+    assert linted.stdout == (
+        f"{relpath}:4: warning: deprecated: front matter verified\n"
+        f"{relpath}:5: warning: deprecated: front matter ttl\n"
+        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
+    )
+
     _install_hook(git_kb)
-    _write(git_kb, "knowledge/infra/backups.md", ARTICLE.replace("Nightly.", "Nightly and weekly."))
-    run_git(git_kb.content, "add", "--", "knowledge/infra/backups.md")
+    run_git(git_kb.content, "add", "--", relpath)
 
     result = _commit(git_kb, "Describe the backup schedule")
 
     assert result.returncode == 0, result.stderr
+    assert "deprecated: front matter verified" in result.stderr
+    assert "deprecated: front matter ttl" in result.stderr
     assert f"hook: stamped updated: {TODAY} on 1 article(s)" in result.stderr
-    committed = _committed(git_kb, "knowledge/infra/backups.md")
-    assert f"updated: {TODAY}\n" in committed
-    assert "verified: 2026-10-20\n" in committed
-    assert "ttl: domain\n" in committed
+    assert _committed(git_kb, relpath) == legacy.replace("2026-10-20", TODAY)
 
 
 def test_a_partially_staged_article_refuses_the_commit(git_kb: Kb) -> None:
@@ -191,7 +200,7 @@ def test_removing_an_article_that_another_article_cites_is_refused(git_kb: Kb) -
     _write(
         git_kb,
         "knowledge/infra/index.md",
-        "---\ntitle: Index\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
+        "---\ntitle: Index\nupdated: 2026-10-20\n---\n"
         "# Index\n\n## 1. Map\n\nSee [backups](backups.md).\n",
     )
     run_git(git_kb.content, "add", "--all")
@@ -212,7 +221,7 @@ def test_removing_an_archived_observation_that_an_article_cites_is_refused(git_k
     _write(
         git_kb,
         "knowledge/infra/cited.md",
-        "---\ntitle: Cited\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n"
+        "---\ntitle: Cited\nupdated: 2026-10-20\n"
         f"sources:\n  - {archived}\n---\n# Cited\n\n## 1. Fact\n\nText.\n",
     )
     run_git(git_kb.content, "add", "--all")

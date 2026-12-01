@@ -14,12 +14,12 @@ from kb.errors import KbError
 WHO = "lint"
 DEFAULT_PATH = "knowledge"
 SPEC = Spec(
-    usage="lint [PATH...] [--require-ttl] [--strict]",
+    usage="lint [PATH...] [--strict]",
     summary=(
         "Check article structure and metadata. PATH is under knowledge/ (default: all of "
         "knowledge/). --strict treats deprecation warnings as errors."
     ),
-    switches=frozenset({"--require-ttl", "--strict"}),
+    switches=frozenset({"--strict"}),
 )
 
 
@@ -37,7 +37,7 @@ def run(words: Sequence[str]) -> int:
         document_cache = {document.path: document for document in documents}
         findings = []
         for document in documents:
-            findings.extend(lint.check_document(document, "--require-ttl" in parsed.switches))
+            findings.extend(lint.check_document(document))
         for document in documents:
             findings.extend(lint.reference_findings(context.root, document, document_cache))
     except KbError as error:

@@ -31,7 +31,7 @@ def test_the_block_names_only_the_working_commands_and_help() -> None:
     named = re.findall(r"`kb ([a-z-]+)", block)
 
     assert sorted(named) == sorted([*WORKING, "--help"])
-    assert all(word not in named for word in ("lint", "sync", "curate", "verify", "resolve"))
+    assert all(word not in named for word in ("lint", "sync", "curate", "resolve"))
 
 
 def test_the_policy_line_is_an_import_of_the_content_policy() -> None:
@@ -89,7 +89,7 @@ def test_the_codex_rules_allow_exactly_the_working_commands() -> None:
 def test_no_rule_approves_a_curator_command_setup_or_the_bare_prefix() -> None:
     text = setup_rules.allow_claude("win32") + setup_rules.allow_codex()
 
-    for word in ("lint", "sync", "curate", "verify", "resolve", "setup"):
+    for word in ("lint", "sync", "curate", "resolve", "setup"):
         assert f"kb {word}" not in text
     assert 'pattern = ["kb"]' not in text
     assert "Bash(kb *)" not in text

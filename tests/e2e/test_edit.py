@@ -5,7 +5,7 @@ from pathlib import Path
 from .harness import Kb
 
 ARTICLE = (
-    "---\ntitle: Workflow\nupdated: 2026-10-20\nverified: 2026-10-20\n---\n\n"
+    "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n\n"
     "# Workflow\n\n## First\n\nFirst body.\n\n## Second\n\nSecond body.\n"
 )
 
@@ -20,16 +20,14 @@ def test_help_lists_the_subcommands(git_kb: Kb) -> None:
     result = git_kb("edit", "--help")
 
     assert result.returncode == 0
-    assert result.stdout.startswith(
-        "Usage: kb edit {replace,append,insert,move,remove,ttl} ...\n\n"
-    )
+    assert result.stdout.startswith("Usage: kb edit {replace,append,insert,move,remove} ...\n\n")
     insert = git_kb("edit", "insert", "--help")
     assert insert.stdout.startswith(
         "Usage: kb edit insert ARTICLE (--after FRAGMENT | --before FRAGMENT)\n"
     )
 
 
-def test_insert_reports_the_new_locator_renumbering_and_missing_ttl(git_kb: Kb) -> None:
+def test_insert_reports_the_new_locator_renumbering(git_kb: Kb) -> None:
     path = _article(git_kb)
 
     result = git_kb(
@@ -47,15 +45,13 @@ def test_insert_reports_the_new_locator_renumbering_and_missing_ttl(git_kb: Kb) 
         "  knowledge/workflow.md#1 | Zeroth\n"
         "Renumbered: knowledge/workflow.md#1 -> #2 | First\n"
         "Renumbered: knowledge/workflow.md#2 -> #3 | Second\n"
-        "Note: knowledge/workflow.md has no ttl; curate finish requires one. "
-        "Set it with: kb edit ttl knowledge/workflow.md TTL\n"
     )
     assert "# Workflow\n\n## Zeroth\n\nNew first section.\n\n## First\n" in path.read_text(
         encoding="utf-8"
     )
 
 
-def test_replace_append_move_remove_and_ttl(git_kb: Kb) -> None:
+def test_replace_append_move_and_remove(git_kb: Kb) -> None:
     path = _article(git_kb)
 
     replaced = git_kb(
@@ -64,18 +60,16 @@ def test_replace_append_move_remove_and_ttl(git_kb: Kb) -> None:
     appended = git_kb("edit", "append", "knowledge/workflow.md#1", stdin="Appended paragraph.")
     moved = git_kb("edit", "move", "knowledge/workflow.md#2", "--before", "1")
     removed = git_kb("edit", "remove", "knowledge/workflow.md#2")
-    ttl = git_kb("edit", "ttl", "knowledge/workflow.md", "180")
 
-    for result in (replaced, appended, moved, removed, ttl):
+    for result in (replaced, appended, moved, removed):
         assert result.returncode == 0, result.stderr
     assert appended.stdout.startswith(
         "Edited: knowledge/workflow.md\n  knowledge/workflow.md#1 | First\n"
     )
     assert path.read_text(encoding="utf-8") == (
-        "---\ntitle: Workflow\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: 180\n---\n\n"
+        "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n\n"
         "# Workflow\n\n## Second\n\n- Rewritten entry.\n"
     )
-    assert "Note:" not in ttl.stdout
 
 
 def test_replace_and_append_top_edit_the_lead(git_kb: Kb) -> None:
@@ -140,8 +134,7 @@ def test_usage_errors(git_kb: Kb) -> None:
     no_top = git_kb("edit", "replace", "knowledge/workflow.md", stdin="Lead.")
     remove_top = git_kb("edit", "remove", "knowledge/workflow.md#top")
     both = git_kb("edit", "move", "knowledge/workflow.md#1", "--after", "2", "--before", "2")
-    bad_ttl = git_kb("edit", "ttl", "knowledge/workflow.md", "0")
-    outside = git_kb("edit", "ttl", "observations/pending/x.md", "180")
+    outside = git_kb("edit", "remove", "observations/pending/x.md#1")
 
     assert no_fragment.stderr == (
         "edit: remove needs a numbered section locator: ARTICLE#N or #N.M\n"
@@ -151,5 +144,4 @@ def test_usage_errors(git_kb: Kb) -> None:
         "edit: remove needs a numbered section locator: ARTICLE#N or #N.M\n"
     )
     assert both.stderr == ("Usage: kb edit move LOCATOR (--after FRAGMENT | --before FRAGMENT)\n")
-    assert bad_ttl.stderr == "edit: invalid TTL: 0\n"
     assert outside.returncode == 1

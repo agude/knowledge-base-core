@@ -105,7 +105,7 @@ def replace(text: str, key: str, replacement: str) -> Edited:
     """Replace a whole section with one or more sections of the same level.
 
     A replacement section that has no metadata comment keeps the comment of the replaced
-    section with the same level and heading, so a rewrite does not drop verified dates.
+    section with the same level and heading, preserving its metadata.
     """
     document = model.parse("", text)
     target = section(document, key)
@@ -280,16 +280,6 @@ def add_section_source(text: str, key: str, value: str) -> str:
     if value not in edited.items("sources", edited.section(owner.key)):
         raise EditError("the added source did not round-trip")
     return result
-
-
-def set_ttl(text: str, value: str) -> str:
-    """Set the front matter ttl, inserting it after verified, without changing verified."""
-    document = model.parse("", text)
-    after = "verified" if any(field.name == "verified" for field in document.front_fields) else None
-    try:
-        return model.edit_front_matter(text, "ttl", value, after=after)
-    except model.FrontMatterEditError as error:
-        raise EditError(str(error)) from error
 
 
 def _cites(items: Sequence[str], value: str) -> bool:

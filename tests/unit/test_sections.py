@@ -7,7 +7,6 @@ from kb import model, sections
 ARTICLE = """---
 title: T
 updated: 2026-01-01
-verified: 2026-01-01
 sources:
   - observations/archived/a.md
 ---
@@ -18,7 +17,7 @@ Intro.
 
 ## One
 
-<!-- kb-section: verified=2026-02-02; sources=observations/archived/x.md -->
+<!-- kb-section: effective=2026-02-02; sources=observations/archived/x.md -->
 
 Body one.
 
@@ -39,13 +38,13 @@ def _outline(text: str) -> list[tuple[str, str]]:
 def test_replace_keeps_the_metadata_comment_that_the_rewrite_omits() -> None:
     edited = sections.replace(ARTICLE, "1", "## One\n\nNew body.\n\n### Sub\n\nNew sub.\n")
 
-    assert "<!-- kb-section: verified=2026-02-02;" in edited.text
+    assert "<!-- kb-section: effective=2026-02-02;" in edited.text
     assert "Body one." not in edited.text
     assert "New body.\n\n### Sub\n\nNew sub.\n\n## Two\n" in edited.text
     assert _outline(edited.text) == [("1", "One"), ("1.1", "Sub"), ("2", "Two")]
     document = model.parse("a.md", edited.text)
     assert document.section("1") is not None
-    assert document.section("1").meta["verified"] == "2026-02-02"  # type: ignore[union-attr]
+    assert document.section("1").meta["effective"] == "2026-02-02"  # type: ignore[union-attr]
 
 
 def test_replace_with_two_sections_splits_one_and_renumbers_the_rest() -> None:
@@ -161,7 +160,7 @@ def test_add_front_source_creates_the_field() -> None:
 
     edited = sections.add_front_source(bare, "observations/archived/b.md")
 
-    assert "verified: 2026-01-01\nsources:\n  - observations/archived/b.md\n---\n" in edited
+    assert "updated: 2026-01-01\nsources:\n  - observations/archived/b.md\n---\n" in edited
 
 
 def test_add_front_source_refuses_a_scalar_field() -> None:
@@ -184,12 +183,6 @@ def test_section_sources_are_found_through_the_parent_h2() -> None:
     edited = sections.add_section_source(ARTICLE, "1.1", "observations/archived/c.md")
     assert "sources=observations/archived/x.md, observations/archived/c.md -->" in edited
     assert sections.add_section_source(edited, "1", "observations/archived/c.md") == edited
-
-
-def test_set_ttl_goes_after_verified_and_leaves_it_alone() -> None:
-    edited = sections.set_ttl(ARTICLE, "180")
-
-    assert "verified: 2026-01-01\nttl: 180\nsources:" in edited
 
 
 def test_replace_top_rewrites_the_lead_and_keeps_the_h1() -> None:

@@ -1,7 +1,6 @@
 ---
 title: "Synthetic Historical Conflicts"
-verified: 2026-09-01
-ttl: domain
+updated: 2026-09-01
 ---
 
 # Synthetic Historical Conflicts

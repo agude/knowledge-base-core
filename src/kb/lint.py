@@ -7,7 +7,7 @@ from typing import Literal, Self
 
 from kb import corpus, links, locators, meta, model, snapshot
 from kb.dates import parse_date
-from kb.meta import ArticleMeta, Invalid, ttl_days
+from kb.meta import ArticleMeta, Invalid
 from kb.model import Document, Section
 
 MAX_H2_LINES = 50
@@ -185,37 +185,31 @@ def reference_findings(
     return findings
 
 
-def check_document(document: Document, require_ttl: bool = False) -> list[Finding]:
+def check_document(document: Document) -> list[Finding]:
     """Return structural and metadata findings for one parsed article."""
     findings: list[Finding] = []
-    _check_front_matter(document, require_ttl, findings)
+    _check_front_matter(document, findings)
     _check_headings(document, findings)
     _check_section_metadata(document, findings)
     return sorted(findings, key=_finding_order)
 
 
-def _check_front_matter(document: Document, require_ttl: bool, findings: list[Finding]) -> None:
+def _check_front_matter(document: Document, findings: list[Finding]) -> None:
     article = ArticleMeta.read(document)
-    fields = {"title": article.title, "updated": article.updated, "verified": article.verified}
+    fields = {"title": article.title, "updated": article.updated}
     for name, value in fields.items():
         line = model.front_field_line(document, name) or 1
         if value is None or (isinstance(value, Invalid) and not value.text):
             _add(findings, document, line, "error", f"front matter missing {name}")
         elif isinstance(value, Invalid):
             _add(findings, document, line, "error", f"{name} is not a YYYY-MM-DD date")
-
-    if "ttl" not in document.front:
-        if require_ttl:
-            _add(findings, document, 1, "error", "front matter missing ttl")
-    elif isinstance(article.ttl, Invalid) or article.ttl is None or article.ttl.value <= 0:
-        line = model.front_field_line(document, "ttl") or 1
-        _add(
-            findings,
-            document,
-            line,
-            "error",
-            "ttl is not a named TTL or positive integer within the limit",
-        )
+    for field in document.front_fields:
+        if field.name in model.DEPRECATED_METADATA_FIELDS:
+            findings.append(
+                Finding.deprecated(
+                    document.path, field.span.start + 1, f"front matter {field.name}"
+                )
+            )
 
 
 def _check_headings(document: Document, findings: list[Finding]) -> None:
@@ -268,34 +262,29 @@ def _check_section_metadata(document: Document, findings: list[Finding]) -> None
     for diagnostic in document.metadata_diagnostics:
         _add(findings, document, diagnostic.line_index + 1, "error", diagnostic.message)
 
+    for comment in document.metadata_comments:
+        for entry in comment.entries:
+            if entry.name in model.DEPRECATED_METADATA_FIELDS:
+                findings.append(
+                    Finding.deprecated(document.path, entry.line_index + 1, f"section {entry.name}")
+                )
+
     supersedes_edges: dict[str, tuple[str, int]] = {}
     section_keys = {section.key for section in document.sections}
     for section in document.sections:
         _check_section_values(document, section, findings)
-        _check_effective_date(document, section, findings)
         _check_supersedes(document, section, section_keys, supersedes_edges, findings)
     _check_supersedes_cycles(document, supersedes_edges, findings)
 
 
 def _check_section_values(document: Document, section: Section, findings: list[Finding]) -> None:
-    for name in ("verified", "effective"):
-        value = section.meta.get(name)
-        if value is not None and parse_date(value) is None:
-            line = model.section_field_line(section, name)
-            _add(findings, document, line, "error", f"invalid section {name} date")
+    effective = section.meta.get("effective")
+    if effective is not None and parse_date(effective) is None:
+        line = model.section_field_line(section, "effective")
+        _add(findings, document, line, "error", "invalid section effective date")
     if "synced" in section.meta:
         line = model.section_field_line(section, "synced")
-        _add(findings, document, line, "error", "synced is a sources/ field; use verified")
-
-    ttl_value = section.meta.get("ttl")
-    if ttl_value is not None and not valid_ttl(ttl_value):
-        _add(
-            findings,
-            document,
-            model.section_field_line(section, "ttl"),
-            "error",
-            "invalid section ttl",
-        )
+        _add(findings, document, line, "error", "synced is a sources/ field")
 
     status = section.meta.get("status")
     if status is not None and status not in _VALID_SECTION_STATUSES:
@@ -306,24 +295,6 @@ def _check_section_values(document: Document, section: Section, findings: list[F
             "error",
             "invalid section status",
         )
-
-
-def _check_effective_date(document: Document, section: Section, findings: list[Finding]) -> None:
-    effective = meta.resolve(document, section, "effective")
-    verified = meta.resolve(document, section, "verified")
-    if effective is None or verified is None:
-        return
-    effective_date = parse_date(effective.value)
-    verified_date = parse_date(verified.value)
-    if effective_date is None or verified_date is None or effective_date <= verified_date:
-        return
-    _add(
-        findings,
-        document,
-        effective.line,
-        "error",
-        f"effective date {effective.value} is after verified date {verified.value}",
-    )
 
 
 def _check_supersedes(
@@ -431,14 +402,6 @@ def _heading_slug(heading: str) -> str:
     slug = _NON_SLUG.sub("", heading.translate(_ASCII_LOWER))
     slug = _WHITESPACE.sub("-", slug)
     return _HYPHENS.sub("-", slug).strip("-")
-
-
-def valid_ttl(value: object) -> bool:
-    """Whether a TTL is named or a positive integer within the supported limit."""
-    if not isinstance(value, str):
-        return False
-    days = ttl_days(value)
-    return days is not None and days > 0
 
 
 def _add(

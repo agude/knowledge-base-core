@@ -213,8 +213,7 @@ def test_refuses_invalid_destination_locators(git_kb: Kb) -> None:
         article = _question(git_kb, f"knowledge/{directory}/shared.md")
         article.parent.mkdir(parents=True, exist_ok=True)
         article.write_text(
-            "---\ntitle: Shared\nupdated: 2026-10-20\nverified: 2026-10-20\n"
-            "ttl: domain\n---\n# Shared\n",
+            "---\ntitle: Shared\nupdated: 2026-10-20\n---\n# Shared\n",
             encoding="utf-8",
         )
     ambiguous = git_kb(

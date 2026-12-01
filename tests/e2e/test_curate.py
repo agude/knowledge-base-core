@@ -11,7 +11,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from .harness import HOLD_KERNEL_LOCK, TODAY, Kb, make_git_kb
+from .harness import HOLD_KERNEL_LOCK, Kb, make_git_kb
 
 RUN_RE = re.compile(r"Created batch: ([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\n")
 
@@ -139,7 +139,7 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
         _failure(invalid, "nonnegative ASCII decimal integer")
 
 
-def test_start_snapshots_date_ordered_inputs_and_stale_context(git_kb: Kb) -> None:
+def test_start_snapshots_date_ordered_inputs(git_kb: Kb) -> None:
     names = [path.name for path in (git_kb.content / "observations/pending").glob("*.md")]
     contents = {name: _pending(git_kb, name).read_bytes() for name in names}
     head = git_kb.git("rev-parse", "HEAD")
@@ -164,7 +164,7 @@ def test_start_snapshots_date_ordered_inputs_and_stale_context(git_kb: Kb) -> No
     )
     assert "Eligible pending observations: 2" in result.stdout
     assert "Open questions: " in result.stdout
-    assert "Related stale articles: " in result.stdout
+    assert "Related stale" not in result.stdout
     assert git_kb.git("rev-parse", "HEAD") == head
     assert manifest_path.is_file()
 
@@ -426,41 +426,6 @@ def test_later_observe_and_gap_commits_do_not_change_the_selected_set(git_kb: Kb
     assert "locally settled" not in status.stdout
 
 
-def test_related_stale_article_report_is_deduplicated_and_bounded(git_kb: Kb) -> None:
-    pending_dir = git_kb.content / "observations/pending"
-    article_paths: list[str] = []
-    for index in range(10):
-        title = f"Curation spotlight token {index}"
-        article = git_kb.content / f"knowledge/spotlight-{index}.md"
-        article.write_text(
-            f"---\ntitle: {title}\nupdated: 2020-01-01\nverified: 2020-01-01\nttl: 1\n---\n"
-            f"# {title}\n\nA distinct maintenance fact.\n",
-            encoding="utf-8",
-            newline="",
-        )
-        filename = f"20261028T0000{index:02d}-a1b2c3d4.md"
-        (pending_dir / filename).write_text(
-            f"---\ntitle: {title}\ncreated: 2026-10-20\n---\n\nReview this fact.\n",
-            encoding="utf-8",
-            newline="",
-        )
-        article_paths.append(f"knowledge/spotlight-{index}.md")
-    _commit(
-        git_kb,
-        *article_paths,
-        *(f"observations/pending/{path.name}" for path in pending_dir.glob("20261028*.md")),
-    )
-
-    result = git_kb("curate", "start", "--no-sync", "--max-bytes", "100000")
-
-    assert result.returncode == 0, result.stderr
-    assert "Related stale articles: 10" in result.stdout
-    stale_block = result.stdout.split("Related stale knowledge:\n", 1)[1]
-    stale_lines = [line for line in stale_block.splitlines() if line.startswith("  ")]
-    assert sum("knowledge/spotlight-" in line for line in stale_lines) == 8
-    assert any("2 more stale article(s)" in line for line in stale_lines)
-
-
 def test_status_reports_all_states_recovery_and_unpublished_settlement(kb: Kb) -> None:
     filename = "20261024T094659-8d6fecbe.md"
     original = _pending(kb, filename).read_bytes()
@@ -640,8 +605,7 @@ def test_next_prints_full_observation_stable_context_and_three_section_limit(git
         article.write_text(
             "---\n"
             'title: "Curation context crimson"\n'
-            "verified: 2020-01-01\n"
-            "ttl: 1\n"
+            "updated: 2020-01-01\n"
             f"{conflict}"
             "---\n\n"
             "# Curation context crimson\n\n"
@@ -675,7 +639,7 @@ def test_next_prints_full_observation_stable_context_and_three_section_limit(git
     )[0]
     headers = [line for line in sections.splitlines() if line.startswith("knowledge/")]
     assert len(headers) == 3
-    assert all("stale, verified 2020-01-01 (ttl 1)" in header for header in headers)
+    assert all("updated 2020-01-01" in header for header in headers)
     assert any(", conflict |" in header for header in headers)
     assert "knowledge/next-context-3.md" not in sections
     assert pending.read_text(encoding="utf-8") == observation
@@ -824,14 +788,12 @@ def test_complete_archives_each_outcome_with_canonical_destinations_without_comm
         "---\n"
         "title: Network setup\n"
         "updated: 2026-10-20\n"
-        "verified: 2026-10-20\n"
-        "ttl: domain\n"
         "sources:\n"
         f"  - observations/archived/{incorporated_name}#1\n"
         "---\n\n"
         "# Network setup\n\n"
         "## Access\n"
-        f"<!-- kb-section: verified=2026-10-20; ttl=domain; sources=observations/archived/{incorporated_name}#1 -->\n\n"
+        f"<!-- kb-section: sources=observations/archived/{incorporated_name}#1 -->\n\n"
         "Use the documented network route.\n",
     )
     services_article = _write_article(
@@ -840,8 +802,6 @@ def test_complete_archives_each_outcome_with_canonical_destinations_without_comm
         "---\n"
         "title: Service restart\n"
         "updated: 2026-10-21\n"
-        "verified: 2026-10-21\n"
-        "ttl: domain\n"
         "sources:\n"
         f"  - observations/archived/{incorporated_name}#2\n"
         "---\n\n"
@@ -1207,14 +1167,10 @@ def test_complete_rejects_every_inbound_pending_reference(
     _write_batch(git_kb, run_id, [_member(filename, content)])
     if kind == "front matter source":
         article_text = (
-            "---\ntitle: Inbound reference\nupdated: 2026-10-20\n"
-            "verified: 2026-10-20\nttl: domain\n" + reference + "---\n\n"
+            "---\ntitle: Inbound reference\nupdated: 2026-10-20\n" + reference + "---\n\n"
         )
     else:
-        article_text = (
-            "---\ntitle: Inbound reference\nupdated: 2026-10-20\n"
-            "verified: 2026-10-20\nttl: domain\n---\n\n" + reference
-        )
+        article_text = "---\ntitle: Inbound reference\nupdated: 2026-10-20\n---\n\n" + reference
     source = _write_article(git_kb, "knowledge/inbound.md", article_text)
 
     result = git_kb(
@@ -1552,8 +1508,8 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
     article = _write_article(
         git_kb,
         "knowledge/workflow.md",
-        "---\ntitle: Workflow evidence\nupdated: 2026-10-20\nverified: 2026-10-20\n"
-        "ttl: domain\n---\n# Workflow evidence\n\n## 1. Incorporated fact\n\n"
+        "---\ntitle: Workflow evidence\nupdated: 2026-10-20\n"
+        "---\n# Workflow evidence\n\n## 1. Incorporated fact\n\n"
         "A durable workflow fact.\n\n## 2. Duplicate fact\n\nA repeated durable fact.\n",
     )
     _commit(
@@ -1578,8 +1534,8 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
     new_arrival = b"---\ntitle: New arrival\ncreated: 2026-10-28\n---\n\nOutside the batch.\n"
     _pending(git_kb, "new-arrival.md").write_bytes(new_arrival)
     article.write_text(
-        "---\ntitle: Workflow evidence\nupdated: 2026-10-20\nverified: 2026-10-20\n"
-        "ttl: domain\nsources:\n"
+        "---\ntitle: Workflow evidence\nupdated: 2026-10-20\n"
+        "sources:\n"
         "  - observations/archived/incorporated.md#1\n"
         "  - observations/archived/duplicate.md#1\n"
         "  - observations/archived/interrupted.md#1\n"
@@ -1589,12 +1545,6 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
         newline="",
     )
     article_before_completion = article.read_bytes()
-    verify_before_archive = git_kb("verify", "knowledge/workflow.md")
-    assert verify_before_archive.returncode == 1
-    assert verify_before_archive.stdout == ""
-    assert verify_before_archive.stderr.startswith("verify:")
-    assert "proposed result has lint errors" in verify_before_archive.stderr
-    assert article.read_bytes() == article_before_completion
 
     incorporated = git_kb(
         "curate",
@@ -1673,7 +1623,7 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
     assert not _pending(git_kb, "dropped.md").exists()
     assert _pending(git_kb, "new-arrival.md").read_bytes() == new_arrival
 
-    lint = git_kb("lint", "knowledge/workflow.md", "--require-ttl")
+    lint = git_kb("lint", "knowledge/workflow.md")
     assert lint.returncode == 0, lint.stdout + lint.stderr
     for name in ("incorporated", "duplicate", "ephemeral", "interrupted"):
         archived_read = git_kb("read", f"observations/archived/{name}.md#1")
@@ -1689,15 +1639,6 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
         cited = git_kb("read", source)
         assert cited.returncode == 0, cited.stderr
         assert "Evidence for " in cited.stdout
-    manifest_before_verify = first_manifest.read_bytes()
-    verify = git_kb("verify", "knowledge/workflow.md")
-    assert verify.returncode == 0, verify.stderr
-    verified_text = article.read_text(encoding="utf-8")
-    assert f"verified: {TODAY}\n" in verified_text
-    assert "ttl: domain\n" in verified_text
-    assert "updated: 2026-10-20\n" in verified_text
-    lint_verified = git_kb("lint", "knowledge/workflow.md", "--require-ttl")
-    assert lint_verified.returncode == 0, lint_verified.stdout + lint_verified.stderr
     resolve = git_kb(
         "resolve",
         "questions/open/20261001T090000-bbbb2222.md",
@@ -1709,7 +1650,6 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
     assert resolve.returncode == 0, resolve.stderr
     assert not (git_kb.content / "questions/open/20261001T090000-bbbb2222.md").exists()
     assert (git_kb.content / "questions/resolved/20261001T090000-bbbb2222.md").is_file()
-    assert first_manifest.read_bytes() == manifest_before_verify
     recall = git_kb("recall", "workflow evidence")
     assert recall.returncode == 0, recall.stderr
     assert "knowledge/workflow.md" in recall.stdout
@@ -1870,8 +1810,8 @@ def test_triage_keeps_restored_linked_and_fork_owner_transcripts(git_kb: Kb) -> 
     _write_article(
         git_kb,
         "knowledge/inbound.md",
-        "---\ntitle: Inbound reference\nupdated: 2026-10-20\nverified: 2026-10-20\n"
-        "ttl: domain\n---\n\n[Evidence](../observations/pending/linked.md)\n",
+        "---\ntitle: Inbound reference\nupdated: 2026-10-20\n"
+        "---\n\n[Evidence](../observations/pending/linked.md)\n",
     )
     _commit(
         git_kb,
@@ -1891,7 +1831,7 @@ def test_triage_keeps_restored_linked_and_fork_owner_transcripts(git_kb: Kb) -> 
         "Triaged: 0 session transcript(s)\n"
         "Kept in pending: 2 session transcript(s) that match a rule\n"
         "  observations/pending/linked.md (delegated)\n"
-        "    Linked from knowledge/inbound.md:8 (link); archiving it would break the link.\n"
+        "    Linked from knowledge/inbound.md:6 (link); archiving it would break the link.\n"
         "  observations/pending/owner.md (delegated)\n"
         "    Holds the opening messages of observations/pending/parent.md, which leaves them "
         "out and names this session in forked_from. Curation still needs to read them.\n"
@@ -2067,8 +2007,8 @@ def test_triage_keeps_the_owners_of_a_kept_transcript_transitively(git_kb: Kb) -
     _write_article(
         git_kb,
         "knowledge/inbound.md",
-        "---\ntitle: Inbound reference\nupdated: 2026-10-20\nverified: 2026-10-20\n"
-        "ttl: domain\n---\n\n[Evidence](../observations/pending/linked.md)\n",
+        "---\ntitle: Inbound reference\nupdated: 2026-10-20\n"
+        "---\n\n[Evidence](../observations/pending/linked.md)\n",
     )
     _commit(
         git_kb,

@@ -1,7 +1,6 @@
 ---
 title: "Network Routing"
-verified: 2026-10-03
-ttl: domain
+updated: 2026-10-03
 aliases:
   - "production tunnel"
 ---

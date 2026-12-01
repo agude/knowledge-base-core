@@ -10,8 +10,10 @@ locator, selects the text it names, and formats the header line.
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import PurePosixPath
 
+from kb.meta import ArticleMeta
 from kb.model import Document, Section
 
 NUMBERED = re.compile(r"[0-9]+(?:\.[0-9]+)?")
@@ -81,6 +83,23 @@ def header(locator: str, heading: str, status: str | None, sources: int | None) 
     if sources is not None:
         parts.append(f"{sources} source" + ("" if sources == 1 else "s"))
     return " | ".join(parts)
+
+
+def article_header(document: Document, locator: str, heading: str, section: Section | None) -> str:
+    """Show the article's updated date or a source's sync date, with sources and any conflict."""
+    article = ArticleMeta.read(document, section)
+    if document.path.startswith("sources/"):
+        label, value = "source, synced", article.synced
+    else:
+        label, value = "updated", article.updated
+
+    if isinstance(value, date):
+        status = f"{label} {value.isoformat()}"
+    else:
+        status = "unknown" if value is None else "invalid"
+    if article.conflict == "unresolved":
+        status += ", conflict"
+    return header(locator, heading, status, len(article.sources))
 
 
 def block(head: str, lines: Sequence[str]) -> str:

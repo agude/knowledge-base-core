@@ -1,7 +1,6 @@
 ---
 title: "Syncthing"
-verified: 2026-10-20
-ttl: status
+updated: 2026-10-20
 aliases:
   - "file sync"
 ---

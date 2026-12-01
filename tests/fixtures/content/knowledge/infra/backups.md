@@ -1,7 +1,6 @@
 ---
 title: "Backups"
-verified: 2026-09-10
-ttl: process
+updated: 2026-09-10
 conflict: unresolved
 ---
 

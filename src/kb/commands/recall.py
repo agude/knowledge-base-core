@@ -12,12 +12,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import areas, args, corpus, evidence, freshness, locators, search, token_cache
+from kb import areas, args, corpus, evidence, locators, search, token_cache
 from kb.args import Spec
 from kb.context import Context, load
 from kb.entries import Entry
 from kb.errors import KbError
-from kb.meta import ArticleMeta
 from kb.model import Document
 
 WHO = "kb recall"
@@ -141,10 +140,7 @@ def answer(
         if not chosen.evidence:
             return head + "\n"
         return head + "\n" + evidence.format_results(" ".join(words), chosen.evidence)
-    blocks = [
-        section_block(context, document, candidate)
-        for document, candidate in chosen.results[:limit]
-    ]
+    blocks = [section_block(document, candidate) for document, candidate in chosen.results[:limit]]
     tail: list[str] = []
     if chosen.follow:
         tail.append(ALSO_HEADING)
@@ -196,7 +192,7 @@ def matching_sections(
 ) -> list[str]:
     """The formatted, ranked curated sections that recall would show for a query."""
     return [
-        section_block(context, document, candidate)
+        section_block(document, candidate)
         for document, candidate in _ranked(context.root, words, scope)[:limit]
     ]
 
@@ -282,14 +278,11 @@ def _candidate_pairs(root: Path, scope: str | None) -> list[tuple[Document, sear
     ]
 
 
-def section_block(context: Context, document: Document, candidate: search.Candidate) -> str:
+def section_block(document: Document, candidate: search.Candidate) -> str:
     section = None if candidate.fragment == "top" else document.section(candidate.fragment)
     lines = document.top_lines() if section is None else document.section_lines(section)
-    head = locators.header(
-        f"{document.path}#{candidate.fragment}",
-        candidate.heading,
-        freshness.status(document, section, context.today),
-        len(ArticleMeta.read(document, section).sources),
+    head = locators.article_header(
+        document, f"{document.path}#{candidate.fragment}", candidate.heading, section
     )
     return locators.block(head, lines)
 

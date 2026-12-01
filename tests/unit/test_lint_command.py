@@ -23,16 +23,16 @@ def test_cli_strict_promotes_only_deprecation_warnings(
     knowledge = tmp_path / "knowledge"
     knowledge.mkdir()
     (knowledge / "example.md").write_text(
-        "---\ntitle: Example\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
+        "---\ntitle: Example\nupdated: 2026-10-20\n---\n"
         "# Example\n\n## Repeated\n\nText.\n\n## Repeated\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("KB_CONTENT", str(tmp_path))
     check_document = lint.check_document
 
-    def check_with_deprecation(document: Document, require_ttl: bool = False) -> list[lint.Finding]:
+    def check_with_deprecation(document: Document) -> list[lint.Finding]:
         return [
-            *check_document(document, require_ttl),
+            *check_document(document),
             lint.Finding.deprecated(document.path, 7, "test-only syntax"),
         ]
 
@@ -41,13 +41,13 @@ def test_cli_strict_promotes_only_deprecation_warnings(
     assert cli.main(["lint", "knowledge/example.md"]) == 0
     assert capsys.readouterr().out == (
         "knowledge/example.md:7: warning: deprecated: test-only syntax\n"
-        "knowledge/example.md:13: warning: duplicate H2 text: Repeated\n"
+        "knowledge/example.md:11: warning: duplicate H2 text: Repeated\n"
         "Lint: 0 errors, 2 warnings in 1 file(s)\n"
     )
     assert cli.main(["lint", "--strict", "knowledge/example.md"]) == 1
     assert capsys.readouterr().out == (
         "knowledge/example.md:7: error: deprecated: test-only syntax\n"
-        "knowledge/example.md:13: warning: duplicate H2 text: Repeated\n"
+        "knowledge/example.md:11: warning: duplicate H2 text: Repeated\n"
         "Lint: 1 error, 1 warning in 1 file(s)\n"
     )
 
@@ -109,12 +109,11 @@ def test_each_reference_target_is_parsed_once(
     knowledge = content / "knowledge"
     knowledge.mkdir(parents=True)
     (knowledge / "target.md").write_text(
-        "---\ntitle: Target\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
-        "# Target\n## Section\nText.\n",
+        "---\ntitle: Target\nupdated: 2026-10-20\n---\n# Target\n## Section\nText.\n",
         encoding="utf-8",
     )
     (knowledge / "source.md").write_text(
-        "---\ntitle: Source\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n"
+        "---\ntitle: Source\nupdated: 2026-10-20\n"
         "sources:\n  - knowledge/target.md#1\n  - knowledge/target.md#Section\n---\n"
         "# Source\n[one](target.md#1)\n[two](target.md#Section)\n",
         encoding="utf-8",

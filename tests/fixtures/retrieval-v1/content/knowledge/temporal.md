@@ -1,7 +1,6 @@
 ---
 title: "Synthetic Changed Facts"
-verified: 2026-09-01
-ttl: status
+updated: 2026-09-01
 ---
 
 # Synthetic Changed Facts
