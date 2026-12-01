@@ -44,7 +44,7 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
         "knowledge/rules/heading-warnings.md:7: warning: H2 is 51 lines (max 50): Repeated heading\n"
         "knowledge/rules/heading-warnings.md:58: warning: duplicate H2 text: Repeated heading\n"
         "knowledge/rules/invalid-date.md:3: error: updated is not a YYYY-MM-DD date\n"
-        "knowledge/rules/metadata-unclosed.md:9: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-unclosed.md:9: error: section metadata comment is unclosed\n"
         "knowledge/rules/metadata-values.md:9: warning: deprecated: section marker\n"
         "knowledge/rules/metadata-values.md:12: warning: deprecated: section marker\n"
         "knowledge/rules/metadata-values.md:15: warning: deprecated: section marker\n"
@@ -63,11 +63,11 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
         "knowledge/rules/section-metadata.md:27: warning: deprecated: section marker\n"
         "knowledge/rules/section-metadata.md:33: warning: deprecated: section marker\n"
         "knowledge/rules/section-metadata.md:42: warning: deprecated: section marker\n"
-        "knowledge/rules/section-metadata.md:48: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:48: error: section metadata has trailing text\n"
         "knowledge/rules/section-metadata.md:58: warning: deprecated: section marker\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing title\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing updated\n"
-        "Lint: 9 errors, 20 warnings in 15 file(s)\n"
+        "Lint: 11 errors, 18 warnings in 15 file(s)\n"
     )
     assert result.stderr == ""
 
@@ -149,6 +149,29 @@ def test_each_legacy_marker_warns_once_and_strict_lint_promotes_it(kb: Kb) -> No
     assert strict.returncode == 1
     assert strict.stdout == (
         finding.replace(": warning: ", ": error: ") + "Lint: 1 error, 0 warnings in 1 file(s)\n"
+    )
+
+
+def test_strict_promotes_each_legacy_front_matter_warning_to_an_error(kb: Kb) -> None:
+    article = "knowledge/legacy.md"
+    (kb.content / article).write_text(
+        "---\ntitle: Legacy\nupdated: 2026-10-20\nttl: 0\nverified: bad\n"
+        "sources:\n  - missing.md\n---\n# Legacy\n",
+        encoding="utf-8",
+    )
+    findings = "".join(
+        f"{article}:{line}: warning: deprecated: front matter {field}\n"
+        for line, field in enumerate(("ttl", "verified", "sources"), 4)
+    )
+
+    normal = kb("lint", article)
+    strict = kb("lint", "--strict", article)
+
+    assert normal.returncode == 0, normal.stderr
+    assert normal.stdout == findings + "Lint: 0 errors, 3 warnings in 1 file(s)\n"
+    assert strict.returncode == 1
+    assert strict.stdout == (
+        findings.replace(": warning: ", ": error: ") + "Lint: 3 errors, 0 warnings in 1 file(s)\n"
     )
 
 

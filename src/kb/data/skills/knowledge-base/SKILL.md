@@ -19,7 +19,8 @@ kb recall backup retention
 ```
 
 `kb recall QUERY...` prints the best curated sections in full, with a locator,
-heading, and the article's updated date or the source's sync date.
+heading, and the article's updated date or the source's sync date. An article
+without an updated date shows `updated unknown`.
 It may list matching pending observations and open questions under
 `Uncurated`. When a curated section matches, it may also
 list up to three raw session transcript rows under `From sessions (raw,

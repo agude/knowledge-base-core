@@ -38,6 +38,22 @@ def test_unclosed_fence_is_reported_at_its_opening_line() -> None:
     assert inspect(text) == [(7, "error", "unclosed code fence")]
 
 
+def test_malformed_marker_syntax_is_an_error_and_trailing_links_remain_visible() -> None:
+    text = valid_article(
+        "# Example\n## Section\n<!-- kb-section status=current -->\n"
+        "<!-- kb-section: [hidden](hidden.md) --> [visible](visible.md)\n"
+    )
+
+    assert inspect(text) == [
+        (7, "error", "malformed section metadata comment opener"),
+        (8, "error", "section metadata has trailing text"),
+    ]
+    document = model.parse("knowledge/example.md", text)
+    assert [(reference.line, reference.destination) for reference in lint.references(document)] == [
+        (8, "visible.md")
+    ]
+
+
 def test_front_matter_title_and_updated_are_checked() -> None:
     text = "---\ntitle: Example\nupdated: 2026-02-30\n---\n# Example\n"
 
@@ -61,7 +77,7 @@ def test_fragments_accept_kb_locators_exact_headings_and_ascii_slugs() -> None:
         "knowledge/target.md",
         valid_article(
             "# Example\n## Exact Heading!\n### Child Heading\n#### Deep Heading\n"
-            "```markdown\n## Hidden Heading\n```\n"
+            "```markdown\n## Hidden Heading\n```\n## Legacy -- Anchor\n"
         ),
     )
 
@@ -81,6 +97,7 @@ def test_fragments_accept_kb_locators_exact_headings_and_ascii_slugs() -> None:
     assert not lint.fragment_resolves(document, "9" * 5000)
     assert lint.fragment_resolves(document, "EXACT-HEADING")
     assert lint.fragment_resolves(document, "Child-Heading")
+    assert lint.fragment_resolves(document, "legacy-anchor")
     for fragment in ("exact-heading!!!", "Exact Heading?", "EXACT HEADING", "exact-headingİ"):
         assert not lint.fragment_resolves(document, fragment)
 

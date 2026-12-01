@@ -238,14 +238,19 @@ def test_a_blocking_finding_refuses_publication_and_writes_nothing(
     assert git(root, "diff", "--cached", "--name-only") == ""
 
 
-def test_preexisting_findings_are_printed_before_the_commit(
+def test_preexisting_warnings_are_summarized_before_the_commit(
     make_content: Callable[..., Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = make_content()
     (root / "knowledge" / "old.md").write_text(
-        "---\ntitle: Old\nupdated: 2026-10-20\n---\n# A\n# B\n",
+        ARTICLE + "\n[Broken](missing.md)\n",
         encoding="utf-8",
     )
+    for index in range(6):
+        (root / "knowledge" / f"legacy-{index}.md").write_text(
+            ARTICLE.replace("\n---\n# Workflow", "\nverified: invalid\n---\n# Workflow"),
+            encoding="utf-8",
+        )
     git(root, "add", "--all")
     git(root, "commit", "-q", "-m", "Add a preexisting problem")
     run = _settled(root, capsys)
@@ -254,6 +259,8 @@ def test_preexisting_findings_are_printed_before_the_commit(
 
     assert code == 0, err
     assert "Preexisting (not blocking): 1\n  knowledge/old.md:" in out
+    assert "Preexisting warnings in unchanged articles: 6 (run kb lint for details)" in out
+    assert len(out.splitlines()) == 5
 
 
 def test_a_rejecting_hook_is_reported_and_its_staging_is_undone(

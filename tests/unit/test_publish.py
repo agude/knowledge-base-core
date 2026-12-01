@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import curation, lint, publish
+from kb import curation, lint, publish, snapshot
 
 ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
 
@@ -164,7 +164,7 @@ def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> 
     assert "article is not valid UTF-8" in [finding.message for finding in verdict.blocking]
 
 
-def test_the_commit_message_lists_every_outcome_and_change_once() -> None:
+def test_the_commit_message_lists_every_outcome_and_change_once(tmp_path: Path) -> None:
     complete = curation.begin_archive(
         curation.Member("one.md", "a" * 64, 3),
         "incorporated",
@@ -206,7 +206,8 @@ def test_the_commit_message_lists_every_outcome_and_change_once() -> None:
         publish.Change("D", "questions/open/q.md"),
     ]
 
-    message = publish.render_message(batch.id, batch, changes)
+    _write(tmp_path, "knowledge/a.md", "# Title\n## First\n## Second\n")
+    message = publish.render_message(batch.id, batch, changes, snapshot.Worktree(tmp_path))
 
     assert message == (
         "Curate 20261026T120000-a1b2c3d4: 1 incorporated, 1 duplicate, 1 ephemeral, "
@@ -242,7 +243,9 @@ def test_name_status_output_parses_renames_copies_and_plain_changes() -> None:
     assert publish.parse_name_status("M\0a") == [publish.Change("M", "a")]
 
 
-def test_the_message_names_renamed_articles_and_questions_resolved_by_a_move() -> None:
+def test_the_message_names_renamed_articles_and_questions_resolved_by_a_move(
+    tmp_path: Path,
+) -> None:
     member = curation.begin_archive(
         curation.Member("one.md", "a" * 64, 3),
         "incorporated",
@@ -261,7 +264,8 @@ def test_the_message_names_renamed_articles_and_questions_resolved_by_a_move() -
         publish.Change("R", "questions/resolved/q.md", "questions/open/q.md"),
     ]
 
-    message = publish.render_message(batch.id, batch, changes)
+    _write(tmp_path, "knowledge/now.md", "# Title\n## First\n")
+    message = publish.render_message(batch.id, batch, changes, snapshot.Worktree(tmp_path))
 
     assert "- knowledge/now.md (renamed from knowledge/was.md)\n" in message
     assert "Questions resolved:\n- questions/resolved/q.md\n" in message

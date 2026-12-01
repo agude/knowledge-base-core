@@ -45,7 +45,7 @@ SECTIONS_FILE = (
 
 @pytest.mark.parametrize(
     ("name", "title", "status"),
-    [("invalid-date.md", "Invalid date", "invalid"), ("no-date.md", "No date", "unknown")],
+    [("invalid-date.md", "Invalid date", "invalid"), ("no-date.md", "No date", "updated unknown")],
 )
 def test_missing_or_invalid_updated_date(kb: Kb, name: str, title: str, status: str) -> None:
     result = kb("read", f"knowledge/rules/{name}")
@@ -188,7 +188,7 @@ def test_first_duplicate_key_wins_and_single_quotes_unwrap(kb: Kb) -> None:
 def test_missing_front_matter_uses_the_h1_as_the_title(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/no-front-matter.md")
     assert result.stdout == (
-        "knowledge/rules/no-front-matter.md | Heading Title Only | unknown\n"
+        "knowledge/rules/no-front-matter.md | Heading Title Only | updated unknown\n"
         "knowledge/rules/no-front-matter.md#1 | Section after a rule\n"
         "\n"
         "# Heading Title Only\n"
@@ -205,7 +205,7 @@ def test_unclosed_front_matter_is_body_text(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/unclosed-front-matter.md")
     lines = result.stdout.splitlines()
     assert lines[0] == (
-        "knowledge/rules/unclosed-front-matter.md | Unclosed Front Matter | unknown"
+        "knowledge/rules/unclosed-front-matter.md | Unclosed Front Matter | updated unknown"
     )
     assert "title: Unclosed front matter" in lines
 

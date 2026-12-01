@@ -551,21 +551,19 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     changes = _publication_changes(root, batch)
     verdict = publish.validate(root, changes, baseline=snapshot.read_head(root, WHO))
     for finding in verdict.warnings:
-        sys.stdout.write(f"{_finding_text(finding)}\n")
+        sys.stdout.write(f"{finding}\n")
     if verdict.blocking:
         lines = [f"{WHO}: validation refused publication; nothing was written"]
-        lines.extend(f"  {_finding_text(finding)}" for finding in verdict.blocking)
+        lines.extend(f"  {finding}" for finding in verdict.blocking)
         raise KbError("\n".join(lines))
-    if verdict.preexisting:
-        sys.stdout.write(f"Preexisting (not blocking): {len(verdict.preexisting)}\n")
-        for finding in verdict.preexisting:
-            sys.stdout.write(f"  {_finding_text(finding)}\n")
+    for line in verdict.preexisting_lines():
+        sys.stdout.write(f"{line}\n")
     commit = commit_set(
         root,
         git_directory,
         [change.path for change in changes],
         "publication",
-        lambda staged: publish.render_message(batch.id, batch, staged),
+        lambda staged: publish.render_message(batch.id, batch, staged, snapshot.read_index(root)),
     )
     if no_push:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
@@ -986,10 +984,6 @@ def _listing(paths: Sequence[str]) -> str:
 
 def _nul_terminated(paths: Sequence[str]) -> bytes:
     return "".join(f"{path}\0" for path in paths).encode("utf-8")
-
-
-def _finding_text(finding: lint.Finding) -> str:
-    return f"{finding.path}:{finding.line}: {finding.severity}: {finding.message}"
 
 
 def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:

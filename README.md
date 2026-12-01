@@ -37,6 +37,8 @@ section), `#top` (the prose before the first H2), `#title`, or a bare path. Ever
 locator that `recall` and `map` print is accepted by `read` unchanged.
 Curated headers in `kb read` and `kb recall` show the article's
 `updated` date or the `synced` date for a file under `sources/`.
+An article without an `updated` date shows a header such as
+`knowledge/infra/nas.md#2 | Power loss | updated unknown`.
 When the displayed text contains dated facts, the header also shows the
 oldest `as of YYYY-MM-DD` date. Use the date beside each fact to judge
 whether it is still current.
@@ -216,7 +218,8 @@ are not checked. A local link that escapes the content repository is an error.
 
 `updated` must be a valid `YYYY-MM-DD` date. Lint warns once per legacy
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`, or
-`verified` field in front matter.
+`verified` field in front matter. An unclosed marker, malformed opener, or
+text after the closing delimiter is a syntax error.
 
 Write `as of YYYY-MM-DD` in plain text next to facts that change. Lint warns
 about date-like text after `as of` that uses another format or gives an invalid
@@ -276,7 +279,8 @@ section number, or `top` with `--after` for a new first H2.
 - `replace` swaps the whole section for the sections on stdin. The text must
   start with a heading of the same level. Several sections split one. To edit
   one entry or add a bullet mid-section, rewrite the section and replace it.
-  Replacing a section removes its legacy marker.
+  `replace` strips valid legacy section markers from stdin, including markers
+  copied from `kb read`.
   With `#top`, the prose on stdin replaces the lead and the H1 stays. The text
   must not contain an H2 or H3.
 - `append` adds paragraphs to the end of the section's own text, before any
@@ -527,6 +531,8 @@ Finish stages exactly the publication set, checks the staged paths against it,
 and commits once. The message lists the counts, each article changed, every
 outcome with its locator or reason, and each question resolved. Section
 destinations use heading slugs such as `knowledge/home/hvac.md#weekly-timer-behavior`.
+Repeated slugs receive numeric suffixes in article order. An empty slug keeps the
+numbered locator.
 The commit runs the content hook. If the commit fails before it is created,
 finish unstages only the paths it staged and leaves worktree bytes unchanged.
 If Git cannot unstage them, finish preserves the files and reports the paths that need
@@ -611,7 +617,9 @@ three-line script that calls this command by its absolute path. See
 - A reference error in an unchanged article blocks publication when the
   reference was valid in HEAD and becomes invalid in the proposed snapshot,
   including after section removal or a target rename. References that were
-  already invalid remain preexisting.
+  already invalid are listed individually as preexisting. The hook and
+  `kb curate finish` summarize the remaining findings in unchanged articles
+  in one line. Run `kb lint` for each finding.
 - After validation, `updated` is set to today's UTC date on each staged article
   whose date differs, and the article is staged again. Lint requires an
   existing `updated` field.

@@ -265,7 +265,7 @@ def test_preexisting_findings_are_reported_and_do_not_block(git_kb: Kb) -> None:
     result = _commit(git_kb, "Add a clean article beside preexisting problems")
 
     assert result.returncode == 0, result.stderr
-    assert "hook: Preexisting (not blocking): " in result.stderr
+    assert "hook: Preexisting findings in unchanged articles:" in result.stderr
 
 
 @pytest.mark.parametrize(

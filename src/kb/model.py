@@ -23,10 +23,10 @@ agree on these rules.
 - Sections: each H2 is numbered in order ("2") and runs to the next H2. Each
   H3 after an H2 is numbered under it ("2.1") and runs to the next H2 or H3.
   The top is the body before the first H2; an H3 there belongs to the top.
-- Section metadata is an HTML comment that follows an H2 or H3, after blank
+- Legacy section metadata is an HTML comment that follows an H2 or H3, after blank
   lines only: "<!-- kb-section: key=value; key=value -->". It counts only when
   it is outside a fence and nothing but spaces follows "-->". It may span
-  lines. Only SECTION_FIELDS are read, and "sources" is a comma-separated list.
+  lines. Only SECTION_FIELDS can supply legacy section values.
 - A field that a section does not set comes from its H2 (for an H3), and then
   from the article's front matter.
 """
@@ -40,8 +40,9 @@ from functools import cached_property
 from kb import dates, footnotes
 from kb.markdown import fence_closes, fence_opening
 
-DEPRECATED_METADATA_FIELDS = frozenset({"ttl", "verified"})
-SECTION_FIELDS = DEPRECATED_METADATA_FIELDS | {
+SECTION_FIELDS = {
+    "ttl",
+    "verified",
     "synced",
     "effective",
     "status",
@@ -59,7 +60,7 @@ _ITEM = re.compile(r"[ \t]*-[ \t]+(.*)")
 _HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 _CLOSING_HASHES = re.compile(r"(.*[^#\s])[ \t]+#+")
 _ESCAPED = re.compile(r'\\(["\\])')
-_METADATA_START = re.compile(r"[ \t]*<!--[ \t]*kb-section(?=[: \t]|-->)")
+_METADATA_START = re.compile(r"[ \t]*<!--[ \t]*kb-section(?=[: \t]|-->|$)")
 
 
 @dataclass(frozen=True)
@@ -96,7 +97,7 @@ class MetadataEntry:
 
 @dataclass(frozen=True)
 class MetadataDiagnostic:
-    """A syntax or placement problem in section metadata."""
+    """A syntax problem in a section metadata comment."""
 
     line_index: int
     message: str
@@ -202,6 +203,7 @@ class Document:
         comments = frozenset(
             index
             for comment in self.metadata_comments
+            if comment.closed
             for index in range(comment.span.start, comment.span.end)
         )
         return footnotes.parse(self.lines, self.body_start, self.fenced_lines | comments)
@@ -699,17 +701,6 @@ def _sections(
     return sections, comment_lines
 
 
-def _fields(body: str) -> dict[str, str]:
-    """The known key=value entries of a metadata comment. The first occurrence wins."""
-    fields: dict[str, str] = {}
-    for entry in body.split(";"):
-        key, equals, value = entry.partition("=")
-        name = key.strip(" \t")
-        if equals and name in SECTION_FIELDS and name not in fields:
-            fields[name] = value.strip(" \t")
-    return fields
-
-
 def _section_locations(
     headings: Sequence[tuple[int, int, str]],
 ) -> dict[int, tuple[str, int, str | None]]:
@@ -739,21 +730,15 @@ def _metadata_comments(
 ) -> tuple[tuple[MetadataComment, ...], tuple[MetadataDiagnostic, ...]]:
     """Find section metadata comments, including malformed and misplaced comments."""
     section_locations = _section_locations(headings)
-    section_lines = set(section_locations)
     comments: list[MetadataComment] = []
     diagnostics: list[MetadataDiagnostic] = []
-    line_index = body_start
-    while line_index < len(lines):
+    for line_index in range(body_start, len(lines)):
         if inside[line_index] or _METADATA_START.match(lines[line_index]) is None:
-            line_index += 1
             continue
 
-        comment, _ = _read_metadata_comment(lines, line_index, section_locations, section_lines)
+        comment = _read_metadata_comment(lines, line_index, section_locations)
         comments.append(comment)
         diagnostics.extend(comment.diagnostics)
-        # Inspect later openers independently, as retrieval did before diagnostics
-        # were added. A malformed earlier comment must not hide section overrides.
-        line_index += 1
     return tuple(comments), tuple(diagnostics)
 
 
@@ -761,8 +746,7 @@ def _read_metadata_comment(
     lines: Sequence[str],
     start: int,
     section_locations: Mapping[int, tuple[str, int, str | None]],
-    section_lines: set[int],
-) -> tuple[MetadataComment, int]:
+) -> MetadataComment:
     """Read one comment candidate, determine placement, and parse its fields."""
     first = lines[start].lstrip(" \t")
     valid_opener = first.startswith(METADATA_OPEN)
@@ -790,6 +774,9 @@ def _read_metadata_comment(
             last_line = len(lines) - 1
             break
         current = lines[current_line]
+        if _METADATA_START.match(current):
+            last_line = current_line - 1
+            break
         last_line = current_line
 
     previous_line = start - 1
@@ -797,7 +784,11 @@ def _read_metadata_comment(
         previous_line -= 1
     location = section_locations.get(previous_line)
     section_key = location[0] if location is not None else None
-    fields, entries, field_diagnostics, _ = _metadata_fields(parts)
+    entries = _metadata_entries(parts)
+    fields: dict[str, str] = {}
+    for entry in entries:
+        if entry.name in SECTION_FIELDS:
+            fields.setdefault(entry.name, entry.value)
     comment_diagnostics: list[MetadataDiagnostic] = []
     if not valid_opener:
         comment_diagnostics.append(
@@ -809,17 +800,7 @@ def _read_metadata_comment(
         )
     elif trailing_text:
         comment_diagnostics.append(MetadataDiagnostic(start, "section metadata has trailing text"))
-    if section_key is None:
-        earlier_sections = any(section_line < start for section_line in section_lines)
-        message = (
-            "section metadata appears after section content"
-            if earlier_sections
-            else "section metadata appears before the first section"
-        )
-        comment_diagnostics.append(MetadataDiagnostic(start, message))
-    comment_diagnostics.extend(field_diagnostics)
-
-    comment = MetadataComment(
+    return MetadataComment(
         span=LineSpan(start, last_line + 1),
         raw="\n".join(lines[start : last_line + 1]),
         section_key=section_key,
@@ -830,13 +811,10 @@ def _read_metadata_comment(
         closed=closed,
         trailing_text=trailing_text,
     )
-    return comment, last_line
 
 
-def _metadata_fields(
-    parts: Sequence[tuple[str, int]],
-) -> tuple[dict[str, str], tuple[MetadataEntry, ...], tuple[MetadataDiagnostic, ...], str]:
-    """Parse known fields and retain syntax findings for every comment entry."""
+def _metadata_entries(parts: Sequence[tuple[str, int]]) -> tuple[MetadataEntry, ...]:
+    """Read legacy key=value entries and retain their source lines."""
     body_parts: list[str] = []
     line_by_character: list[int] = []
     for part, line_index in parts:
@@ -845,49 +823,16 @@ def _metadata_fields(
         body_parts.append(" ")
         line_by_character.append(line_index)
     body = "".join(body_parts)
-    fields = _fields(body)
     entries: list[MetadataEntry] = []
-    diagnostics: list[MetadataDiagnostic] = []
-    seen_fields: dict[str, str] = {}
-    offset = 0
-    for raw_entry in body.split(";"):
-        entry_start = offset
-        offset += len(raw_entry) + 1
-        value_text = raw_entry.strip(" \t")
-        if not value_text:
-            continue
-        leading_space = len(raw_entry) - len(raw_entry.lstrip(" \t"))
-        character_index = entry_start + leading_space
-        line_index = (
-            line_by_character[character_index]
-            if character_index < len(line_by_character)
-            else (parts[0][1] if parts else 0)
-        )
-        name, equals, value = value_text.partition("=")
+    for match in re.finditer(r"[^;]+", body):
+        raw_entry = match.group().lstrip(" \t")
+        name, equals, value = raw_entry.partition("=")
         name = name.strip(" \t")
-        value = value.strip(" \t")
-        if not equals or not name:
-            diagnostics.append(MetadataDiagnostic(line_index, f"malformed field '{value_text}'"))
-            continue
-        entries.append(MetadataEntry(name, value, line_index))
-        if name not in SECTION_FIELDS:
-            diagnostics.append(MetadataDiagnostic(line_index, f"unknown field '{name}'"))
-            continue
-        if name in DEPRECATED_METADATA_FIELDS:
-            continue
-        if name in seen_fields and seen_fields[name] != value:
-            diagnostics.append(
-                MetadataDiagnostic(
-                    line_index,
-                    f"conflicting values for field '{name}'",
-                )
-            )
-        else:
-            seen_fields[name] = value
-    if not body.strip(" \t"):
-        line_index = parts[0][1] if parts else 0
-        diagnostics.append(MetadataDiagnostic(line_index, "section metadata comment is empty"))
-    return fields, tuple(entries), tuple(diagnostics), body
+        if equals and name:
+            leading_space = len(match.group()) - len(raw_entry)
+            line_index = line_by_character[match.start() + leading_space]
+            entries.append(MetadataEntry(name, value.strip(" \t"), line_index))
+    return tuple(entries)
 
 
 def _trim(lines: Sequence[str]) -> tuple[str, ...]:

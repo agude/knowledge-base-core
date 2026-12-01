@@ -86,6 +86,34 @@ def test_replace_and_append_top_edit_the_lead(git_kb: Kb) -> None:
     assert "# Workflow\n\nNew lead.\n\nMore lead.\n\n## First\n" in path.read_text(encoding="utf-8")
 
 
+def test_replace_strips_markers_copied_from_read_and_preserves_fenced_examples(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    path.write_text(
+        ARTICLE.replace(
+            "## First\n",
+            "## First\n<!-- kb-section: status=current;\n  legacy=unknown -->\n",
+        ).replace(
+            "First body.\n",
+            "First body.\n\n```markdown\n<!-- kb-section: example -->\n```\n\n"
+            "### Child\n<!-- kb-section: status=current -->\nChild body.\n",
+        ),
+        encoding="utf-8",
+    )
+    locator = "knowledge/workflow.md#1"
+    read = git_kb("read", locator)
+    assert read.returncode == 0, read.stderr
+    replacement = read.stdout.partition("\n")[2]
+    assert "<!-- kb-section: status=current;" in replacement
+
+    result = git_kb("edit", "replace", locator, stdin=replacement)
+
+    assert result.returncode == 0, result.stderr
+    edited = path.read_text(encoding="utf-8")
+    assert edited.count("<!-- kb-section:") == 1
+    assert "```markdown\n<!-- kb-section: example -->\n```" in edited
+    assert "### Child\nChild body." in edited
+
+
 def test_a_missing_section_lists_the_articles_sections_and_writes_nothing(git_kb: Kb) -> None:
     path = _article(git_kb)
 

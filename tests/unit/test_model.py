@@ -456,7 +456,7 @@ def test_unclosed_fence_records_its_opening_line() -> None:
     assert heading_texts(document) == ["Section"]
 
 
-def test_metadata_comments_keep_spans_entries_and_syntax_diagnostics() -> None:
+def test_metadata_comments_keep_spans_and_entries_without_field_diagnostics() -> None:
     document = parse(
         "# Title\n"
         "<!-- kb-section: status=current -->\n"
@@ -478,24 +478,18 @@ def test_metadata_comments_keep_spans_entries_and_syntax_diagnostics() -> None:
         "effective",
         "colour",
     ]
-    messages = [diagnostic.message for diagnostic in document.metadata_diagnostics]
-    assert messages == [
-        "section metadata appears before the first section",
-        "conflicting values for field 'effective'",
-        "unknown field 'colour'",
-        "malformed field 'malformed'",
-    ]
+    assert document.metadata_diagnostics == ()
 
 
-def test_multiline_metadata_diagnostics_point_to_the_entry_line() -> None:
-    document = parse("## Section\n<!-- kb-section: effective=2026-01-01;\n    status: bad -->\n")
+def test_multiline_metadata_field_keeps_its_entry_line() -> None:
+    document = parse("## Section\n<!-- kb-section: effective=2026-01-01;\n    status=bad -->\n")
 
-    assert [
-        (diagnostic.line_index, diagnostic.message) for diagnostic in document.metadata_diagnostics
-    ] == [(2, "malformed field 'status: bad'")]
+    section = document.section("1")
+    assert section is not None
+    assert model.section_field_line(section, "status") == 3
 
 
-def test_misplaced_trailing_and_unclosed_metadata_are_diagnosed() -> None:
+def test_trailing_and_unclosed_metadata_are_diagnosed() -> None:
     document = parse(
         "# Title\n"
         "## One\n"
@@ -509,7 +503,6 @@ def test_misplaced_trailing_and_unclosed_metadata_are_diagnosed() -> None:
 
     messages = [diagnostic.message for diagnostic in document.metadata_diagnostics]
     assert messages == [
-        "section metadata appears after section content",
         "section metadata has trailing text",
         "section metadata comment is unclosed",
     ]
@@ -534,6 +527,6 @@ def test_unclosed_comment_does_not_hide_later_section_metadata() -> None:
     assert section.meta == {"effective": "2026-01-01"}
     assert document.scalar("effective", section) == "2026-01-01"
     assert any(
-        diagnostic.message == "section metadata appears before the first section"
+        diagnostic.message == "section metadata comment is unclosed"
         for diagnostic in document.metadata_diagnostics
     )

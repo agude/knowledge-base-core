@@ -48,6 +48,15 @@ def test_outline_without_a_title_has_no_title_line() -> None:
     assert locators.outline(UNTITLED) == ["x/plain.md#1 | One"]
 
 
+def test_slug_suffixes_account_for_headings_without_numbered_locators() -> None:
+    document = parse(
+        "x/doc.md",
+        "# Alpha\n\n#### Alpha-1\n\n```md\n## Alpha\n```\n\n## Alpha\n## Alpha-1\n",
+    )
+
+    assert locators.section_slugs(document) == {"1": "alpha-2", "2": "alpha-1-1"}
+
+
 def test_select_title_returns_the_title_or_nothing() -> None:
     selection = locators.select(DOC, "title")
     assert selection is not None

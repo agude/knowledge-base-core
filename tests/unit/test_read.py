@@ -41,7 +41,9 @@ def test_a_file_renders_outline_then_top(context: Context) -> None:
 
 def test_a_file_without_outline_or_top_prints_only_its_header(context: Context) -> None:
     (context.root / "knowledge" / "empty.md").write_text("", encoding="utf-8")
-    assert read.render(context, "knowledge/empty.md") == ("knowledge/empty.md | empty | unknown\n")
+    assert read.render(context, "knowledge/empty.md") == (
+        "knowledge/empty.md | empty | updated unknown\n"
+    )
 
 
 def test_a_file_outside_knowledge_has_no_status(context: Context) -> None:
@@ -54,7 +56,7 @@ def test_a_file_outside_knowledge_has_no_status(context: Context) -> None:
 def test_a_file_without_outline_but_with_top_has_no_leading_blank_line(context: Context) -> None:
     (context.root / "knowledge" / "bare.md").write_text("Only prose.\n", encoding="utf-8")
     assert read.render(context, "knowledge/bare.md") == (
-        "knowledge/bare.md | bare | unknown\nOnly prose.\n"
+        "knowledge/bare.md | bare | updated unknown\nOnly prose.\n"
     )
 
 
@@ -74,7 +76,7 @@ def test_a_file_without_a_title_uses_its_h1_as_the_heading(context: Context) -> 
 def test_a_top_fragment_without_any_heading_uses_the_file_name(context: Context) -> None:
     (context.root / "knowledge" / "plain.md").write_text("Words only.\n", encoding="utf-8")
     assert read.render(context, "knowledge/plain.md#top").splitlines()[0] == (
-        "knowledge/plain.md#top | plain | unknown"
+        "knowledge/plain.md#top | plain | updated unknown"
     )
 
 

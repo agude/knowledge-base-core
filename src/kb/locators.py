@@ -9,6 +9,8 @@ locator, selects the text it names, and formats the header line.
 """
 
 import re
+import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -16,6 +18,7 @@ from pathlib import PurePosixPath
 
 from kb.meta import ArticleMeta
 from kb.model import Document, Section
+from kb.model import heading as parse_heading
 
 NUMBERED = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
@@ -57,11 +60,50 @@ def lower_heading(heading: str) -> str:
     return heading.translate(_ASCII_LOWER)
 
 
-def heading_slug(heading: str) -> str:
-    """The ASCII GitHub-style slug of a heading, the form that Markdown heading anchors take."""
+def legacy_heading_slug(heading: str) -> str:
+    """The ASCII slug accepted in existing observation locators and local links."""
     slug = _NON_SLUG.sub("", lower_heading(heading))
     slug = _WHITESPACE.sub("-", slug)
     return _HYPHENS.sub("-", slug).strip("-")
+
+
+def heading_slug(heading: str) -> str:
+    """Convert heading text to a GitHub-style anchor before handling duplicates."""
+    return "".join(
+        character
+        for character in heading.lower()
+        if character in " -"
+        or unicodedata.category(character)[0] in "LM"
+        or unicodedata.category(character) in {"Nd", "Nl", "Pc"}
+    ).replace(" ", "-")
+
+
+def section_slugs(document: Document) -> dict[str, str]:
+    """Map numbered sections to unique heading anchors in document order."""
+    keys = {section.start: section.key for section in document.sections}
+    hidden = document.fenced_lines | {
+        index
+        for comment in document.metadata_comments
+        if comment.closed
+        for index in range(comment.span.start, comment.span.end)
+    }
+    occurrences: Counter[str] = Counter()
+    slugs: dict[str, str] = {}
+    for index in range(document.body_start, len(document.lines)):
+        if index in hidden:
+            continue
+        heading = parse_heading(document.lines[index])
+        if heading is None:
+            continue
+        base = heading_slug(heading[1])
+        anchor = base
+        while anchor in occurrences:
+            occurrences[base] += 1
+            anchor = f"{base}-{occurrences[base]}"
+        occurrences[anchor] = 0
+        if base and index in keys:
+            slugs[keys[index]] = anchor
+    return slugs
 
 
 def display_title(document: Document) -> str:
@@ -91,7 +133,8 @@ def select(document: Document, fragment: str) -> Selection | None:
     if section is None and document.path.startswith("observations/") and fragment:
         slug = lower_heading(fragment)
         section = next(
-            (item for item in document.sections if heading_slug(item.heading) == slug), None
+            (item for item in document.sections if legacy_heading_slug(item.heading) == slug),
+            None,
         )
     if section is None:
         return None
@@ -116,8 +159,10 @@ def article_header(document: Document, locator: str, heading: str, section: Sect
 
     if isinstance(value, date):
         status = f"{label} {value.isoformat()}"
+    elif value is None:
+        status = "updated unknown" if label == "updated" else "unknown"
     else:
-        status = "unknown" if value is None else "invalid"
+        status = "invalid"
     if article.conflict == "unresolved":
         status += ", conflict"
     if section is not None or locator.endswith("#top"):

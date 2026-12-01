@@ -189,21 +189,46 @@ def test_non_ascii_names_byte_order_marks_and_crlf_survive_stamping(
     assert (root / "knowledge/café.md").read_bytes() == expected
 
 
-def test_preexisting_findings_are_reported_and_do_not_block(
+def test_preexisting_warnings_are_summarized_and_reference_errors_are_listed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    old = "---\ntitle: Old\nupdated: 2026-10-20\n---\n# A\n# B\n"
+    legacy = ARTICLE.replace("\n---\n# Backups", "\nttl: 0\n---\n# Backups")
+    old = ARTICLE + "\n# Second H1\n\n[Broken](missing.md)\n"
     root = repo(
         tmp_path / "content",
-        {"knowledge/old.md": old.encode(), "knowledge/a.md": ARTICLE.encode()},
+        {
+            "knowledge/old.md": old.encode(),
+            "knowledge/a.md": ARTICLE.encode(),
+            **{f"knowledge/legacy-{index}.md": legacy.encode() for index in range(6)},
+        },
     )
-    stage_text(root, "knowledge/a.md", ARTICLE.replace("Nightly.", "Weekly."))
+    stage_text(root, "knowledge/a.md", legacy.replace("Nightly.", "Weekly."))
 
     assert hook.pre_commit(root, NOW) == 0
 
     err = capsys.readouterr().err
     assert "hook: Preexisting (not blocking): 1" in err
-    assert "knowledge/old.md:" in err
+    assert "knowledge/old.md:" in err and "link target: missing.md" in err
+    assert "second H1" not in err
+    assert "knowledge/a.md:4: warning: deprecated: front matter ttl" in err
+    assert "Preexisting findings in unchanged articles: 7 (run kb lint for details)" in err
+    assert len(err.splitlines()) == 5
+
+
+def test_unclosed_marker_and_broken_link_are_both_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = "knowledge/a.md"
+    root = repo(tmp_path / "content", {path: ARTICLE.encode()})
+    edited = ARTICLE + "<!-- kb-section: status=current\n[Broken](missing.md)\n"
+    stage_text(root, path, edited)
+
+    assert hook.pre_commit(root, NOW) == 1
+
+    err = capsys.readouterr().err
+    assert f"{path}:10: error: section metadata comment is unclosed" in err
+    assert f"{path}:11: error: missing local Markdown link target: missing.md" in err
+    assert (root / path).read_text(encoding="utf-8") == edited
 
 
 def test_deleting_an_article_that_an_unchanged_article_cites_is_refused(
