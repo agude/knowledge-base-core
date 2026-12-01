@@ -10,7 +10,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import corpus, curation, lint, locators, model, names, snapshot
+from kb import corpus, curation, lint, locators, model, names, snapshot, source_records
 from kb.link_index import LinkIndex
 
 ARTICLES = "knowledge"
@@ -164,11 +164,16 @@ def validate(
     Changed articles must decode as UTF-8. References are checked across all articles
     to find every citation to a removed target.
     """
+    changed_sources = source_records.changed_paths(
+        [(change.status, change.path, change.old_path) for change in changes]
+    )
     changed = frozenset(changed_articles(changes))
+    changed_publication = changed | changed_sources
     vanished = vanished_paths(changes)
     content = snapshot.Worktree(root) if content is None else content
     documents: dict[str, model.Document] = {}
     findings: list[lint.Finding] = []
+    findings.extend(_source_findings(root, changes, content, baseline))
     page_names: list[names.PageName] = []
     for relpath in sorted(set(content.markdown_files()) | changed):
         try:
@@ -199,7 +204,9 @@ def validate(
         previous_orphans = set(
             LinkIndex(root, content=baseline, documents=baseline_documents).orphans()
         )
-    verdict = classify(findings, changed, vanished, previously_invalid=previously_invalid)
+    verdict = classify(
+        findings, changed_publication, vanished, previously_invalid=previously_invalid
+    )
     if baseline is None and not changed and not any(is_article(path) for path in vanished):
         return verdict
     warnings = list(verdict.warnings)
@@ -210,6 +217,79 @@ def validate(
         else:
             warnings.append(finding)
     return Verdict(verdict.blocking, tuple(warnings), tuple(preexisting))
+
+
+def _source_findings(
+    root: Path,
+    changes: Sequence[Change],
+    content: snapshot.Content,
+    baseline: snapshot.Content | None,
+) -> list[lint.Finding]:
+    """Apply V5 to every existing source path affected by the publication."""
+    findings: list[lint.Finding] = []
+    for change in changes:
+        if change.status == "R" and change.old_path is not None:
+            path = change.old_path
+            status = "D"
+        elif change.path.startswith(f"{SOURCES}/") and change.status in {"M", "D", "T"}:
+            path = change.path
+            status = change.status
+        else:
+            continue
+        if not path.startswith(f"{SOURCES}/"):
+            continue
+        if baseline is None:
+            findings.append(
+                lint.Finding(path, 1, "error", "V5: cannot verify a source record without HEAD")
+            )
+            continue
+        if not _source_exists(root, baseline, path):
+            continue
+        previous = _source_bytes(root, baseline, path)
+        current = _source_bytes(root, content, path)
+        message: str | None
+        if previous is None:
+            message = (
+                "V5: existing source records cannot be deleted"
+                if status == "D"
+                else "V5: existing source records allow only adding superseded_by"
+            )
+        else:
+            message = source_records.immutable_change(status, previous, current)
+        if message is not None:
+            findings.append(lint.Finding(path, 1, "error", message))
+    return findings
+
+
+def _source_bytes(root: Path, content: snapshot.Content, path: str) -> bytes | None:
+    """Read a regular source file from a snapshot without following source symlinks."""
+    if isinstance(content, snapshot.GitFiles):
+        entry = content.files.get(path)
+        if entry is None or entry[0] not in {"100644", "100755"}:
+            return None
+        return entry[1]
+    target = root / path
+    current = root
+    for part in path.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return None
+    if not target.is_file():
+        return None
+    return target.read_bytes()
+
+
+def _source_exists(root: Path, content: snapshot.Content, path: str) -> bool:
+    """Whether a source path existed in the snapshot, including a symlink entry."""
+    if isinstance(content, snapshot.GitFiles):
+        return path in content.files
+    target = root / path
+    current = root
+    for part in path.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return False
+    return target.exists()
 
 
 def _read_documents(content: snapshot.Content) -> dict[str, model.Document]:
@@ -263,6 +343,11 @@ def render_message(
     if articles:
         lines.append("Articles changed:")
         lines.extend(f"- {change.path} ({_change_word(change)})" for change in articles)
+        lines.append("")
+    sources = [change for change in listed if change.path.startswith(f"{SOURCES}/")]
+    if sources:
+        lines.append("Source records changed:")
+        lines.extend(f"- {change.path} ({_change_word(change)})" for change in sources)
         lines.append("")
     if batch.questions:
         updated_questions = [change.path for change in listed if change.path in batch.questions]

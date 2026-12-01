@@ -1,6 +1,6 @@
 ---
 name: curate
-description: Curate pending knowledge-base observations or a named set of pages, validate the changes, and publish the batch.
+description: Curate pending observations, selected pages, and source records; validate changes and publish the batch.
 ---
 
 # Curate the knowledge base
@@ -37,11 +37,40 @@ Choose the `page` template for a lead and Related, or `project` to include
 Status, Open items, Decisions, and History. Replace the template placeholder
 with `kb edit replace ARTICLE#top`. The placeholder is a lint error that
 blocks both the content pre-commit hook and `kb curate finish`; `kb new`
-prints a reminder to replace it. If no pages
-changed, `kb curate finish` deletes the local manifest and closes the batch
-without publishing. Review lint findings as part of this check. Lint error
+prints a reminder to replace it. If no page or source record changed,
+`kb curate finish` deletes the local manifest and closes the batch without
+publishing. Review lint findings as part of this check. Lint error
 V4 lists pages that share a front matter title or alias, ignoring case and
 runs of whitespace.
+
+## Add and supersede source records
+
+Keep dated research and imported documents in `sources/`. Add a record to the
+open observation batch when it belongs to that work. Otherwise, start a page
+batch so `kb curate finish` commits it with the related page:
+
+```sh
+kb curate start --pages knowledge/AREA/page.md --title "Add research record"
+kb record add --title "Vendor guide" --date 2026-10-14 \
+  --origin "Vendor documentation" --file research.md
+kb record supersede sources/2026-10-01-vendor-guide.md \
+  sources/2026-10-14-vendor-guide.md
+kb curate finish
+```
+
+`record add` writes `title`, `date`, `origin`, and today's `synced` date in
+front matter. It reads the body from `--file PATH`; omit `--file`, pass
+`--file -`, or use a bare `-` to read standard input. The destination is
+`sources/DATE-slug.md` and must not exist. File and stdin text must be UTF-8;
+CRLF becomes LF. The writer scans supplied text for possible secrets.
+
+`record supersede OLD NEW` adds `superseded_by: sources/NEW.md` to OLD and
+`supersedes: sources/OLD.md` to NEW. Each argument may be a filename in
+`sources/` or a full content-relative path. NEW must have been added in the
+same batch. A committed record cannot be edited to add `supersedes`; after
+publication the only permitted change to an existing record is adding
+`superseded_by`. Never edit or delete an existing record. The hook enforces
+this rule as V5, and `kb curate finish` validates it before the batch commit.
 
 To move a named page, run `kb mv OLD NEW [--title NEW_TITLE]` with paths
 under `knowledge/`. The command updates incoming links in knowledge pages and
@@ -283,7 +312,9 @@ and pushes. It refuses pending work, interrupted archives, staged changes,
 and files outside the batch. Lint errors in changed articles and newly broken
 references in unchanged articles block publication. Finish lists warnings in
 changed articles and preexisting reference errors. It summarizes the remaining
-findings in unchanged articles. Run `kb lint --verbose` to see their details.
+findings in unchanged articles. V5 allows only adding `superseded_by` to an
+existing source record and refuses source record deletions or moves. Run
+`kb lint --verbose` to see lint details.
 If publication fails after the local commit,
 resolve the reported cause and run `kb sync` or repeat `kb curate finish RUN`;
 the repeat pushes the existing commit without creating another. Use

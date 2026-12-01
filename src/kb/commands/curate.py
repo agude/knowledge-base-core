@@ -771,7 +771,8 @@ def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Chan
                 in_page_scope = articles.is_page_path(path) and (
                     path in batch.pages or status == "A"
                 )
-                if in_page_scope or (status == "M" and path in batch.questions):
+                in_source_scope = path.startswith("sources/") and path.endswith(".md")
+                if in_page_scope or in_source_scope or (status == "M" and path in batch.questions):
                     changes.append(publish.Change(status, path))
                 else:
                     refused.append(path)

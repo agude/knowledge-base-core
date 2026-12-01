@@ -26,6 +26,7 @@ kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
 kb edit {replace,append,insert,move,remove,meta,extract,merge} ...
+kb record {add,supersede} ...
 kb mv OLD NEW [--title NEW_TITLE]
 kb rm PATH
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
@@ -223,6 +224,33 @@ publication.
 question move outside an open curation batch. Writers use the shared lock and wait
 according to `KB_LOCK_WAIT`,
 which is a non-negative number of seconds and defaults to 30.
+
+#### `kb record add` and `kb record supersede`
+
+```sh
+kb curate start --pages knowledge/AREA/page.md --title "Add research record"
+kb record add --title "Vendor guide" --date 2026-10-14 --origin "Vendor documentation" \
+  --file research.md
+kb record supersede sources/2026-10-01-vendor-guide.md sources/2026-10-14-vendor-guide.md
+kb curate finish
+```
+
+`record add` writes `sources/DATE-slug.md` with `title`, `date`, `origin`, and
+`synced` front matter. `synced` is today's date, as shown by `kb read` and
+`kb recall`. The body comes from `--file PATH`; omit `--file`, use `--file -`,
+or pass a bare `-` to read standard input. File and stdin text must be UTF-8;
+CRLF is normalized to LF. The command refuses an existing destination and
+scans supplied text for possible secrets.
+
+`record supersede OLD NEW` adds `superseded_by: sources/NEW.md` to OLD and
+`supersedes: sources/OLD.md` to NEW. OLD and NEW may be full `sources/` paths
+or filenames in that directory. NEW must be a record added in the same open
+batch. A committed record cannot receive `supersedes` because existing
+records are immutable after publication. The command changes the worktree;
+`kb curate finish` validates and commits the batch. Add records to an open
+observation batch when they belong to that work. Otherwise, start a page batch
+for the knowledge page associated with the research. Source records changed
+in a page batch are listed in the finish commit.
 
 #### `kb lint`
 
@@ -819,7 +847,12 @@ three-line script that calls this command by its absolute path. See
 [`kb setup`](#kb-setup).
 
 - A commit that stages no article, and no removal or move under `knowledge/`,
-  `sources/`, or an archive, exits at once without output.
+  `sources/`, or an archive, and no change under `sources/` or `questions/`,
+  exits at once without output.
+- Existing records under `sources/` are immutable. A commit may add only
+  `superseded_by` to an existing record's front matter. Body edits, other
+  metadata changes, deletions, and moves fail V5. New source records may be
+  added in a curation batch.
 - An article staged with unstaged worktree changes refuses the commit. Stage or
   discard the other changes first.
 - The hook validates the effective Git index, including a temporary index for

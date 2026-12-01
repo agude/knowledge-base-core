@@ -54,7 +54,16 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
     """Validate and stamp the staged change set for the commit Git is about to make."""
     changes = _staged_changes(root)
     articles = publish.changed_articles(changes)
-    if not articles and not publish.topology_change(changes):
+    if (
+        not articles
+        and not publish.topology_change(changes)
+        and not any(
+            publish.is_published(path)
+            for change in changes
+            for path in (change.path, change.old_path)
+            if path is not None
+        )
+    ):
         return 0
     content = snapshot.read_index(root)
     unstaged = _unstaged_articles(root, articles, content)

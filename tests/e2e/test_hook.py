@@ -11,6 +11,8 @@ from subprocess import CompletedProcess
 
 import pytest
 
+from kb import model
+
 from .harness import Kb, link_fixture_pages, make_subdirectory_kb, run_git
 
 TODAY = "2026-10-26"
@@ -72,6 +74,34 @@ def test_a_commit_without_knowledge_changes_passes_silently(git_kb: Kb) -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
+
+
+def test_v5_rejects_a_hand_commit_that_edits_an_existing_record_body(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "sources/vendor-guide.md"
+    original = _committed(git_kb, relpath)
+    _write(git_kb, relpath, original.replace("Copied from", "Edited from"))
+    run_git(git_kb.content, "add", "--", relpath)
+
+    result = _commit(git_kb, "Edit an immutable source record")
+
+    assert result.returncode == 1
+    assert f"hook: {relpath}:1: error: V5:" in result.stderr
+    assert "allow only adding superseded_by" in result.stderr
+
+
+def test_v5_allows_adding_only_superseded_by_to_an_existing_record(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "sources/vendor-guide.md"
+    original = _committed(git_kb, relpath)
+    updated = model.edit_front_matter(original, "superseded_by", "sources/new-record.md")
+    _write(git_kb, relpath, updated)
+    run_git(git_kb.content, "add", "--", relpath)
+
+    result = _commit(git_kb, "Supersede an existing source record")
+
+    assert result.returncode == 0, result.stderr
+    assert _committed(git_kb, relpath) == updated
 
 
 def test_a_commit_with_lint_warnings_succeeds_and_reports_them(git_kb: Kb) -> None:

@@ -1,11 +1,12 @@
 """Pure publication rules and the validation they classify."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from kb import curation, lint, publish, snapshot
+from kb import curation, lint, model, publish, snapshot
 
 ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
 
@@ -165,6 +166,118 @@ def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> 
     assert "article is not valid UTF-8" in [finding.message for finding in verdict.blocking]
 
 
+@pytest.mark.parametrize(
+    ("change", "current_files", "message"),
+    [
+        pytest.param(
+            publish.Change("M", "sources/record.md"),
+            lambda previous: {
+                "sources/record.md": ("100644", (previous + "Changed body.\n").encode())
+            },
+            "V5: existing source records allow only adding superseded_by",
+            id="body-edit",
+        ),
+        pytest.param(
+            publish.Change("M", "sources/record.md"),
+            lambda previous: {
+                "sources/record.md": (
+                    "100644",
+                    model.edit_front_matter(previous, "superseded_by", "sources/new.md").encode(),
+                )
+            },
+            None,
+            id="superseded-by-only",
+        ),
+        pytest.param(
+            publish.Change("D", "sources/record.md"),
+            lambda _previous: {},
+            "V5: existing source records cannot be deleted",
+            id="delete",
+        ),
+        pytest.param(
+            publish.Change("R", "sources/new.md", "sources/record.md"),
+            lambda previous: {"sources/new.md": ("100644", previous.encode())},
+            "V5: existing source records cannot be deleted",
+            id="rename",
+        ),
+        pytest.param(
+            publish.Change("A", "sources/new.md"),
+            lambda _previous: {"sources/new.md": ("100644", b"new record\n")},
+            None,
+            id="add",
+        ),
+    ],
+)
+def test_validate_enforces_v5_for_source_only_publications(
+    tmp_path: Path,
+    change: publish.Change,
+    current_files: Callable[[str], dict[str, tuple[str, bytes]]],
+    message: str | None,
+) -> None:
+    previous_text = "---\ntitle: Record\nsynced: 2026-10-01\n---\n\nOriginal body.\n"
+    previous = previous_text.encode()
+    baseline = snapshot.GitFiles(tmp_path, {"sources/record.md": ("100644", previous)})
+    current = snapshot.GitFiles(tmp_path, current_files(previous_text))
+
+    verdict = publish.validate(tmp_path, [change], content=current, baseline=baseline)
+
+    assert [finding.message for finding in verdict.blocking] == (
+        [] if message is None else [message]
+    )
+
+
+def test_validate_refuses_a_source_type_change(tmp_path: Path) -> None:
+    relpath = "sources/record.md"
+    baseline = snapshot.GitFiles(tmp_path, {relpath: ("120000", b"record-target.md")})
+    current = snapshot.GitFiles(
+        tmp_path,
+        {relpath: ("100644", b"---\ntitle: Record\n---\n\nBody.\n")},
+    )
+
+    verdict = publish.validate(
+        tmp_path,
+        [publish.Change("T", relpath)],
+        content=current,
+        baseline=baseline,
+    )
+
+    assert [finding.message for finding in verdict.blocking] == [
+        "V5: existing source records allow only adding superseded_by"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "current_files", "message"),
+    [
+        pytest.param(
+            publish.Change("M", "sources/linked.md"),
+            {"sources/linked.md": ("120000", b"other-target.md")},
+            "V5: existing source records allow only adding superseded_by",
+            id="edit-symlink",
+        ),
+        pytest.param(
+            publish.Change("D", "sources/linked.md"),
+            {},
+            "V5: existing source records cannot be deleted",
+            id="delete-symlink",
+        ),
+    ],
+)
+def test_validate_refuses_changes_to_existing_nonregular_sources(
+    tmp_path: Path,
+    change: publish.Change,
+    current_files: dict[str, tuple[str, bytes]],
+    message: str,
+) -> None:
+    relpath = "sources/linked.md"
+    baseline = snapshot.GitFiles(tmp_path, {relpath: ("120000", b"record-target.md")})
+    current = snapshot.GitFiles(tmp_path, current_files)
+
+    verdict = publish.validate(tmp_path, [change], content=current, baseline=baseline)
+
+    assert [finding.message for finding in verdict.blocking] == [message]
+
+
 def test_the_commit_message_lists_every_outcome_and_change_once(tmp_path: Path) -> None:
     complete = curation.begin_archive(
         curation.Member("one.md", "a" * 64, 3),
@@ -218,6 +331,9 @@ def test_the_commit_message_lists_every_outcome_and_change_once(tmp_path: Path) 
         "- knowledge/a.md (modified)\n"
         "- knowledge/new.md (added)\n"
         "- knowledge/old.md (deleted)\n"
+        "\n"
+        "Source records changed:\n"
+        "- sources/tool.md (added)\n"
         "\n"
         "Outcomes:\n"
         "- one.md: incorporated -> knowledge/a.md#second, knowledge/b.md\n"

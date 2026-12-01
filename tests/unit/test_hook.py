@@ -5,11 +5,13 @@ import shutil
 import stat
 import subprocess
 import sys
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
 import pytest
 
+from kb import publish, snapshot
 from kb.commands import hook
 from kb.context import Context
 from kb.errors import KbError
@@ -65,6 +67,33 @@ def test_a_commit_without_knowledge_changes_exits_silently(
     stage_text(root, "notes.txt", "note\n")
 
     assert hook.pre_commit(root, NOW) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_a_questions_only_commit_runs_publication_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = repo(tmp_path / "content", {"knowledge/a.md": ARTICLE.encode()})
+    (root / "questions/open").mkdir(parents=True)
+    stage_text(root, "questions/open/question.md", "Question content.\n")
+    seen: list[publish.Change] = []
+
+    def validate(
+        _root: Path,
+        changes: Sequence[publish.Change],
+        *,
+        content: snapshot.Content,
+        baseline: snapshot.Content | None,
+    ) -> publish.Verdict:
+        seen.extend(changes)
+        return publish.Verdict((), (), ())
+
+    monkeypatch.setattr(publish, "validate", validate)
+
+    assert hook.pre_commit(root, NOW) == 0
+    assert seen == [publish.Change("A", "questions/open/question.md")]
     assert capsys.readouterr().err == ""
 
 

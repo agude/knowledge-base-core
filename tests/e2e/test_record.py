@@ -1,0 +1,227 @@
+"""Source records are written in batches and published by curate finish."""
+
+import pytest
+
+from kb import model
+
+from .harness import Kb
+from .test_hook import _install_hook
+
+
+def _start(kb: Kb) -> str:
+    result = kb("curate", "start", "--pages", "knowledge/infra/backups.md")
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()[0].removeprefix("Created batch: ")
+
+
+def _ok(kb: Kb, *words: str, stdin: str | None = None) -> str:
+    result = kb(*words, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_add_reads_a_file_writes_synced_and_stays_in_the_batch(git_kb: Kb) -> None:
+    batch = _start(git_kb)
+    before = git_kb.git("rev-parse", "HEAD")
+    body_file = git_kb.home / "research.md"
+    body_file.write_bytes(b"Imported text.\r\n\r\n| A | B |\r\n| - | - |\r\n")
+
+    output = _ok(
+        git_kb,
+        "record",
+        "add",
+        "--title",
+        "Vendor guide",
+        "--date",
+        "2026-10-14",
+        "--origin",
+        "Vendor documentation",
+        "--file",
+        str(body_file),
+    )
+
+    relpath = "sources/2026-10-14-vendor-guide.md"
+    assert output == f"Added: {relpath}\n"
+    assert (git_kb.content / relpath).read_text(encoding="utf-8") == (
+        "---\n"
+        'title: "Vendor guide"\n'
+        "date: 2026-10-14\n"
+        'origin: "Vendor documentation"\n'
+        "synced: 2026-10-26\n"
+        "---\n"
+        "\n"
+        "Imported text.\n\n| A | B |\n| - | - |\n"
+    )
+    assert f"{relpath} | Vendor guide | source, synced 2026-10-26" in _ok(git_kb, "read", relpath)
+    assert git_kb.git("rev-parse", "HEAD") == before
+    assert git_kb.git("diff", "--cached", "--name-only") == ""
+    assert f"{relpath}" in git_kb.git("status", "--porcelain")
+    assert (git_kb.content / f"observations/batches/{batch}.json").is_file()
+
+
+@pytest.mark.parametrize("stdin_option", [(), ("-",), ("--file", "-")])
+def test_add_reads_stdin_and_refuses_existing_destination(
+    git_kb: Kb, stdin_option: tuple[str, ...]
+) -> None:
+    _start(git_kb)
+    output = _ok(
+        git_kb,
+        "record",
+        "add",
+        "--title",
+        "Research note",
+        "--date",
+        "2026-10-20",
+        "--origin",
+        "Test source",
+        *stdin_option,
+        stdin="Body from stdin.",
+    )
+    relpath = "sources/2026-10-20-research-note.md"
+    assert output == f"Added: {relpath}\n"
+    assert (git_kb.content / relpath).read_text(encoding="utf-8").endswith("Body from stdin.\n")
+
+    duplicate = git_kb(
+        "record",
+        "add",
+        "--title",
+        "Research note",
+        "--date",
+        "2026-10-20",
+        "--origin",
+        "Test source",
+        stdin="Other body.",
+    )
+    assert duplicate.returncode == 1
+    assert "path already exists" in duplicate.stderr
+
+
+def test_supersede_commits_old_record_metadata_and_new_record_backlink(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    old_path = git_kb.content / "sources/vendor-guide.md"
+    old_before = old_path.read_text(encoding="utf-8")
+    run = _start(git_kb)
+    added = _ok(
+        git_kb,
+        "record",
+        "add",
+        "--title",
+        "Vendor guide 2026",
+        "--date",
+        "2026-10-14",
+        "--origin",
+        "Vendor documentation",
+        stdin="Updated instructions.\n",
+    )
+    new_path = added.removeprefix("Added: ").strip()
+
+    assert _ok(git_kb, "record", "supersede", "vendor-guide.md", new_path) == (
+        f"Superseded: sources/vendor-guide.md -> {new_path}\n"
+    )
+    assert git_kb.git("show", "HEAD:sources/vendor-guide.md") == old_before
+    assert old_path.read_text(encoding="utf-8") == model.edit_front_matter(
+        old_before, "superseded_by", new_path
+    )
+    assert "supersedes: sources/vendor-guide.md" in (git_kb.content / new_path).read_text(
+        encoding="utf-8"
+    )
+
+    result = git_kb("curate", "finish", run, "--no-push")
+
+    assert result.returncode == 0, result.stderr
+    assert "Committed locally" in result.stdout
+    assert git_kb.git("show", "HEAD:sources/vendor-guide.md") == old_path.read_text(
+        encoding="utf-8"
+    )
+    assert "- sources/vendor-guide.md (modified)" in git_kb.git("log", "-1", "--format=%B")
+    assert git_kb.git("status", "--porcelain") == ""
+
+
+def test_supersede_refuses_a_new_record_that_is_not_added_in_the_batch(git_kb: Kb) -> None:
+    other = git_kb.content / "sources/other.md"
+    other.write_text(
+        "---\ntitle: Other\nsynced: 2026-10-01\n---\n\nOther record.\n",
+        encoding="utf-8",
+    )
+    git_kb.git("add", "--", "sources/other.md")
+    git_kb.git("commit", "-qm", "Add another source record")
+    _start(git_kb)
+    result = git_kb("record", "supersede", "sources/vendor-guide.md", "sources/other.md")
+
+    assert result.returncode == 1
+    assert "NEW must be added in the same batch" in result.stderr
+
+
+def test_record_requires_open_batch_and_valid_date(git_kb: Kb) -> None:
+    no_batch = git_kb(
+        "record",
+        "add",
+        "--title",
+        "Research",
+        "--date",
+        "2026-02-28",
+        "--origin",
+        "Source",
+        stdin="Body.",
+    )
+    assert no_batch.returncode == 1
+    assert "start a batch with kb curate start --pages PATH..." in no_batch.stderr
+
+    result = git_kb(
+        "record",
+        "add",
+        "--title",
+        "Research",
+        "--date",
+        "2026-02-30",
+        "--origin",
+        "Source",
+        stdin="Body.",
+    )
+    assert result.returncode == 1
+    assert "valid YYYY-MM-DD date" in result.stderr
+
+    _start(git_kb)
+    invalid = git_kb(
+        "record",
+        "add",
+        "--title",
+        "Research",
+        "--date",
+        "2026-02-30",
+        "--origin",
+        "Source",
+        stdin="Body.",
+    )
+    assert invalid.returncode == 1
+    assert "valid YYYY-MM-DD date" in invalid.stderr
+    assert not list((git_kb.content / "sources").glob("2026-02-30-*.md"))
+
+
+def test_record_paths_never_escape_sources(git_kb: Kb) -> None:
+    _start(git_kb)
+    result = git_kb("record", "supersede", "../knowledge/infra/backups.md", "new.md")
+
+    assert result.returncode == 1
+    assert "expected a record path under sources/" in result.stderr
+
+
+def test_record_scans_supplied_text_before_writing(git_kb: Kb) -> None:
+    _start(git_kb)
+    secret = 'password = "hunter2hunter2"'
+
+    result = git_kb(
+        "record",
+        "add",
+        "--title",
+        "Research",
+        "--date",
+        "2026-10-27",
+        "--origin",
+        "Test source",
+        stdin=secret,
+    )
+
+    assert result.returncode == 1
+    assert "possible secret" in result.stderr
+    assert not (git_kb.content / "sources/2026-10-27-research.md").exists()
