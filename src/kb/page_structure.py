@@ -48,6 +48,31 @@ class Restructure:
     extracted_root: int | None = None
     merged_lead: int | None = None
 
+    def question_target_map(self) -> dict[str, dict[str, str]]:
+        """Map moved heading slugs to their new content-relative question targets."""
+        documents = {
+            block.document.path: block.document
+            for layout in self.layouts.values()
+            for block in layout.blocks
+        }
+        documents[self.source.path] = self.source
+        mapping = self._retargeted_headings(documents)
+        result: dict[str, dict[str, str]] = {}
+        for old_path, fragments in mapping.items():
+            for old_fragment, destination in fragments.items():
+                if old_fragment is None:
+                    continue
+                fragment = destination.fragment
+                if fragment is None:
+                    layout = self.layouts[destination.path]
+                    document = model.parse(destination.path, layout.text())
+                    if not document.h1_positions:
+                        continue
+                    fragment = locators.heading_anchors(document).get(document.h1_positions[0], "")
+                if fragment:
+                    result.setdefault(old_path, {})[old_fragment] = f"{destination.path}#{fragment}"
+        return result
+
     def edits(self, root: Path) -> list[tuple[str, str]]:
         """Return changed page texts, including all rewritten inbound links."""
         content = snapshot.Worktree(root)

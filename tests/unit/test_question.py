@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from kb import question
+from kb import model, question
 
 WHEN = datetime(2026, 10, 26, 12, 0, 5, tzinfo=UTC)
 
@@ -50,3 +50,67 @@ def test_scan_text_maps_findings_to_title_context_and_body_lines() -> None:
 def test_the_blank_separator_is_not_a_supplied_field() -> None:
     with pytest.raises(ValueError, match="holds no agent text"):
         question.location(3)
+
+
+def test_conflict_rendering_round_trips_claim_text_and_source() -> None:
+    claims = (
+        question.Claim('The owner is "A" = B.', "sources/owners.md#1"),
+        question.Claim("The owner is C.", "observations/archived/owner.md#2"),
+    )
+    text = question.render(
+        "Who owns it?",
+        "knowledge/home/x.md",
+        "The current page says A.",
+        "/work",
+        "host",
+        WHEN,
+        target="knowledge/home/x.md#status",
+        claims=claims,
+    )
+
+    document = model.parse("questions/open/conflict.md", text)
+
+    assert document.scalar("kind") == "conflict"
+    assert document.scalar("target") == "knowledge/home/x.md#status"
+    assert question.read_claims(document) == claims
+    assert '"The owner is \\"A\\" = B."' in text
+    assert '"source": "sources/owners.md#1"' in text
+
+
+@pytest.mark.parametrize(
+    ("entry", "valid"),
+    [
+        pytest.param('{"text": "First", "source": "sources/a.md"}', True, id="object"),
+        pytest.param('{"text": "", "source": "sources/a.md"}', False, id="blank-text"),
+        pytest.param('{"text": "First", "source": ""}', False, id="blank-source"),
+        pytest.param('{"text": "First"}', False, id="missing-source"),
+        pytest.param("plain claim", False, id="not-an-object"),
+    ],
+)
+def test_claim_entries_require_text_and_source(entry: str, valid: bool) -> None:
+    document = model.parse("question.md", f"---\nclaims:\n  - {entry}\n---\n")
+
+    if valid:
+        assert question.read_claims(document) == (question.Claim("First", "sources/a.md"),)
+    else:
+        with pytest.raises(question.InvalidClaims):
+            question.read_claims(document)
+
+
+def test_conflict_secret_scan_maps_each_claim_field() -> None:
+    claims = (question.Claim("Claim text", "sources/evidence.md"),)
+    scanned = question.scan_text(
+        "Title", "knowledge/home", "Body", target="knowledge/home/x.md#status", claims=claims
+    )
+    labels = question.scan_labels("knowledge/home/x.md#status", claims)
+
+    assert scanned == (
+        "title: Title\ncontext: knowledge/home\ntarget: knowledge/home/x.md#status\n"
+        "claim 1 text: Claim text\nclaim 1 source: sources/evidence.md\n\nBody\n"
+    )
+    assert question.location(4, labels) == "at claim 1 text"
+    assert question.location(5, labels) == "at claim 1 source"
+    assert question.refusal_lines([("Private Key", 4)], labels) == [
+        "gap: refused: possible secret (Private Key) at claim 1 text",
+        question.REMOVE,
+    ]

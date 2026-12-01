@@ -16,7 +16,7 @@ REGULAR_MODES = frozenset({"100644", "100755"})
 class Content(Protocol):
     """The file operations needed by publication validation."""
 
-    def markdown_files(self) -> list[str]: ...
+    def markdown_files(self, under: str = "knowledge") -> list[str]: ...
     def resolve(self, path: str) -> str: ...
     def is_file(self, path: str) -> bool: ...
     def read_bytes(self, path: str) -> bytes: ...
@@ -29,8 +29,8 @@ class Worktree:
 
     root: Path
 
-    def markdown_files(self) -> list[str]:
-        return corpus.markdown_files(self.root, "knowledge")
+    def markdown_files(self, under: str = "knowledge") -> list[str]:
+        return corpus.markdown_files(self.root, under)
 
     def resolve(self, path: str) -> str:
         return (self.root / path).resolve().relative_to(self.root).as_posix()
@@ -64,11 +64,12 @@ class GitFiles:
     root: Path
     files: Mapping[str, tuple[str, bytes]]
 
-    def markdown_files(self) -> list[str]:
+    def markdown_files(self, under: str = "knowledge") -> list[str]:
+        prefix = "" if under in {"", "."} else under.rstrip("/") + "/"
         return sorted(
             path
             for path in self.files
-            if path.startswith("knowledge/")
+            if (not prefix or path.startswith(prefix))
             and path.endswith(".md")
             and not any(part.startswith(".") for part in PurePosixPath(path).parts)
         )

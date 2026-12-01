@@ -1,11 +1,12 @@
 """Unit tests for article structure and metadata checks."""
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from kb import lint, model
+from kb import lint, model, question
 
 
 def inspect(text: str) -> list[tuple[int, str, str]]:
@@ -32,12 +33,222 @@ def v8_findings(body: str) -> list[tuple[int, str]]:
     ]
 
 
+def _write(root: Path, path: str, text: str, *, crlf: bool = False) -> None:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = text.replace("\n", "\r\n") if crlf else text
+    target.write_bytes(data.encode("utf-8"))
+
+
+def _conflict_text(target: str, sources: tuple[str, str]) -> str:
+    return question.render(
+        "Disputed owner",
+        "knowledge/home",
+        "The owner is not settled.",
+        "/work",
+        "host",
+        datetime(2026, 10, 26, 12, tzinfo=UTC),
+        target=target,
+        claims=(question.Claim("Owner A", sources[0]), question.Claim("Owner B", sources[1])),
+    )
+
+
 @pytest.mark.parametrize("path", ["sources/receipt.md", "questions/resolved/q.md"])
 def test_historical_records_can_contain_dangling_links(tmp_path: Path, path: str) -> None:
     knowledge = "../" * len(Path(path).parent.parts) + "knowledge"
     document = model.parse(path, f"[Old page]({knowledge}/moved.md#1)\n")
 
     assert lint.reference_findings(tmp_path, document, {}) == []
+
+
+@pytest.mark.parametrize(
+    ("article", "slug", "valid", "crlf"),
+    [
+        pytest.param("# Home\n\n## Status\n\nCurrent.\n", "status", True, False, id="h2"),
+        pytest.param("# Home\n\n### Status\n\nCurrent.\n", "status", True, False, id="h3"),
+        pytest.param(
+            "# Home\n\n## Status e.g. NAS\n\nCurrent.\n",
+            "status-eg-nas",
+            True,
+            False,
+            id="abbreviation",
+        ),
+        pytest.param(
+            "# Home\n\n```md\n## Status\n```\n",
+            "status",
+            False,
+            False,
+            id="fenced-code",
+        ),
+        pytest.param("# Home\n\n- ## Status\n", "status", False, False, id="list"),
+        pytest.param(
+            "# Home\n\n- Parent\n  - ## Status\n", "status", False, False, id="nested-list"
+        ),
+        pytest.param(
+            "# Home\n\n| ## Status |\n|---|\n| Current |\n",
+            "status",
+            False,
+            False,
+            id="table",
+        ),
+        pytest.param(
+            "# Home\n\n## Status\n\nCurrent.\n",
+            "status",
+            True,
+            True,
+            id="crlf",
+        ),
+    ],
+)
+def test_conflict_targets_must_resolve_to_a_markdown_heading(
+    tmp_path: Path, article: str, slug: str, valid: bool, crlf: bool
+) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", article, crlf=crlf)
+    _write(root, "sources/evidence.md", "# Evidence\n\n## Detail\n\nPrimary source.\n")
+    _write(root, "observations/archived/owner.md", "# Archived observation\n\nOwner B.\n")
+    _write(
+        root,
+        "questions/open/conflict.md",
+        _conflict_text(
+            f"knowledge/home/x.md#{slug}",
+            ("sources/evidence.md#1", "observations/archived/owner.md"),
+        ),
+    )
+
+    findings = lint.question_findings(root)
+
+    if valid:
+        assert findings == []
+    else:
+        assert any("no heading slug" in finding.message for finding in findings)
+
+
+@pytest.mark.parametrize(
+    ("context", "expected"),
+    [
+        pytest.param("knowledge/home", None, id="directory"),
+        pytest.param("knowledge/home/x.md", None, id="article"),
+        pytest.param("sources/evidence.md", None, id="source-record"),
+        pytest.param("knowledge", None, id="empty-area-root"),
+        pytest.param("knowledge/missing", "context does not resolve", id="missing"),
+        pytest.param("../outside", "context does not resolve", id="traversal"),
+    ],
+)
+def test_open_question_context_paths_must_resolve(
+    tmp_path: Path, context: str, expected: str | None
+) -> None:
+    root = tmp_path / "content"
+    if context in {"knowledge/home", "knowledge/home/x.md"}:
+        _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
+    if context == "sources/evidence.md":
+        _write(root, "sources/evidence.md", "# Evidence\n")
+    _write(
+        root, "questions/open/gap.md", f"---\ntitle: Question\ncontext: {context}\n---\n\nWhy?\n"
+    )
+
+    findings = lint.question_findings(root)
+
+    if expected is None:
+        assert findings == []
+    else:
+        assert any(expected in finding.message for finding in findings)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [pytest.param("kind: proposal", id="unknown"), pytest.param("kind:\n  - gap", id="list")],
+)
+def test_open_question_kind_must_be_gap_or_conflict(tmp_path: Path, field: str) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
+    _write(
+        root,
+        "questions/open/gap.md",
+        f"---\ntitle: Question\ncontext: knowledge/home\n{field}\n---\n\nWhy?\n",
+    )
+
+    findings = lint.question_findings(root)
+
+    assert any("V6: unknown question kind" in finding.message for finding in findings)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param("knowledge/missing.md#status", id="missing-article"),
+        pytest.param("sources/evidence.md#evidence", id="wrong-area"),
+        pytest.param("knowledge/home/x.md", id="missing-fragment"),
+    ],
+)
+def test_conflict_target_paths_and_fragments_must_resolve(tmp_path: Path, target: str) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
+    _write(root, "sources/evidence.md", "# Evidence\n")
+    _write(root, "sources/claim-a.md", "# Evidence\n")
+    _write(root, "observations/archived/owner.md", "# Archived owner\n")
+    _write(
+        root,
+        "questions/open/conflict.md",
+        _conflict_text(target, ("sources/claim-a.md", "observations/archived/owner.md")),
+    )
+
+    findings = lint.question_findings(root)
+
+    assert any("V6: conflict target" in finding.message for finding in findings)
+
+
+def test_conflict_question_requires_at_least_two_claims(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
+    _write(root, "sources/claim-a.md", "# Evidence\n")
+    _write(
+        root,
+        "questions/open/conflict.md",
+        question.render(
+            "Disputed owner",
+            "knowledge/home",
+            "The owner is not settled.",
+            "/work",
+            "host",
+            datetime(2026, 10, 26, 12, tzinfo=UTC),
+            target="knowledge/home/x.md#status",
+            claims=(question.Claim("Owner A", "sources/claim-a.md"),),
+        ),
+    )
+
+    findings = lint.question_findings(root)
+
+    assert any("V6: conflict question needs at least two claims" in f.message for f in findings)
+
+
+@pytest.mark.parametrize(
+    ("source", "valid"),
+    [
+        pytest.param("sources/evidence.md#1", True, id="source-section"),
+        pytest.param("observations/archived/owner.md", True, id="archived-observation"),
+        pytest.param("sources/missing.md", False, id="missing-record"),
+        pytest.param("observations/pending/owner.md", False, id="pending-observation"),
+        pytest.param("sources/evidence.md#missing", False, id="missing-source-fragment"),
+    ],
+)
+def test_conflict_claim_sources_must_resolve(tmp_path: Path, source: str, valid: bool) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
+    _write(root, "sources/evidence.md", "# Evidence\n\n## Detail\n\nPrimary source.\n")
+    _write(root, "observations/archived/owner.md", "# Archived observation\n\nOwner B.\n")
+    _write(
+        root,
+        "questions/open/conflict.md",
+        _conflict_text("knowledge/home/x.md#status", (source, "observations/archived/owner.md")),
+    )
+
+    findings = lint.question_findings(root)
+
+    if valid:
+        assert findings == []
+    else:
+        assert any("claim source" in finding.message for finding in findings)
 
 
 @pytest.mark.parametrize(

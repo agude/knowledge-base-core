@@ -1,8 +1,11 @@
 """The question file: validation, serialization, and secret-refusal messages."""
 
+import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 from typing import Literal
 
 from kb import corpus, model, observation
@@ -11,9 +14,57 @@ REMOVE = "gap: remove or redact it, then run kb gap again"
 RESOLVE_REMOVE = "resolve: remove or redact it, then run kb resolve again"
 
 
-def render(title: str, context: str, body: str, project: str, host: str, when: datetime) -> str:
+@dataclass(frozen=True)
+class Claim:
+    """One disputed value and the locator that supports it."""
+
+    text: str
+    source: str
+
+
+class InvalidClaims(ValueError):
+    """A question's claims field does not contain text/source entries."""
+
+
+def kind(document: model.Document) -> str:
+    """The question kind, with questions written before the field treated as gaps."""
+    return document.scalar("kind") or "gap"
+
+
+def disputed_index(
+    root: Path,
+    *,
+    paths: Sequence[str] | None = None,
+    documents: corpus.Documents | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Index open conflicts by target, reusing a caller's parsed-document cache when supplied."""
+    question_paths = corpus.markdown_files(root, "questions/open") if paths is None else paths
+    found: dict[str, list[str]] = {}
+    for question_path in question_paths:
+        if documents is None:
+            raw = (root / question_path).read_bytes()
+            document = model.parse_front_matter(question_path, corpus.decode_text(raw))
+        else:
+            document = documents.read(question_path)
+        target = document.scalar("target")
+        if kind(document) == "conflict" and target is not None and document.title:
+            found.setdefault(target, []).append(document.title)
+    return {target: tuple(titles) for target, titles in found.items()}
+
+
+def render(
+    title: str,
+    context: str,
+    body: str,
+    project: str,
+    host: str,
+    when: datetime,
+    *,
+    target: str | None = None,
+    claims: Sequence[Claim] = (),
+) -> str:
     """The question bytes, with the supplied context and observe-style attribution."""
-    return (
+    fields = (
         "---\n"
         f'title: "{observation.escape(title)}"\n'
         f'context: "{observation.escape(context)}"\n'
@@ -21,33 +72,99 @@ def render(title: str, context: str, body: str, project: str, host: str, when: d
         f'project: "{observation.escape(project)}"\n'
         f'host: "{observation.escape(host)}"\n'
         f"created: {observation.created_text(when)}\n"
-        "---\n"
-        "\n"
-        f"{body}\n"
     )
+    if target is not None:
+        fields += "kind: conflict\n"
+        fields += f'target: "{observation.escape(target)}"\n'
+        fields += "claims:\n"
+        fields += "".join(
+            "  - "
+            + json.dumps(
+                {"text": claim.text, "source": claim.source},
+                ensure_ascii=False,
+                separators=(",", ": "),
+            )
+            + "\n"
+            for claim in claims
+        )
+    return f"{fields}---\n\n{body}\n"
 
 
-def scan_text(title: str, context: str, body: str) -> str:
-    """The title, context, and body in the line layout used by the secrets scanner."""
-    return f"title: {title}\ncontext: {context}\n\n{body}\n"
+def read_claims(document: model.Document) -> tuple[Claim, ...]:
+    """Read the YAML flow-mapping entries stored in a conflict's claims list."""
+    value = document.front.get("claims")
+    if value is None or value == "":
+        return ()
+    if not isinstance(value, tuple):
+        raise InvalidClaims("claims must be a list")
+    claims = []
+    for item in value:
+        try:
+            parsed = json.loads(item)
+        except json.JSONDecodeError as error:
+            raise InvalidClaims("each claim must contain text and source") from error
+        if (
+            not isinstance(parsed, dict)
+            or set(parsed) != {"text", "source"}
+            or not isinstance(parsed["text"], str)
+            or not isinstance(parsed["source"], str)
+            or not parsed["text"].strip()
+            or not parsed["source"].strip()
+        ):
+            raise InvalidClaims("each claim must contain nonblank text and source")
+        claims.append(Claim(parsed["text"], parsed["source"]))
+    return tuple(claims)
 
 
-def refusal_lines(findings: Sequence[tuple[str, int]]) -> list[str]:
+def scan_text(
+    title: str,
+    context: str,
+    body: str,
+    *,
+    target: str | None = None,
+    claims: Sequence[Claim] = (),
+) -> str:
+    """The supplied question fields in the line layout used by the secrets scanner."""
+    fields = [("title", title), ("context", context)]
+    if target is not None:
+        fields.append(("target", target))
+        for index, claim in enumerate(claims, start=1):
+            fields.extend(
+                ((f"claim {index} text", claim.text), (f"claim {index} source", claim.source))
+            )
+    text = "\n".join(f"{label}: {value}" for label, value in fields)
+    return f"{text}\n\n{body}\n"
+
+
+def scan_labels(target: str | None, claims: Sequence[Claim]) -> tuple[str, ...]:
+    """The supplied field labels before the blank line in scan_text."""
+    labels = ["title", "context"]
+    if target is not None:
+        labels.append("target")
+        for index in range(1, len(claims) + 1):
+            labels.extend((f"claim {index} text", f"claim {index} source"))
+    return tuple(labels)
+
+
+def refusal_lines(
+    findings: Sequence[tuple[str, int]], fields: Sequence[str] = ("title", "context")
+) -> list[str]:
     """Secret refusal messages that identify a field without printing its contents."""
     return [
-        *[f"gap: refused: possible secret ({kind}) {location(line)}" for kind, line in findings],
+        *[
+            f"gap: refused: possible secret ({kind}) {location(line, fields)}"
+            for kind, line in findings
+        ],
         REMOVE,
     ]
 
 
-def location(scan_line: int) -> str:
+def location(scan_line: int, fields: Sequence[str] = ("title", "context")) -> str:
     """The supplied field containing a finding in scan_text's line layout."""
-    if scan_line == 1:
-        return "at title"
-    if scan_line == 2:
-        return "at context"
-    if scan_line >= 4:
-        return f"at body line {scan_line - 3}"
+    if 1 <= scan_line <= len(fields):
+        return f"at {fields[scan_line - 1]}"
+    if scan_line >= len(fields) + 2:
+        return f"at body line {scan_line - len(fields) - 1}"
     raise ValueError(f"scan line {scan_line} holds no agent text")
 
 

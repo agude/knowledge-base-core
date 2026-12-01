@@ -57,7 +57,16 @@ def test_move_updates_relative_links_and_question_context_in_one_batch(git_kb: K
             "`[example](../user/finances.md#budget)`\n",
         ),
     )
-    question = _write(kb, OPEN, f'---\ntitle: Open\ncontext: "{OLD}"\n---\n\nBody.\n')
+    question = _write(
+        kb,
+        OPEN,
+        f'---\ntitle: Open\ncontext: "{OLD}"\nkind: conflict\n'
+        f'target: "{OLD}#budget"\nclaims:\n'
+        '  - {"text": "First", "source": "sources/vendor-guide.md"}\n'
+        '  - {"text": "Second", '
+        '"source": "observations/archived/20260615T083000-9a8b7c6d.md"}\n'
+        "---\n\nBody.\n",
+    )
     shorthand = _write(kb, "questions/open/second.md", '---\ncontext: "./user/finances.md"\n---\n')
     resolved = _write(kb, RESOLVED, f'---\ncontext: "{OLD}"\n---\n\n[Old](../../{OLD})\n')
     source = _write(kb, SOURCE, f"[Old](../{OLD})\n")
@@ -86,7 +95,8 @@ def test_move_updates_relative_links_and_question_context_in_one_batch(git_kb: K
     assert ">   ../money/finances.md#budget\n> )" in inbound.read_text()
     assert '[Other](<../money/finances.md#budget> "Title")' in inbound.read_text()
     assert "`[example](../user/finances.md#budget)`" in inbound.read_text()
-    assert question.read_text() == f'---\ntitle: Open\ncontext: "{NEW}"\n---\n\nBody.\n'
+    assert f'context: "{NEW}"' in question.read_text()
+    assert f'target: "{NEW}#budget"' in question.read_text()
     assert shorthand.read_text() == f'---\ncontext: "{NEW}"\n---\n'
     assert {file: file.read_bytes() for file in exempt} == exempt
     assert f"{NEW}#title" in _ok(kb, "read", "Finances")

@@ -248,6 +248,14 @@ def _extract(
     )
     edits = _structure_edits(root, plan, created=destination)
     questions = page_move.questions_with_context(root, source.relpath, "edit")
+    question_changes = page_move.question_edits(
+        root,
+        source.relpath,
+        destination,
+        "edit",
+        rewrite_context=False,
+        target_mappings=plan.question_target_map(),
+    )
     page_move.apply_batch(
         root,
         directory,
@@ -256,6 +264,7 @@ def _extract(
         edits,
         "edit",
         created=destination,
+        questions=question_changes,
     )
     report = [f"Extracted: {source.relpath}#{section.key} -> {destination}"]
     if summary == lint.EXTRACT_PLACEHOLDER:
@@ -291,7 +300,13 @@ def _merge(
     _scan(directory, "edit", (source_path, target_path, under or ""))
     plan = page_structure.merge(document, source.text, destination, target.text, section)
     edits = _structure_edits(root, plan, destination=destination)
-    questions = page_move.question_edits(root, source.relpath, target.relpath, "edit")
+    questions = page_move.question_edits(
+        root,
+        source.relpath,
+        target.relpath,
+        "edit",
+        target_mappings=plan.question_target_map(),
+    )
     page_move.apply_batch(
         root,
         directory,

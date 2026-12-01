@@ -56,7 +56,7 @@ def test_each_skill_names_only_registered_commands_and_options(name: str) -> Non
         module = importlib.import_module(command.run.__module__)
         for value in vars(module).values():
             if isinstance(value, args.Spec):
-                registered_options.update(value.valued | value.switches)
+                registered_options.update(value.valued | value.switches | value.repeated)
 
     assert commands <= registered_commands, sorted(commands - registered_commands)
     assert options <= registered_options, sorted(options - registered_options)

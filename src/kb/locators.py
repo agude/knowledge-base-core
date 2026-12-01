@@ -166,6 +166,38 @@ def select(document: Document, fragment: str) -> Selection | None:
     return Selection(section.heading, document.section_lines(section), section)
 
 
+def select_heading_slug(document: Document, fragment: str) -> Selection | None:
+    """Select the block beginning at a GitHub heading slug, including H1 and H4-H6."""
+    anchors = heading_anchors(document)
+    start = next((line for line, anchor in anchors.items() if anchor == fragment), None)
+    if start is None:
+        return None
+    parsed = parse_heading(document.lines[start])
+    if parsed is None:
+        return None
+    level, heading = parsed
+    section = next((item for item in document.sections if item.start == start), None)
+    if section is not None:
+        return Selection(heading, document.section_lines(section), section)
+    if level == 1:
+        return Selection(heading, document.top_lines(), None)
+
+    end = len(document.lines)
+    for line in sorted(document.heading_lines):
+        if line <= start:
+            continue
+        following = parse_heading(document.lines[line])
+        if following is not None and following[0] <= level:
+            end = line
+            break
+    lines = list(document.lines[start:end])
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return Selection(heading, tuple(lines), None)
+
+
 def header(locator: str, heading: str, status: str | None) -> str:
     """The line before a block: locator, heading, and, for curated files, status."""
     parts = [locator, heading]
@@ -195,8 +227,6 @@ def article_header(document: Document, locator: str, heading: str, section: Sect
             if value_text:
                 status += f" | {field} {value_text}"
         status += supersession(document)
-    if article.conflict == "unresolved":
-        status += ", conflict"
     if section is not None or locator.endswith("#top"):
         oldest = document.oldest_as_of(section)
         if oldest is not None:

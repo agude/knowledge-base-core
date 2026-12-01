@@ -158,7 +158,18 @@ def test_merge_nests_sections_preserves_colliding_notes_and_commits_question_con
         "[Page](operations.md) [Top](operations.md#top).\n",
     )
     question = kb.content / QUESTION
-    question.write_text(question.read_text().replace("context: infra", f"context: {SOURCE}"))
+    question_text = question.read_text().replace("context: infra", f"context: {SOURCE}")
+    question_text = question_text.replace(
+        "source: curator\n",
+        "source: curator\n"
+        "kind: conflict\n"
+        f'target: "{SOURCE}#summary"\n'
+        "claims:\n"
+        '  - {"text": "First value", "source": "sources/vendor-guide.md#1"}\n'
+        '  - {"text": "Second value", '
+        '"source": "observations/archived/20260615T083000-9a8b7c6d.md"}\n',
+    )
+    question.write_text(question_text)
     base = _start(kb, SOURCE, DESTINATION)
 
     _ok(kb, "edit", "merge", SOURCE, DESTINATION, "--under", "Summary")
@@ -177,6 +188,7 @@ def test_merge_nests_sections_preserves_colliding_notes_and_commits_question_con
     assert "[Old](team/details.md?view=full#summary-1)" in index
     assert "[Page](team/details.md#operations) [Top](team/details.md#operations)" in index
     assert f'context: "{DESTINATION}"' in question.read_text()
+    assert f'target: "{DESTINATION}#summary-1"' in question.read_text()
     assert kb.git("rev-parse", "HEAD") == base
     assert "0 errors" in _ok(kb, "lint", DESTINATION, INDEX)
     _ok(kb, "curate", "finish")
@@ -326,6 +338,45 @@ def test_extract_lists_open_questions_with_the_source_context(git_kb: Kb) -> Non
 
     assert f"Open questions with context {SOURCE}:\n  {QUESTION}" in report
     assert question.read_bytes() == original
+
+
+def test_extract_rewrites_conflict_targets_for_moved_headings(git_kb: Kb) -> None:
+    kb = git_kb
+    _page(kb, SOURCE, "Operations", "## Moved\n\nText.\n\n### Child\n\nMore.\n")
+    question = kb.content / QUESTION
+    question_text = question.read_text().replace("context: infra", f"context: {SOURCE}")
+    question_text = question_text.replace(
+        "source: curator\n",
+        "source: curator\n"
+        "kind: conflict\n"
+        f'target: "{SOURCE}#moved"\n'
+        "claims:\n"
+        '  - {"text": "First value", "source": "sources/vendor-guide.md#1"}\n'
+        '  - {"text": "Second value", '
+        '"source": "observations/archived/20260615T083000-9a8b7c6d.md"}\n',
+    )
+    question.write_text(question_text)
+    _start(kb, SOURCE)
+
+    _ok(
+        kb,
+        "edit",
+        "extract",
+        f"{SOURCE}#moved",
+        "--to",
+        DESTINATION,
+        "--title",
+        "Moved details",
+        "--summary",
+        "Summary.",
+    )
+
+    updated = question.read_text()
+    assert f'target: "{DESTINATION}#moved-details"' in updated
+    assert f"context: {SOURCE}" in updated
+    linted = kb("lint", SOURCE, DESTINATION)
+    assert linted.returncode == 0, linted.stdout + linted.stderr
+    _ok(kb, "curate", "finish")
 
 
 def test_finish_reports_only_newly_orphaned_and_touched_pages(git_kb: Kb) -> None:

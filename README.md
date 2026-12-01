@@ -32,7 +32,8 @@ kb rm PATH
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
 kb curate {start,status,next,complete,amend,defer,drop,finish} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
-kb gap --title TITLE --body TEXT --context PATH  # record a question and commit it
+kb gap --title TITLE --body TEXT --context PATH \
+  [--kind conflict --target ARTICLE#SLUG --claim TEXT=SOURCE ...]
 kb sync [--status | --no-push | --dry-run]  # harvest transcripts and sync content
 kb --help             # every command
 ```
@@ -80,6 +81,11 @@ out. The block is omitted when no session row matches, and when no curated
 section matches, because the evidence list already holds the sessions.
 `--no-sessions` omits the block. Curated sections are the same with or without
 it.
+
+Open conflict questions target a heading slug in a knowledge article. `kb read`
+and `kb recall` show `Disputed: TITLE` beneath each targeted heading while the
+question remains open. Keep the article's current best value in its prose; the
+marker identifies the section with competing claims.
 
 `--in PATH` scopes curated files and observations by their content paths. If
 the scope is under `knowledge/` or `sources/`, questions are selected by
@@ -171,24 +177,43 @@ kb evidence --kind transcript --since 2026-10-01 --until 2026-10-31 "session tra
 file with subject `Ask: TITLE`. The commit exists before the command reports
 success. Other staged files stay staged, and unstaged files remain untouched.
 The question stores `title`, `context`, `source: session`, `project`, `host`,
-and `created` fields in that order.
+and `created` fields in that order. Questions without `kind` remain gaps; a
+conflict adds `kind: conflict`, `target`, and `claims` fields.
 
 All three options are required. Title and body follow the same rules as
 `kb observe`; `--body -` reads UTF-8 text from standard input, drops a leading
 byte-order mark, and stores CRLF line endings as LF. `--context` is the
-best-known area that lacks knowledge. No `kb map` call is required, and the area
-need not exist. Bare names resolve under `knowledge/`; content-relative paths
-and unique filenames are accepted under `knowledge/` or `sources/`. Paths
-use `/` separators, and the writer rejects blank, absolute or drive-letter,
-traversal, fragmented, or control-character contexts. A missing or deleted path
-is kept as a normalized literal; a shorthand is stored under `knowledge/`. The
-context is metadata: the writer does not open context targets, and it stores an
-external symlink as a literal path.
+best-known area that lacks knowledge. Bare names resolve under `knowledge/`;
+content-relative paths and unique filenames are accepted under `knowledge/` or
+`sources/`. Context files must exist, and subdirectories must contain a
+Markdown file. The `knowledge/` and `sources/` area roots are valid even when
+empty. Paths use `/` separators, and the writer rejects blank, absolute or
+drive-letter, traversal, fragmented, or control-character contexts.
 
-Before writing, `kb gap` checks the title, body, and canonical context for
-possible secrets. A refusal identifies the detector and field (or body line)
-without printing the secret; there is no override. The generated project, host,
-timestamp, and random ID fields are not scanned. Locking uses the shared
+Use `--kind conflict` with `--target ARTICLE#SLUG` and at least two repeated
+`--claim TEXT=SOURCE` options to record competing claims. The target must be a
+heading slug in an existing Markdown article under `knowledge/`. Each source
+must resolve to a Markdown record under `sources/` or an archived observation;
+an optional fragment must resolve within that record. For example:
+
+```sh
+kb gap --title "Backup schedule conflict" \
+  --body "The sources give different weekly schedules." \
+  --context knowledge/infra/backups.md \
+  --kind conflict --target knowledge/infra/backups.md#schedule \
+  --claim "The backup runs Sunday.=sources/vendor-guide.md#1" \
+  --claim "The backup runs Saturday=observations/archived/20260615T083000-9a8b7c6d.md"
+```
+
+The conflict appears as `Disputed: Backup schedule conflict` beneath the
+`Schedule` heading in `kb read` and matching `kb recall` results. Resolve it
+with the existing `kb resolve` command when evidence settles the value.
+
+Before writing, `kb gap` checks the title, body, context, and, for conflicts,
+the target and every claim for possible secrets. A refusal identifies the
+detector and field (or body line) without printing the secret; there is no
+override. The generated project, host, timestamp, and random ID fields are not
+scanned. Locking uses the shared
 `KB_LOCK_WAIT` policy documented for `kb observe`.
 
 If the command is hard-terminated after publishing but before its commit,
@@ -305,8 +330,16 @@ checks names in the staged snapshot.
 
 `updated` must be a valid `YYYY-MM-DD` date. Lint warns once per legacy
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`,
-`verified`, or `conflict` field in front matter. An unclosed marker, malformed opener, or
-text after the closing delimiter is a syntax error.
+`verified`, or `conflict` field in front matter. The retired front-matter
+`conflict` flag only produces its deprecation warning; it does not add a
+`, conflict` suffix to article headers. V6 validates every open question: its
+context resolves, a conflict target names an existing heading slug in
+`knowledge/`, and each conflict claim source resolves to a source record or
+archived observation. `kb lint` runs V6 even when a path selects articles. The
+content hook also validates commits that touch only `questions/`, so renaming a
+targeted heading by hand blocks the commit until the question target is updated
+or resolved. An unclosed marker, malformed opener, or text after the closing
+delimiter is a syntax error.
 An unfinished lead paragraph from a page template is a lint error and blocks
 both the content pre-commit hook and `kb curate finish`.
 
@@ -404,7 +437,8 @@ under `knowledge/`. Include the page you intend to move or remove in
 `start --pages`. The destination of a move must be unused.
 
 `kb mv` updates incoming Markdown links in `knowledge/` and open question bodies,
-relative links in the moved page, and matching open question contexts. It preserves
+relative links in the moved page, matching open question contexts, and conflict
+targets that point into the moved page. It preserves
 query strings and fragments and includes the affected files in the batch.
 `--title` changes the front-matter title, adds the old title as an alias, and
 updates the H1 when it matches the old title. The command reports a distinct H1.
@@ -423,8 +457,9 @@ kb edit merge FROM INTO [--under HEADING]
 
 Start a page batch with `kb curate start --pages PATH...`. Include the
 existing source page for extract, or both pages for merge. The commands add
-rewritten knowledge pages to the batch. Merge adds open questions whose contexts
-it updates. Run `kb lint` and `kb curate finish` to validate and commit the result.
+rewritten knowledge pages to the batch. Extract and merge add open questions
+whose contexts or conflict targets they update. Run `kb lint` and
+`kb curate finish` to validate and commit the result.
 
 Before extracting or merging, convert legacy `sources` in front matter or
 section markers that supply provenance for the moved content to footnotes.
@@ -441,7 +476,8 @@ is replaced. Links to the extracted heading go to the new page. Links from
 within the extracted content to that heading use the new page's H1 anchor.
 Reference-style links in the moved prose and footnotes become inline links.
 Extract lists open questions whose context is the source page for the curator
-to review.
+to review and rewrites conflict targets for headings moved to the extracted
+page. Merge rewrites conflict targets for headings moved into the retained page.
 
 Merge moves FROM's lead and sections into INTO and removes FROM. Sections
 go before INTO's final Related section if present. Use `--under HEADING`
@@ -449,7 +485,8 @@ to nest the content under an existing section. When FROM's H1 becomes the
 heading of its lead, its sections nest under that heading and whole-page links
 to FROM point to that anchor. Merge refuses nesting below H6. FROM's title and
 aliases become aliases on INTO. Open question contexts point to INTO. Links to
-surviving headings use their new anchors, and missing anchors stay in the
+surviving headings use their new anchors. Conflict targets for moved headings
+also point to their new anchors. Missing anchors stay in the
 links for lint to check. Footnotes with colliding labels get distinct labels
 and retain their citations.
 
@@ -861,10 +898,10 @@ three-line script that calls this command by its absolute path. See
 [`kb setup`](#kb-setup).
 
 - Changes under `knowledge/` run full validation. Source-only changes run V5
-  and check references to removed paths. Question-only changes check
-  references to removed paths and allow an open question to move to its
-  resolved path. A question addition or edit exits without loading the
-  corpus.
+  and check references to removed paths. Question-only changes validate open
+  question contexts and conflict targets and claim sources against the staged
+  snapshot, check references to removed paths, and allow an open question to
+  move to its resolved path.
 - New source entries must be regular files. New Markdown records under
   `sources/` need closed front matter with `title`, `date`, `origin`, and
   `synced`. Use YYYY-MM-DD for both dates. A `supersedes` or `superseded_by` value must name another

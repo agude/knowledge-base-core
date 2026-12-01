@@ -24,7 +24,7 @@ def content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def record(command: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
     arguments = [command, "--title", "Clock", "--body", "Use the shared clock."]
     if command == "gap":
-        arguments.extend(["--context", "future/area"])
+        arguments.extend(["--context", "knowledge/seed.md"])
     code = cli.main(arguments)
     captured = capsys.readouterr()
     return code, captured.out, captured.err

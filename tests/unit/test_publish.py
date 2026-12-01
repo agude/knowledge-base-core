@@ -61,7 +61,7 @@ def test_vanished_paths_are_deleted_files_and_rename_sources() -> None:
         (publish.Change("A", "observations/archived/20261001T120000-abcdef12.md"), False),
         (publish.Change("M", "knowledge/a.md"), True),
         (publish.Change("D", "questions/open/20261001T120000-abcdef12.md"), True),
-        (publish.Change("A", "questions/open/question.md"), False),
+        (publish.Change("A", "questions/open/question.md"), True),
         (publish.Change("A", "sources/tool.md"), True),
     ],
 )

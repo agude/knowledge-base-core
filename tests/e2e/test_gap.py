@@ -12,7 +12,7 @@ from .harness import HOLD_KERNEL_LOCK, Kb
 WROTE = re.compile(r"Wrote: questions/open/([0-9]{8}T[0-9]{6}-[0-9a-f]{8}\.md)\n")
 
 
-def test_writes_an_attributed_question_for_a_missing_area(git_kb: Kb) -> None:
+def test_writes_an_attributed_question_for_an_existing_area(git_kb: Kb) -> None:
     result = git_kb(
         "gap",
         "--title",
@@ -20,7 +20,7 @@ def test_writes_an_attributed_question_for_a_missing_area(git_kb: Kb) -> None:
         "--body",
         "The backup location is not recorded.",
         "--context",
-        "future/infra",
+        "infra",
     )
     assert result.returncode == 0, result.stderr
     match = WROTE.fullmatch(result.stdout)
@@ -28,7 +28,7 @@ def test_writes_an_attributed_question_for_a_missing_area(git_kb: Kb) -> None:
     relative = f"questions/open/{match.group(1)}"
     text = (git_kb.content / relative).read_text(encoding="utf-8")
     assert text.startswith(
-        '---\ntitle: "Où is the backup?"\ncontext: "knowledge/future/infra"\nsource: session\n'
+        '---\ntitle: "Où is the backup?"\ncontext: "knowledge/infra"\nsource: session\n'
     )
     assert text.endswith("The backup location is not recorded.\n")
     assert git_kb.git("log", "-1", "--format=%s") == "Ask: Où is the backup?\n"
@@ -89,14 +89,14 @@ def test_reads_stdin_and_normalizes_a_resolvable_context(git_kb: Kb) -> None:
 def test_reads_help_and_requires_all_three_options(kb: Kb) -> None:
     help_result = kb("gap", "--help")
     assert help_result.returncode == 0
-    assert help_result.stdout.startswith("Usage: kb gap --title TITLE --body TEXT --context PATH\n")
+    assert help_result.stdout.startswith("Usage: kb gap --title TITLE --body TEXT --context PATH ")
     missing = kb("gap", "--title", "Title", "--body", "Body")
     assert missing.returncode == 1
     assert missing.stdout == ""
-    assert missing.stderr == "Usage: kb gap --title TITLE --body TEXT --context PATH\n"
+    assert missing.stderr.startswith("Usage: kb gap --title TITLE --body TEXT --context PATH ")
 
 
-def test_context_symlink_outside_content_is_stored_literally(git_kb: Kb, tmp_path: Path) -> None:
+def test_context_symlink_outside_content_does_not_resolve(git_kb: Kb, tmp_path: Path) -> None:
     outside = tmp_path / "external-target.md"
     outside.write_text("Private synthetic target.\n", encoding="utf-8")
     alias = git_kb.content / "knowledge" / "external.md"
@@ -121,12 +121,95 @@ def test_context_symlink_outside_content_is_stored_literally(git_kb: Kb, tmp_pat
         "--context",
         "knowledge/external.md",
     )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "context does not resolve" in result.stderr
+
+
+def test_conflict_question_disputes_a_section_and_resolves_unchanged(git_kb: Kb) -> None:
+    result = git_kb(
+        "gap",
+        "--title",
+        "Backup schedule conflict",
+        "--body",
+        "The sources give different weekly schedules.",
+        "--context",
+        "knowledge/infra/backups.md",
+        "--kind",
+        "conflict",
+        "--target",
+        "knowledge/infra/backups.md#schedule",
+        "--claim",
+        "The backup runs Sunday.=sources/vendor-guide.md#1",
+        "--claim",
+        "The backup runs Saturday.=observations/archived/20260615T083000-9a8b7c6d.md",
+    )
     assert result.returncode == 0, result.stderr
     match = WROTE.fullmatch(result.stdout)
     assert match is not None
-    text = (git_kb.content / "questions" / "open" / match.group(1)).read_text(encoding="utf-8")
-    assert 'context: "knowledge/external.md"\n' in text
-    assert "Private synthetic target" not in text
+    relative = f"questions/open/{match.group(1)}"
+    text = (git_kb.content / relative).read_text(encoding="utf-8")
+    assert "kind: conflict\n" in text
+    assert 'target: "knowledge/infra/backups.md#schedule"\n' in text
+    assert '"source": "sources/vendor-guide.md#1"' in text
+
+    read = git_kb("read", "knowledge/infra/backups.md#schedule")
+    whole = git_kb("read", "knowledge/infra/backups.md")
+    recall = git_kb("recall", "backup", "schedule", "Sunday")
+    assert read.returncode == whole.returncode == recall.returncode == 0
+    assert "Disputed: Backup schedule conflict" in read.stdout
+    assert "Disputed: Backup schedule conflict" in whole.stdout
+    assert "Disputed: Backup schedule conflict" in recall.stdout
+
+    resolved = git_kb(
+        "resolve",
+        relative,
+        "--answer",
+        "Use the schedule in the archived record.",
+        "--destination",
+        "knowledge/infra/backups.md#1",
+    )
+    assert resolved.returncode == 0, resolved.stderr
+    assert "questions/resolved/" in resolved.stdout
+    final_read = git_kb("read", "knowledge/infra/backups.md#schedule")
+    assert "Disputed: Backup schedule conflict" not in final_read.stdout
+
+
+def test_read_and_recall_place_disputes_under_nested_target_headings(git_kb: Kb) -> None:
+    article = git_kb.content / "knowledge" / "infra" / "power.md"
+    article.write_text(
+        "---\ntitle: Power\nupdated: 2026-10-20\n---\n\n"
+        "# Power\n\n## Supply\n\n### Fuse\n\n"
+        "The fuse rating is still being checked.\n",
+        encoding="utf-8",
+    )
+    git_kb.git("add", "knowledge/infra/power.md")
+    git_kb.git("commit", "-qm", "Add the power page")
+
+    result = git_kb(
+        "gap",
+        "--title",
+        "Fuse rating conflict",
+        "--body",
+        "The source records disagree about the rating.",
+        "--context",
+        "knowledge/infra/power.md",
+        "--kind",
+        "conflict",
+        "--target",
+        "knowledge/infra/power.md#fuse",
+        "--claim",
+        "The fuse is 10 A.=sources/vendor-guide.md#1",
+        "--claim",
+        "The fuse is 15 A.=observations/archived/20260615T083000-9a8b7c6d.md",
+    )
+    assert result.returncode == 0, result.stderr
+
+    read = git_kb("read", "knowledge/infra/power.md#fuse")
+    recall = git_kb("recall", "fuse", "rating")
+    assert read.returncode == recall.returncode == 0
+    assert "### Fuse\nDisputed: Fuse rating conflict" in read.stdout
+    assert "### Fuse\nDisputed: Fuse rating conflict" in recall.stdout
 
 
 def test_preserves_unrelated_staged_and_unstaged_files(git_kb: Kb) -> None:

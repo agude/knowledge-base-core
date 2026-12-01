@@ -69,7 +69,7 @@ def test_read_and_recall_show_article_updated_date_with_conflict(kb: Kb) -> None
         "The lantern wiring uses copper.\n",
         encoding="utf-8",
     )
-    expected = f"{article}#1 | Lantern wiring | updated 2026-11-30, conflict"
+    expected = f"{article}#1 | Lantern wiring | updated 2026-11-30"
 
     for command in (("read", f"{article}#1"), ("recall", "lantern wiring", "--no-sessions")):
         result = kb(*command)

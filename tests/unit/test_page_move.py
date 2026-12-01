@@ -96,3 +96,25 @@ def test_unwritable_questions_directory_rolls_back_move(
 
     assert not (tmp_path / "knowledge/new").exists()
     assert {path: path.read_bytes() for path in original} == original
+
+
+def test_move_rewrites_open_conflict_targets_and_contexts(tmp_path: Path) -> None:
+    old = "knowledge/old.md"
+    new = "knowledge/new.md"
+    article = tmp_path / old
+    article.parent.mkdir(parents=True)
+    article.write_text("# Old\n\n## Status\n\nCurrent.\n", encoding="utf-8")
+    question = tmp_path / "questions/open/conflict.md"
+    question.parent.mkdir(parents=True)
+    question.write_text(
+        "---\ntitle: Disputed status\ncontext: knowledge/old.md\nkind: conflict\n"
+        "target: knowledge/old.md#status\n---\n\nTwo sources disagree.\n",
+        encoding="utf-8",
+    )
+
+    edits = page_move.question_edits(tmp_path, old, new, "mv")
+
+    assert len(edits) == 1
+    updated = edits[0].content.decode("utf-8")
+    assert 'context: "knowledge/new.md"' in updated
+    assert 'target: "knowledge/new.md#status"' in updated

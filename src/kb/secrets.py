@@ -7,6 +7,7 @@ Nothing here makes a network call.
 """
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from kb import scratch
 
@@ -14,6 +15,12 @@ from kb import scratch
 def supplied_findings(git_directory: Path, command: str, text: str) -> list[tuple[str, int]]:
     """Scan supplied text using the repository's private scratch directory."""
     return findings(scratch.shared_directory(git_directory, command), text)
+
+
+def preflight_findings(command: str, text: str) -> list[tuple[str, int]]:
+    """Scan supplied text before path validation without creating Git scratch state."""
+    with TemporaryDirectory(prefix=f"kb-{command}-scan-") as directory:
+        return findings(Path(directory), text)
 
 
 def findings(directory: Path, text: str) -> list[tuple[str, int]]:

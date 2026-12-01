@@ -77,6 +77,7 @@ def run(words: Sequence[str]) -> int:
             findings.extend(lint.check_document(document, strict="--strict" in parsed.switches))
         for document in documents:
             findings.extend(lint.reference_findings(context.root, document, document_cache))
+        findings.extend(lint.question_findings(context.root, documents=document_cache))
     except KbError as error:
         if str(error).startswith((WHO, "Usage:")):
             raise

@@ -19,7 +19,10 @@ from kb.commands import gap, sync
 from . import git_fakes
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "content"
-USAGE = "Usage: kb gap --title TITLE --body TEXT --context PATH\n"
+USAGE = (
+    "Usage: kb gap --title TITLE --body TEXT --context PATH "
+    "[--kind gap|conflict] [--target ARTICLE#SLUG --claim TEXT=SOURCE ...]\n"
+)
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_SYSTEM": os.devnull,
@@ -160,6 +163,73 @@ def test_invalid_context_is_reported_and_changes_nothing(
     assert (status, out, err) == (1, "", USAGE)
 
 
+def test_missing_context_path_is_refused_without_writing(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = open_questions(content)
+
+    status, out, err = run_gap(
+        capsys, "--title", "Title", "--body", "Body", "--context", "future/area"
+    )
+
+    assert (status, out) == (1, "")
+    assert err == "gap: context does not resolve under knowledge/ or sources/\n"
+    assert open_questions(content) == before
+    assert git(content, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param(["--kind", "proposal"], "--kind must be gap or conflict", id="bad-kind"),
+        pytest.param(
+            ["--kind", "conflict", "--target", "knowledge/infra/backups.md#schedule"],
+            "conflicts need --target and at least two --claim values",
+            id="missing-claims",
+        ),
+        pytest.param(
+            [
+                "--kind",
+                "conflict",
+                "--target",
+                "knowledge/infra/backups.md#schedule",
+                "--claim",
+                "One=sources/vendor-guide.md#1",
+            ],
+            "conflicts need --target and at least two --claim values",
+            id="one-claim",
+        ),
+        pytest.param(
+            ["--target", "knowledge/infra/backups.md#schedule"],
+            "--target and --claim require --kind conflict",
+            id="target-on-gap",
+        ),
+    ],
+)
+def test_conflict_options_are_checked_before_writing(
+    content: Path,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    message: str,
+) -> None:
+    before = open_questions(content)
+
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Title",
+        "--body",
+        "Body",
+        "--context",
+        "infra",
+        *options,
+    )
+
+    assert (status, out, err) == (1, "", f"gap: {message}\n")
+    assert open_questions(content) == before
+    assert git(content, "status", "--porcelain") == ""
+
+
 def test_non_git_content_root_is_reported_with_the_gap_prefix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -222,9 +292,7 @@ def test_valid_utf8_stdin_is_kept_as_read(
         "stdin",
         io.TextIOWrapper(io.BytesIO("First café line.\nSecond line.".encode()), encoding="utf-8"),
     )
-    status, out, err = run_gap(
-        capsys, "--title", "Stdin", "--body", "-", "--context", "future/area"
-    )
+    status, out, err = run_gap(capsys, "--title", "Stdin", "--body", "-", "--context", "infra")
     assert status == 0
     assert err == ""
     relative = out.removeprefix("Wrote: ").removesuffix("\n")

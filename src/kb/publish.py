@@ -96,6 +96,17 @@ def changed_articles(changes: Iterable[Change]) -> tuple[str, ...]:
     )
 
 
+def changed_open_questions(changes: Iterable[Change]) -> frozenset[str]:
+    """The changed Markdown questions that remain under questions/open/."""
+    return frozenset(
+        change.path
+        for change in changes
+        if change.status != "D"
+        and change.path.startswith("questions/open/")
+        and change.path.endswith(".md")
+    )
+
+
 def vanished_paths(changes: Iterable[Change]) -> frozenset[str]:
     """Paths that no longer exist after the change: deleted files and the old names of renames."""
     found: set[str] = set()
@@ -109,7 +120,9 @@ def vanished_paths(changes: Iterable[Change]) -> frozenset[str]:
 
 def needs_validation(changes: Sequence[Change]) -> bool:
     """Whether a change requires article, source, or removed-target checks."""
-    return bool(vanished_paths(changes)) or _touches(changes, (f"{ARTICLES}/", f"{SOURCES}/"))
+    return bool(vanished_paths(changes)) or _touches(
+        changes, (f"{ARTICLES}/", f"{SOURCES}/", "questions/")
+    )
 
 
 def _touches(changes: Sequence[Change], prefixes: tuple[str, ...]) -> bool:
@@ -171,7 +184,23 @@ def validate(
     )
     if not _touches(changes, (f"{ARTICLES}/",)):
         blocking = _vanished_findings(root, content, baseline, vanished - resolved)
-        return Verdict((*source_errors, *blocking), (), ())
+        question_findings = lint.question_findings(root, content=content)
+        baseline_invalid = (
+            None
+            if baseline is None
+            else _invalid_references(root, baseline, _read_documents(baseline))
+        )
+        question_verdict = classify(
+            question_findings,
+            changed_open_questions(changes),
+            vanished,
+            previously_invalid=baseline_invalid,
+        )
+        return Verdict(
+            (*source_errors, *question_verdict.blocking, *blocking),
+            question_verdict.warnings,
+            question_verdict.preexisting,
+        )
 
     verdict = _article_verdict(root, changes, content, baseline, resolved)
     return Verdict((*source_errors, *verdict.blocking), verdict.warnings, verdict.preexisting)
@@ -185,12 +214,12 @@ def _article_verdict(
     resolved: frozenset[str],
 ) -> Verdict:
     """Lint the article corpus and compare references and orphans with HEAD."""
-    changed = frozenset(changed_articles(changes))
+    changed = frozenset((*changed_articles(changes), *changed_open_questions(changes)))
     vanished = vanished_paths(changes)
     documents: dict[str, model.Document] = {}
     findings: list[lint.Finding] = []
     page_names: list[names.PageName] = []
-    for relpath in sorted(set(content.markdown_files()) | changed):
+    for relpath in sorted(set(content.markdown_files()) | set(changed_articles(changes))):
         try:
             canonical = content.resolve(relpath)
             raw = content.read_bytes(canonical)
@@ -215,6 +244,7 @@ def _article_verdict(
             )
             if finding.target not in resolved
         )
+    findings.extend(lint.question_findings(root, content=content))
     previously_invalid = None
     previous_orphans: set[str] = set()
     if baseline is not None:
@@ -350,6 +380,10 @@ def _invalid_references(
             if finding.reference is not None:
                 kind, destination = finding.reference
                 invalid.add((finding.path, kind, destination))
+    for finding in lint.question_findings(root, content=content):
+        if finding.reference is not None:
+            kind, destination = finding.reference
+            invalid.add((finding.path, kind, destination))
     return frozenset(invalid)
 
 

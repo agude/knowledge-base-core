@@ -645,7 +645,7 @@ def test_next_prints_full_observation_stable_context_and_three_section_limit(git
     headers = [line for line in sections.splitlines() if line.startswith("knowledge/")]
     assert len(headers) == 3
     assert all("updated 2020-01-01" in header for header in headers)
-    assert any(header.endswith(", conflict") for header in headers)
+    assert all(not header.endswith(", conflict") for header in headers)
     assert "knowledge/next-context-3.md" not in sections
     assert pending.read_text(encoding="utf-8") == observation
     assert pending.stat().st_mtime_ns == pending_mtime

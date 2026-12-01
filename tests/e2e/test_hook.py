@@ -417,7 +417,7 @@ def test_hand_commit_rejects_an_alias_matching_an_unchanged_indexed_page(git_kb:
             "--body",
             "The hook must not wait.",
             "--context",
-            "future/infra",
+            "infra",
         ],
     ],
 )
@@ -589,3 +589,38 @@ def test_soft_reset_lets_a_local_record_addition_be_corrected(git_kb: Kb) -> Non
     assert git_kb.git("rev-parse", "HEAD") == parent
     assert _commit(git_kb, "Add the corrected record").returncode == 0
     assert _committed(git_kb, path).endswith("Corrected.\n")
+
+
+def test_hand_renaming_a_conflict_target_heading_fails_the_hook(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    question = "questions/open/schedule-conflict.md"
+    text = (
+        "---\n"
+        "title: Backup schedule conflict\n"
+        "context: knowledge/infra\n"
+        "kind: conflict\n"
+        'target: "knowledge/infra/backups.md#schedule"\n'
+        "claims:\n"
+        '  - {"text": "Sunday", "source": "sources/vendor-guide.md#1"}\n'
+        '  - {"text": "Saturday", "source": '
+        '"observations/archived/20260615T083000-9a8b7c6d.md"}\n'
+        "---\n\n"
+        "The sources disagree.\n"
+    )
+    _write(git_kb, question, text)
+    git_kb.git("add", "--", question)
+    added = _commit(git_kb, "Add an open conflict")
+    assert added.returncode == 0, added.stderr
+
+    article = "knowledge/infra/backups.md"
+    original = _committed(git_kb, article)
+    changed = original.replace("## Schedule", "## Backup timing")
+    _write(git_kb, article, changed)
+    git_kb.git("add", "--", article)
+
+    result = _commit(git_kb, "Rename the disputed heading")
+
+    assert result.returncode == 1
+    assert "conflict target has no heading slug #schedule" in result.stderr
+    assert _committed(git_kb, article) == original
+    assert (git_kb.content / article).read_text(encoding="utf-8") == changed

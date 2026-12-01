@@ -3,14 +3,14 @@
 import os
 import stat
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
-from kb import areas, articles, corpus, curation, links, model, names, scratch, snapshot
+from kb import areas, articles, corpus, curation, links, locators, model, names, scratch, snapshot
 from kb.content_paths import fixed_directory
 from kb.errors import KbError
 from kb.link_index import LinkIndex
@@ -186,9 +186,16 @@ def questions_with_context(root: Path, page: str, who: str) -> list[str]:
 
 
 def question_edits(
-    root: Path, old: str, new: str, who: str, *, rewrite_links: bool = False
+    root: Path,
+    old: str,
+    new: str,
+    who: str,
+    *,
+    rewrite_links: bool = False,
+    rewrite_context: bool = True,
+    target_mappings: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[Edit]:
-    """Update matching contexts and, for moves, links in open question bodies."""
+    """Update matching contexts, conflict targets, and, for moves, question body links."""
     edits: list[Edit] = []
     content = snapshot.Worktree(root)
     parse = model.parse if rewrite_links else model.parse_front_matter
@@ -196,15 +203,29 @@ def question_edits(
         text = corpus.decode_text(raw)
         document = parse(path, text)
         updated = _rewrite_links(content, document, text, old, new) if rewrite_links else text
-        if areas.canonical_area(root, document.scalar("context")) == old:
+        if rewrite_context and areas.canonical_area(root, document.scalar("context")) == old:
             updated = model.edit_front_matter(updated, "context", new, quoted=True)
+        target_value = document.scalar("target")
+        if target_value is not None:
+            locator = locators.parse_locator(target_value)
+            mapped = (
+                None
+                if target_mappings is None
+                else target_mappings.get(locator.path, {}).get(locator.fragment or "")
+            )
+            if mapped is not None:
+                updated = model.edit_front_matter(updated, "target", mapped, quoted=True)
+            elif target_mappings is None and locator.path == old and locator.fragment is not None:
+                updated = model.edit_front_matter(
+                    updated, "target", f"{new}#{locator.fragment}", quoted=True
+                )
         if updated != text:
             try:
                 bom, _ = corpus.split_bom(raw.decode("utf-8"))
             except UnicodeDecodeError as error:
                 raise KbError(f"{who}: {path} is not valid UTF-8: {error.reason}") from error
-            target = root / path
-            edits.append(Edit(target, target, (bom + updated).encode()))
+            target_path = root / path
+            edits.append(Edit(target_path, target_path, (bom + updated).encode()))
     return edits
 
 

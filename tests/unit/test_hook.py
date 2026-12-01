@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import lint, publish, snapshot
+from kb import lint, publish
 from kb.commands import hook
 from kb.context import Context
 from kb.errors import KbError
@@ -55,6 +55,7 @@ def repo(root: Path, files: dict[str, bytes]) -> Path:
 
 
 def stage_text(root: Path, relpath: str, text: str) -> None:
+    (root / relpath).parent.mkdir(parents=True, exist_ok=True)
     (root / relpath).write_text(text, encoding="utf-8")
     git(root, "add", "--", relpath)
 
@@ -103,20 +104,59 @@ def test_question_removals_use_references_without_running_corpus_lint_or_orphans
     assert hook.pre_commit(root, NOW) == expected
 
 
-def test_adding_a_question_does_not_read_the_snapshots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_adding_a_question_validates_its_context_in_the_staged_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = repo(tmp_path / "content", {"knowledge/a.md": ARTICLE.encode()})
     (root / "questions/open").mkdir(parents=True)
-    stage_text(root, "questions/open/question.md", "Question content.\n")
-
-    def unexpected(*args: object) -> None:
-        pytest.fail("question addition loaded a snapshot")
-
-    monkeypatch.setattr(snapshot, "read_index", unexpected)
-    monkeypatch.setattr(snapshot, "read_head", unexpected)
+    stage_text(
+        root,
+        "questions/open/question.md",
+        "---\ntitle: Question\ncontext: knowledge/a.md\n---\n\nWhy?\n",
+    )
 
     assert hook.pre_commit(root, NOW) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_question_only_commit_rejects_a_missing_context(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = repo(tmp_path / "content", {"knowledge/a.md": ARTICLE.encode()})
+    stage_text(
+        root,
+        "questions/open/question.md",
+        "---\ntitle: Question\ncontext: knowledge/missing.md\n---\n\nWhy?\n",
+    )
+
+    assert hook.pre_commit(root, NOW) == 1
+    assert "question context does not resolve: knowledge/missing.md" in capsys.readouterr().err
+
+
+def test_question_only_commit_rejects_a_missing_conflict_claim_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/a.md": ARTICLE.encode(),
+            "sources/evidence.md": b"# Evidence\n",
+        },
+    )
+    stage_text(
+        root,
+        "questions/open/conflict.md",
+        "---\ntitle: Conflict\ncontext: knowledge/a.md\nkind: conflict\n"
+        "target: knowledge/a.md#1-schedule\nclaims:\n"
+        '  - {"text": "First", "source": "sources/missing.md"}\n'
+        '  - {"text": "Second", "source": "sources/evidence.md"}\n'
+        "---\n\nThe source records disagree.\n",
+    )
+
+    assert hook.pre_commit(root, NOW) == 1
+    assert (
+        "V6: conflict claim source does not resolve: sources/missing.md" in capsys.readouterr().err
+    )
 
 
 def test_a_blocking_finding_rejects_the_commit_and_changes_nothing(

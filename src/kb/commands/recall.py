@@ -9,15 +9,15 @@ Addressable harvested messages use message locators; other matches use files.
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from kb import areas, args, corpus, evidence, locators, search, token_cache
+from kb import areas, args, corpus, evidence, locators, question, search, token_cache
 from kb.args import Spec
 from kb.context import Context, load
 from kb.entries import Entry
 from kb.errors import KbError
-from kb.model import Document
+from kb.model import Document, Section
 
 WHO = "kb recall"
 DEFAULT_LIMIT = 3
@@ -83,6 +83,7 @@ class Selection:
     uncurated: list[evidence.Item]
     sessions: list[evidence.Item]
     evidence: list[evidence.Item]
+    disputes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def select(
@@ -118,7 +119,8 @@ def select(
         shown = {item.path for item in uncurated}
         found = session_rows(context, words, scope, documents, SESSION_ROWS + len(shown), loaded)
         rows = [row for row in found if row.path not in shown][:SESSION_ROWS]
-    return Selection(results, follow, uncurated, rows, [])
+    disputes = _disputes_for_scope(context.root, scope, loaded, documents)
+    return Selection(results, follow, uncurated, rows, [], disputes)
 
 
 def answer(
@@ -140,7 +142,10 @@ def answer(
         if not chosen.evidence:
             return head + "\n"
         return head + "\n" + evidence.format_results(" ".join(words), chosen.evidence)
-    blocks = [section_block(document, candidate) for document, candidate in chosen.results[:limit]]
+    blocks = [
+        section_block(context.root, document, candidate, chosen.disputes)
+        for document, candidate in chosen.results[:limit]
+    ]
     tail: list[str] = []
     if chosen.follow:
         tail.append(ALSO_HEADING)
@@ -192,8 +197,11 @@ def matching_sections(
     scope: str | None = None,
 ) -> list[str]:
     """The formatted, ranked curated sections that recall would show for a query."""
+    documents = corpus.Documents(context.root)
+    loaded = _loaded(context.root, documents, words, (OPEN_QUESTIONS,))
+    disputes = _disputes_for_scope(context.root, scope, loaded, documents)
     return [
-        section_block(document, candidate)
+        section_block(context.root, document, candidate, disputes)
         for document, candidate in _ranked(context.root, words, scope)[:limit]
     ]
 
@@ -279,13 +287,67 @@ def _candidate_pairs(root: Path, scope: str | None) -> list[tuple[Document, sear
     ]
 
 
-def section_block(document: Document, candidate: search.Candidate) -> str:
+def section_block(
+    root: Path,
+    document: Document,
+    candidate: search.Candidate,
+    disputes: Mapping[str, tuple[str, ...]] | None = None,
+) -> str:
     section = None if candidate.fragment == "top" else document.section(candidate.fragment)
-    lines = document.cited_lines(section)
+    if disputes is None:
+        disputes = question.disputed_index(root)
+    lines = _cited_disputed_lines(document, section, disputes)
     head = locators.article_header(
         document, f"{document.path}#{candidate.fragment}", candidate.heading, section
     )
     return locators.block(head, lines)
+
+
+def _cited_disputed_lines(
+    document: Document, section: Section | None, disputes: Mapping[str, tuple[str, ...]]
+) -> list[str]:
+    """Render a recalled section with conflict notices under their exact headings."""
+    start, end = (
+        (document.body_start, document.top_end) if section is None else (section.start, section.end)
+    )
+    notes = document.footnotes
+    body = [
+        (index, line)
+        for index, line in enumerate(document.lines[start:end], start)
+        if index not in notes.definition_lines
+    ]
+    while body and not body[0][1].strip(" \t"):
+        body.pop(0)
+    while body and not body[-1][1].strip(" \t"):
+        body.pop()
+    anchors = locators.heading_anchors(document)
+    lines: list[str] = []
+    for index, line in body:
+        lines.append(line)
+        slug = anchors.get(index)
+        if slug is not None:
+            lines.extend(
+                f"Disputed: {title}" for title in disputes.get(f"{document.path}#{slug}", ())
+            )
+    definitions = notes.cited_lines(document.lines, start, end)
+    if definitions:
+        lines.extend(("", *definitions))
+    return lines
+
+
+def _disputes_for_scope(
+    root: Path,
+    scope: str | None,
+    loaded: Mapping[str, Entry],
+    documents: corpus.Documents,
+) -> Mapping[str, tuple[str, ...]]:
+    """Index conflicts among open questions eligible for the current recall scope."""
+    entries = _evidence(root, scope, (OPEN_QUESTIONS,), loaded)
+    return question.disputed_index(
+        root,
+        paths=[entry.path for entry in entries],
+        documents=documents,
+    )
 
 
 def _loaded(

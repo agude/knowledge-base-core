@@ -46,6 +46,9 @@ five similar titles or aliases with their paths and exits with an error.
 section. They also show the oldest `as of YYYY-MM-DD` date
 in the displayed section when it has one. Use the dates beside individual
 facts to judge how old they are and whether they are still current.
+An open conflict question adds `Disputed: TITLE` beneath its targeted heading
+in `kb read` and matching `kb recall` results. Keep the current best value in
+the article while the question records the competing claims.
 
 Use `kb map PATH` to see the articles and section locators in an area.
 Use `kb links ARTICLE` to follow local links and backlinks, including links
@@ -83,8 +86,8 @@ behalf of a subagent; subagents do not record.
 ## Record a gap
 
 Use `kb gap` when the task needed an answer that the knowledge base does not
-hold and you could not find elsewhere. Give the best-known area as context; it
-may not exist yet.
+hold and you could not find elsewhere. Give the best-known existing area as
+context.
 
 ```sh
 kb gap --title "Where is the backup disk?" \
@@ -94,7 +97,19 @@ kb gap --title "Where is the backup disk?" \
 
 The question is committed under `questions/open/`. Use `kb questions
 --context PATH` to find it later. `--body -` reads UTF-8 text from standard
-input. Do not put possible secrets in a title or body.
+input. Do not put possible secrets in a title or body. To record competing
+claims, use `--kind conflict`, target a heading slug in a knowledge article,
+and repeat `--claim TEXT=SOURCE` at least twice. Sources must resolve under
+`sources/` or `observations/archived/`.
+
+```sh
+kb gap --title "Backup schedule conflict" \
+  --body "The sources give different weekly schedules." \
+  --context knowledge/infra/backups.md \
+  --kind conflict --target knowledge/infra/backups.md#schedule \
+  --claim "The backup runs Sunday.=sources/vendor-guide.md#1" \
+  --claim "The backup runs Saturday=observations/archived/20260615T083000-9a8b7c6d.md"
+```
 
 Use `kb resolve QUESTION --answer TEXT --destination LOCATOR` to answer an open
 question, or use `--obsolete` in place of `--destination LOCATOR` when the

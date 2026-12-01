@@ -86,9 +86,10 @@ compares the proposed snapshot to HEAD, including during
 
 To move a named page, run `kb mv OLD NEW [--title NEW_TITLE]` with paths
 under `knowledge/`. The command updates incoming links in knowledge pages and
-open question bodies, relative links in the moved page, and matching open
-question contexts. It preserves query strings and fragments and adds affected
-files to the page batch. Use `--title` to change the front-matter title, preserve
+open question bodies, relative links in the moved page, matching open question
+contexts, and conflict targets that point into the moved page. It preserves
+query strings and fragments and adds affected files to the page batch. Use
+`--title` to change the front-matter title, preserve
 the old title as an alias, and update an H1 that matches the old title. The
 command reports a distinct H1. Run `kb rm PATH` to remove a named page.
 It ignores self-links. Remove or redirect any backlinks it lists and change
@@ -107,12 +108,14 @@ linked summary, and rewrites inbound links to the moved headings. Supply a
 summary or replace the default placeholder before finishing. The default
 placeholder is a lint error that blocks the hook and finish; extract prints a
 reminder to replace it. Review the contexts of
-any open questions that extract lists.
+any open questions that extract lists. Conflict targets for moved headings are
+rewritten to the extracted page.
 
 To combine duplicate pages, include both pages in `start --pages` and run
 `kb edit merge FROM INTO [--under HEADING]`. The command moves content
 into INTO, keeps FROM's title and aliases as aliases, and rewrites inbound
-links and open question contexts. If FROM's lead becomes a heading, its
+links and open question contexts. Conflict targets for moved headings point to
+their new anchors. If FROM's lead becomes a heading, its
 sections nest under it and whole-page links to FROM point to that anchor.
 Merge refuses nesting below H6. It renames colliding footnote labels and
 removes FROM. Both commands add the affected files to the page batch.
@@ -271,6 +274,12 @@ structure, metadata, local links, and footnotes before publication. Pass
 paths, `--verbose`, or `--strict` to see every warning. With no paths or
 flags, lint counts warnings by kind. Legacy section markers and front-matter `sources`,
 `ttl`, `verified`, and `conflict` produce deprecation warnings.
+V6 validates every open question's context and conflict metadata. Conflict
+targets must resolve to heading slugs in `knowledge/`, and claim sources must
+resolve to `sources/` records or archived observations. The content hook runs
+V6 for commits that touch only `questions/` as well as article commits. The
+retired front-matter `conflict` flag only warns; it no longer marks article
+headers as conflicted.
 
 Settle each item with exactly one outcome:
 
