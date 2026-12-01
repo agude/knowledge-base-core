@@ -243,12 +243,14 @@ def test_preexisting_warnings_are_summarized_before_the_commit(
 ) -> None:
     root = make_content()
     (root / "knowledge" / "old.md").write_text(
-        ARTICLE + "\n[Broken](missing.md)\n",
+        ARTICLE.replace("title: Workflow", "title: Old workflow") + "\n[Broken](missing.md)\n",
         encoding="utf-8",
     )
     for index in range(6):
         (root / "knowledge" / f"legacy-{index}.md").write_text(
-            ARTICLE.replace("\n---\n# Workflow", "\nverified: invalid\n---\n# Workflow"),
+            ARTICLE.replace(
+                "title: Workflow", f"title: Legacy workflow {index}\nverified: invalid"
+            ),
             encoding="utf-8",
         )
     git(root, "add", "--all")

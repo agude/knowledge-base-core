@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from kb import args, corpus, lint
+from kb import args, corpus, lint, names
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
@@ -52,7 +52,11 @@ def run(words: Sequence[str]) -> int:
                 sys.stdout.write(f"{entry.locator} | {entry.heading} | as of {entry.date}\n")
             return 0
         document_cache = {document.path: document for document in documents}
-        findings = []
+        findings = [
+            finding
+            for finding in lint.name_findings(names.scan(context.root, document_cache))
+            if finding.path in document_cache
+        ]
         for document in documents:
             findings.extend(lint.check_document(document))
         for document in documents:

@@ -34,7 +34,8 @@ or `--remove` to change one alias. Use `--unset` for `ttl`, `verified`,
 Choose the `page` template for a lead and Related, or `project` to include
 Status, Open items, Decisions, and History. Replace the template placeholder
 with `kb edit replace ARTICLE#top` before finishing. Review lint warnings
-as part of this check.
+as part of this check. Lint error V4 lists pages that share a front matter
+title or alias, ignoring case and runs of whitespace.
 
 ## Start or resume a batch
 

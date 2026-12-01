@@ -10,7 +10,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import corpus, curation, lint, locators, model, snapshot
+from kb import corpus, curation, lint, locators, model, names, snapshot
 
 ARTICLES = "knowledge"
 SOURCES = "sources"
@@ -169,19 +169,24 @@ def validate(
     content = snapshot.Worktree(root) if content is None else content
     documents: dict[str, model.Document] = {}
     findings: list[lint.Finding] = []
+    page_names: list[names.PageName] = []
     for relpath in sorted(set(content.markdown_files()) | changed):
         try:
-            raw = content.read_bytes(relpath)
+            canonical = content.resolve(relpath)
+            raw = content.read_bytes(canonical)
         except (ValueError, OSError) as error:
             findings.append(lint.Finding(relpath, 1, "error", f"cannot read article: {error}"))
             continue
         documents[relpath] = model.parse(relpath, corpus.decode_text(raw))
+        if canonical == relpath and is_article(relpath):
+            page_names.extend(names.declared(documents[relpath]))
         if relpath in changed:
             try:
                 raw.decode("utf-8")
             except UnicodeDecodeError:
                 findings.append(lint.Finding(relpath, 1, "error", "article is not valid UTF-8"))
         findings.extend(lint.check_document(documents[relpath]))
+    findings.extend(lint.name_findings(page_names))
     for relpath in list(documents):
         findings.extend(
             lint.reference_findings(root, documents[relpath], documents, content=content)

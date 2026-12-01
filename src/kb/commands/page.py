@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from importlib.resources import files
 from pathlib import Path
 
-from kb import args, articles, corpus, dates, git, lint, lock, model, scratch, secrets
+from kb import args, articles, corpus, dates, git, lint, lock, model, names, scratch, secrets
 from kb.args import Spec
 from kb.commands import curate
 from kb.context import load
@@ -165,8 +165,8 @@ def _edit_meta(
     else:
         if operation in {"--add", "--remove"}:
             existing = model.parse_front_matter(path, original.text).items("aliases")
-            requested = _normalized(values[0])
-            kept = tuple(alias for alias in existing if _normalized(alias) != requested)
+            requested = names.normalize(values[0])
+            kept = tuple(alias for alias in existing if names.normalize(alias) != requested)
             if operation == "--add":
                 values = existing if kept != existing else (*existing, *values)
             else:
@@ -176,23 +176,15 @@ def _edit_meta(
     return f"{'Edited' if changed else 'Unchanged'}: {path}"
 
 
-def _check_names(root: Path, path: str, names: tuple[str, ...]) -> None:
+def _check_names(root: Path, path: str, values: tuple[str, ...]) -> None:
     """Check the supplied title and aliases against every other page's front matter."""
-    _validate_names(names)
-    requested = {_normalized(name): name for name in names}
-    for other in corpus.markdown_files(root, "knowledge"):
-        if other == path or not articles.is_page_path(other):
-            continue
-        document = model.parse_front_matter(other, corpus.decode_text((root / other).read_bytes()))
-        for name in (*document.items("title"), *document.items("aliases")):
-            if _normalized(name) in requested:
-                raise KbError(
-                    f"page title or alias {requested[_normalized(name)]!r} is already used by {other}"
-                )
-
-
-def _normalized(name: str) -> str:
-    return " ".join(name.casefold().split())
+    _validate_names(values)
+    requested = {names.normalize(value): value for value in values}
+    for name in names.scan(root):
+        if name.path != path and name.key in requested:
+            raise KbError(
+                f"page title or alias {requested[name.key]!r} is already used by {name.path}"
+            )
 
 
 def _validate_names(names: tuple[str, ...]) -> None:

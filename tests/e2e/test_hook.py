@@ -77,7 +77,9 @@ def test_a_commit_without_knowledge_changes_passes_silently(git_kb: Kb) -> None:
 def test_a_commit_with_lint_warnings_succeeds_and_reports_them(git_kb: Kb) -> None:
     _install_hook(git_kb)
     relpath = "knowledge/infra/warnings.md"
-    _write(git_kb, relpath, ARTICLE + "\n## 1. Schedule\n\nWeekly.\n")
+    _write(
+        git_kb, relpath, ARTICLE.replace("Backups", "Warnings") + "\n## 1. Schedule\n\nWeekly.\n"
+    )
     run_git(git_kb.content, "add", "--", relpath)
 
     result = _commit(git_kb, "Add an article with a duplicate heading")
@@ -93,7 +95,9 @@ def test_hand_commit_with_a_template_placeholder_warns_and_stamps(git_kb: Kb) ->
     _write(
         git_kb,
         relpath,
-        ARTICLE.replace("Nightly.", "**TODO: Replace this paragraph with the page lead.**"),
+        ARTICLE.replace("Backups", "Draft").replace(
+            "Nightly.", "**TODO: Replace this paragraph with the page lead.**"
+        ),
     )
     git_kb.git("add", "--", relpath)
 
@@ -110,7 +114,8 @@ def test_as_of_and_style_warnings_do_not_block_hand_edits(git_kb: Kb) -> None:
     _write(
         git_kb,
         relpath,
-        ARTICLE + "## Related\n## Review 2026-10-14\nStill open as of Nov 2026.\n",
+        ARTICLE.replace("Backups", "Dated article")
+        + "## Related\n## Review 2026-10-14\nStill open as of Nov 2026.\n",
     )
     run_git(git_kb.content, "add", "--", relpath)
 
@@ -285,6 +290,25 @@ def test_preexisting_findings_are_reported_and_do_not_block(git_kb: Kb) -> None:
     assert "hook: Preexisting findings in unchanged articles:" in result.stderr
 
 
+def test_hand_commit_rejects_an_alias_matching_an_unchanged_indexed_page(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    original = "knowledge/infra/backups.md"
+    incoming = "knowledge/infra/new.md"
+    _write(git_kb, original, ARTICLE.replace("Backups", "Unstaged name"))
+    text = ARTICLE.replace("title: Backups", 'title: New page\naliases:\n  - "  BACKUPS  "')
+    _write(git_kb, incoming, text)
+    run_git(git_kb.content, "add", "--", incoming)
+    head = run_git(git_kb.content, "rev-parse", "HEAD")
+
+    result = _commit(git_kb, "Add a duplicate page alias")
+
+    assert result.returncode == 1
+    assert f"{incoming}:3: error: V4:" in result.stderr
+    assert f"also used by {original}" in result.stderr
+    assert run_git(git_kb.content, "rev-parse", "HEAD") == head
+    assert (git_kb.content / incoming).read_text(encoding="utf-8") == text
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -316,7 +340,7 @@ def test_observe_and_gap_commits_run_the_hook_without_waiting_for_the_lock(
 def test_commit_references_use_the_effective_index(git_kb: Kb, partial: bool) -> None:
     _install_hook(git_kb)
     source_path = "knowledge/infra/index-only.md"
-    source = ARTICLE + "\nSee [target](untracked-target.md#1).\n"
+    source = ARTICLE.replace("Backups", "Index") + "\nSee [target](untracked-target.md#1).\n"
     _write(git_kb, source_path, source)
     target = _write(git_kb, "knowledge/infra/untracked-target.md", ARTICLE)
     run_git(git_kb.content, "add", "--", source_path)
@@ -341,7 +365,8 @@ def test_footnote_observation_must_resolve_in_the_staged_snapshot(git_kb: Kb) ->
     _write(
         git_kb,
         relpath,
-        ARTICLE.rstrip() + f"[^schedule]\n\n[^schedule]: `{observation}#schedule`.\n",
+        ARTICLE.replace("Backups", "Citations").rstrip()
+        + f"[^schedule]\n\n[^schedule]: `{observation}#schedule`.\n",
     )
     run_git(git_kb.content, "add", "--", relpath)
 

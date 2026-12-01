@@ -3,9 +3,10 @@
 import os
 import sys
 from collections.abc import Sequence
+from difflib import SequenceMatcher
 from pathlib import Path
 
-from kb import args, corpus, locators
+from kb import args, corpus, locators, names
 from kb.args import Spec
 from kb.context import Context, load
 from kb.errors import KbError
@@ -16,7 +17,8 @@ SPEC = Spec(
     usage="read LOCATOR...",
     summary=(
         "Print the text each LOCATOR names with its heading and dates.\n"
-        "PATH alone prints the file's outline and its top prose."
+        "Use a path, front matter title, or alias, optionally followed by #FRAGMENT.\n"
+        "Without a fragment, print the outline and top prose."
     ),
 )
 
@@ -46,6 +48,11 @@ def render(context: Context, word: str) -> str:
     if locator.fragment is None:
         return _whole_file(document, relpath)
     selection = locators.select(document, locator.fragment)
+    if selection is None and relpath.startswith("knowledge/"):
+        for key, slug in locators.section_slugs(document).items():
+            if slug == locator.fragment:
+                selection = locators.select(document, key)
+                break
     if selection is None:
         raise KbError(_missing(document, relpath, locator.fragment))
     name = f"{relpath}#{locator.fragment}"
@@ -60,10 +67,39 @@ def render(context: Context, word: str) -> str:
 def _file(context: Context, path: str) -> str:
     relpath = corpus.resolve_path(context.root, path, WHO)
     if relpath is None:
-        raise KbError(f'{WHO}: no file matches "{path}"')
+        return _named_page(context.root, path)
     if (context.root / relpath).is_dir():
         raise KbError(f"{WHO}: {path} is a directory")
     return relpath
+
+
+def _named_page(root: Path, name: str) -> str:
+    key = names.normalize(name)
+    try:
+        candidates = list(names.scan(root))
+    except (OSError, RuntimeError) as error:
+        raise KbError(f"{WHO}: cannot scan page names: {error}") from error
+    matches = [candidate for candidate in candidates if key == candidate.key]
+    if len(matches) == 1:
+        return matches[0].path
+    if matches:
+        listing = [f'{WHO}: "{name}" matches {len(matches)} pages:']
+        listing.extend(f"  {match.text} | {match.path}" for match in matches)
+        raise KbError("\n".join(listing))
+
+    listing = [f'{WHO}: no file, title, or alias matches "{name}"']
+    if candidates:
+        closest = sorted(
+            candidates,
+            key=lambda candidate: (
+                -SequenceMatcher(None, key, candidate.key).ratio(),
+                candidate.key,
+                candidate.path,
+            ),
+        )[:5]
+        listing.append("Closest titles and aliases:")
+        listing.extend(f"  {candidate.text} | {candidate.path}" for candidate in closest)
+    raise KbError("\n".join(listing))
 
 
 def _whole_file(document: Document, relpath: str) -> str:

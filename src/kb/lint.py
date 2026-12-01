@@ -1,12 +1,13 @@
 """Article structure, metadata, and local reference checks."""
 
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Self
 
-from kb import corpus, dates, locators, model, snapshot
+from kb import corpus, dates, locators, model, names, snapshot
 from kb.links import references as references
 from kb.meta import ArticleMeta, Invalid
 from kb.model import Document
@@ -53,6 +54,22 @@ class StaleDate:
     date: date
     locator: str
     heading: str
+
+
+def name_findings(page_names: Iterable[names.PageName]) -> list[Finding]:
+    """Report V4 collisions on each page that declares a shared name."""
+    by_name: defaultdict[str, list[names.PageName]] = defaultdict(list)
+    for name in page_names:
+        by_name[name.key].append(name)
+    findings: list[Finding] = []
+    for matches in by_name.values():
+        if len(matches) < 2:
+            continue
+        for name in matches:
+            others = ", ".join(other.path for other in matches if other.path != name.path)
+            message = f"V4: title or alias {name.text!r} also used by {others}"
+            findings.append(Finding(name.path, name.line, "error", message))
+    return findings
 
 
 def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT) -> list[StaleDate]:

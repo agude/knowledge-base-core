@@ -33,6 +33,46 @@ def test_clean_article_has_the_exact_summary(kb: Kb) -> None:
     assert result.stderr == ""
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("title: Shared Name", 'title: "  shared   name  "'),
+        ("title: First\naliases:\n  - 3Gen", "title: Second\naliases:\n  - 3gen"),
+        ("title: First\naliases:\n  - Shared Name", "title: shared name"),
+    ],
+)
+def test_v4_finds_duplicate_titles_and_aliases_outside_the_selected_path(
+    kb: Kb, first: str, second: str
+) -> None:
+    first_path = "knowledge/first.md"
+    second_path = "knowledge/second.md"
+    for path, front in ((first_path, first), (second_path, second)):
+        (kb.content / path).write_text(
+            f"---\n{front}\nupdated: 2026-11-30\n---\n# Heading\n", encoding="utf-8"
+        )
+
+    for path, other in ((first_path, second_path), (second_path, first_path)):
+        result = kb("lint", path)
+
+        assert result.returncode == 1
+        finding, summary = result.stdout.splitlines()
+        assert finding.startswith(f"{path}:")
+        assert ": error: V4:" in finding
+        assert finding.endswith(f"also used by {other}")
+        assert summary == "Lint: 1 error, 0 warnings in 1 file(s)"
+
+
+def test_v4_allows_repeated_names_within_one_page(kb: Kb) -> None:
+    path = "knowledge/siding.md"
+    (kb.content / path).write_text(
+        "---\ntitle: Siding\naliases:\n  - SIDING\n  - 3Gen\n  - 3gen\n"
+        "updated: 2026-11-30\n---\n# Siding\n",
+        encoding="utf-8",
+    )
+
+    assert kb("lint", path).stdout == "Lint: 0 errors, 0 warnings in 1 file(s)\n"
+
+
 def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
     result = kb("lint", "knowledge/rules")
 

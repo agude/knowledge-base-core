@@ -193,13 +193,18 @@ def test_preexisting_warnings_are_summarized_and_reference_errors_are_listed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     legacy = ARTICLE.replace("\n---\n# Backups", "\nttl: 0\n---\n# Backups")
-    old = ARTICLE + "\n# Second H1\n\n[Broken](missing.md)\n"
+    old = ARTICLE.replace("Backups", "Old page") + "\n# Second H1\n\n[Broken](missing.md)\n"
     root = repo(
         tmp_path / "content",
         {
             "knowledge/old.md": old.encode(),
             "knowledge/a.md": ARTICLE.encode(),
-            **{f"knowledge/legacy-{index}.md": legacy.encode() for index in range(6)},
+            **{
+                f"knowledge/legacy-{index}.md": legacy.replace(
+                    "Backups", f"Legacy {index}"
+                ).encode()
+                for index in range(6)
+            },
         },
     )
     stage_text(root, "knowledge/a.md", legacy.replace("Nightly.", "Weekly."))
@@ -293,12 +298,13 @@ def test_run_reports_usage_help_and_filesystem_errors(
 def test_references_must_resolve_in_the_index(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], target_state: str
 ) -> None:
+    target_text = ARTICLE.replace("Backups", "Target")
     files = {"knowledge/a.md": ARTICLE.encode()}
     if target_state == "unstaged-anchor":
-        files["knowledge/target.md"] = ARTICLE.encode()
+        files["knowledge/target.md"] = target_text.encode()
     root = repo(tmp_path / "content", files)
     target = root / "knowledge/target.md"
-    target.write_text(ARTICLE + "\n## 2. Only in worktree\n", encoding="utf-8")
+    target.write_text(target_text + "\n## 2. Only in worktree\n", encoding="utf-8")
     source = ARTICLE + "\nSee [target](target.md#2).\n"
     stage_text(root, "knowledge/a.md", source)
     before = git(root, "write-tree")
@@ -308,7 +314,7 @@ def test_references_must_resolve_in_the_index(
     assert "missing" in capsys.readouterr().err
     assert git(root, "write-tree") == before
     assert (root / "knowledge/a.md").read_text(encoding="utf-8") == source
-    assert target.read_text(encoding="utf-8") == ARTICLE + "\n## 2. Only in worktree\n"
+    assert target.read_text(encoding="utf-8") == target_text + "\n## 2. Only in worktree\n"
 
 
 def test_external_article_symlinks_are_refused_without_writing(
@@ -368,14 +374,15 @@ def test_an_internal_link_stamps_only_the_worktree_target_outside_the_change_set
 
 @pytest.mark.parametrize("target_state", ["head", "staged"])
 def test_references_to_indexed_targets_pass(tmp_path: Path, target_state: str) -> None:
+    target_text = ARTICLE.replace("Backups", "Target")
     root = repo(
         tmp_path / "content",
-        {"knowledge/a.md": ARTICLE.encode(), "knowledge/target.md": ARTICLE.encode()},
+        {"knowledge/a.md": ARTICLE.encode(), "knowledge/target.md": target_text.encode()},
     )
     fragment = "1"
     if target_state == "staged":
         fragment = "2"
-        stage_text(root, "knowledge/target.md", ARTICLE + "\n## 2. New section\n")
+        stage_text(root, "knowledge/target.md", target_text + "\n## 2. New section\n")
     stage_text(root, "knowledge/a.md", ARTICLE + f"\nSee [target](target.md#{fragment}).\n")
 
     assert hook.pre_commit(root, NOW) == 0
@@ -419,7 +426,7 @@ def test_stamping_preserves_worktree_crlf_when_git_normalizes_the_index(tmp_path
 def test_section_removal_blocks_an_unchanged_incoming_reference(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    source = ARTICLE + "\nSee [b](b.md#2).\n"
+    source = ARTICLE.replace("Backups", "Index") + "\nSee [b](b.md#2).\n"
     root = repo(
         tmp_path / "content",
         {
@@ -456,7 +463,7 @@ def test_an_invalid_incoming_reference_is_not_newly_broken_by_target_removal(
 
 
 def test_renaming_a_target_refuses_the_unchanged_incoming_reference(tmp_path: Path) -> None:
-    source = ARTICLE + "\nSee [b](b.md#1).\n"
+    source = ARTICLE.replace("Backups", "Index") + "\nSee [b](b.md#1).\n"
     root = repo(
         tmp_path / "content",
         {"knowledge/a.md": source.encode(), "knowledge/b.md": ARTICLE.encode()},

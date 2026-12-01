@@ -99,7 +99,9 @@ def test_a_directory_is_not_a_file(context: Context) -> None:
 
 
 def test_a_missing_file_is_reported(context: Context) -> None:
-    with pytest.raises(KbError, match=r'^kb read: no file matches "knowledge/nope\.md"$'):
+    with pytest.raises(
+        KbError, match=r'^kb read: no file, title, or alias matches "knowledge/nope\.md"'
+    ):
         read.render(context, "knowledge/nope.md")
 
 

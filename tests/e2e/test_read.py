@@ -108,6 +108,77 @@ def test_unique_file_name_resolves_and_prints_the_canonical_path(kb: Kb) -> None
     assert result.stdout == PLEX_FILE
 
 
+def test_front_matter_title_and_alias_resolve_with_sections(kb: Kb) -> None:
+    path = "knowledge/siding.md"
+    (kb.content / path).write_text(
+        "---\ntitle: The Siding Project\naliases:\n  - 3Gen\n  - Siding Job\nupdated: 2026-11-30\n"
+        "---\n# Work on the house\n\n## Open items\nOrder materials.\n",
+        encoding="utf-8",
+    )
+
+    alias = kb("read", "3gen")
+    assert alias.returncode == 0, alias.stderr
+    assert alias.stdout == kb("read", path).stdout
+    title = kb("read", "  THE\tSIDING   project#1")
+    assert title.returncode == 0, title.stderr
+    assert title.stdout == kb("read", f"{path}#1").stdout
+    assert kb("read", "siding\tjob#open-items").stdout == (
+        f"{path}#open-items | Open items | updated 2026-11-30\n## Open items\nOrder materials.\n"
+    )
+    heading = kb("read", "Work on the house")
+    assert heading.returncode == 1
+    assert heading.stdout == ""
+
+
+def test_existing_path_takes_precedence_over_an_alias(kb: Kb) -> None:
+    (kb.content / "knowledge" / "media.md").write_text(
+        "---\ntitle: Media Projects\naliases:\n  - infra/plex.md\n---\n# Other media\n",
+        encoding="utf-8",
+    )
+
+    result = kb("read", "infra/plex.md#2")
+
+    assert result.returncode == 0
+    assert result.stdout == TRANSCODING
+
+
+def test_near_match_lists_five_titles_and_aliases_without_selecting_one(kb: Kb) -> None:
+    path = "knowledge/siding.md"
+    (kb.content / path).write_text(
+        "---\ntitle: Siding Project\naliases:\n  - Siding Plan\n  - Siding Job\n---\n# Siding\n",
+        encoding="utf-8",
+    )
+
+    result = kb("read", "siding projct#top")
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    lines = result.stderr.splitlines()
+    assert lines[:3] == [
+        'kb read: no file, title, or alias matches "siding projct"',
+        "Closest titles and aliases:",
+        f"  Siding Project | {path}",
+    ]
+    assert f"  Siding Job | {path}" in lines
+    assert f"  Siding Plan | {path}" in lines
+    assert len(lines) == 7
+
+
+def test_ambiguous_name_lists_the_matching_pages(kb: Kb) -> None:
+    for path in ("knowledge/first.md", "knowledge/second.md"):
+        (kb.content / path).write_text("---\naliases:\n  - 3Gen\n---\n", encoding="utf-8")
+
+    result = kb("read", "3gen")
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        'kb read: "3gen" matches 2 pages:',
+        "  3Gen | knowledge/first.md",
+        "  3Gen | knowledge/second.md",
+    ]
+
+
 def test_knowledge_relative_path_resolves(kb: Kb) -> None:
     result = kb("read", "infra/plex.md#2")
     assert result.stdout == TRANSCODING
@@ -255,7 +326,9 @@ def test_missing_file_is_reported(kb: Kb) -> None:
     result = kb("read", "knowledge/infra/nope.md")
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == 'kb read: no file matches "knowledge/infra/nope.md"\n'
+    assert result.stderr.startswith(
+        'kb read: no file, title, or alias matches "knowledge/infra/nope.md"\n'
+    )
 
 
 def test_ambiguous_file_name_lists_the_candidates(kb: Kb) -> None:

@@ -17,7 +17,7 @@ with its fix.
 
 ```sh
 kb recall QUERY...    # find the curated sections that answer a query
-kb read LOCATOR...    # print the text that each locator names
+kb read LOCATOR...    # read by path, locator, front matter title, or alias
 kb map [PATH]         # list the articles under PATH, with their sections
 kb links ARTICLE [--mentions]  # show links from and to an article
 kb questions [--context PATH] [--all] [--limit N]
@@ -37,6 +37,12 @@ kb --help             # every command
 Locators look like `knowledge/infra/nas.md#2` (an H2 section), `#1.1` (an H3
 section), `#top` (the prose before the first H2), `#title`, or a bare path. Every
 locator that `recall` and `map` print is accepted by `read` unchanged.
+For pages under `knowledge/`, `kb read` also accepts an exact front matter
+title or alias, such as `kb read "3gen"` or `kb read "The Siding Project#1"`.
+Knowledge page fragments can use heading anchors, such as `#open-items`.
+Name matching ignores case and treats runs of whitespace as one space.
+An existing path takes precedence. If there is no exact match, `read` exits
+with an error and lists up to five similar titles or aliases with their paths.
 Curated headers in `kb read` and `kb recall` show the article's
 `updated` date or the `synced` date for a file under `sources/`.
 An article without an `updated` date shows a header such as
@@ -232,6 +238,11 @@ another H2, or contains a date. It also warns if `## Related` precedes
 another H2 or the article exceeds 300 lines or 15 H2 sections.
 External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
+
+V4 reports an error when a selected page shares a front matter title or
+alias with another page under `knowledge/`. The check uses the same name
+matching as `kb read` and lists the conflicting paths. The content hook
+checks names in the staged snapshot.
 
 `updated` must be a valid `YYYY-MM-DD` date. Lint warns once per legacy
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`,
