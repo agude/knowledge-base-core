@@ -222,6 +222,27 @@ Write `as of YYYY-MM-DD` in plain text next to facts that change. Lint warns
 about date-like text after `as of` that uses another format or gives an invalid
 calendar date. It skips fenced and inline code.
 
+Use named Markdown footnotes for Decisions entries, History entries, and
+facts with an `as of` date. Write a reference such as `[^3gen-paid]` beside
+the claim and put its definition after the last section. Indent continuation
+lines by four spaces.
+
+```markdown
+The invoice is paid in full as of 2026-10-14.[^3gen-paid]
+
+[^3gen-paid]: [Receipt](../../sources/2026-10-14-3gen-receipt.md);
+    observation `observations/archived/20261014T205754-bd258adc.md#3`.
+```
+
+A citation can use a Markdown link to a `sources/` record, an inline-code
+`observations/` locator relative to the content root, or plain text
+`Alex, YYYY-MM-DD` for a fact Alex supplied. Observation locators may include
+a numbered section or heading slug, both of which `kb read` accepts.
+Lint reports undefined references, unused or duplicate definitions, and
+unresolved observation locators. Markdown links inside definitions use the
+same checks as links in article prose. `kb read ARTICLE#SECTION` and
+`kb recall` print the cited definitions after each displayed section.
+
 `kb lint --stale [N]` lists up to N dates (20 by default) from H2 or H3
 sections titled Status or Open items, regardless of capitalization.
 Each row shows the locator, heading, and date, oldest first. If a date is
@@ -267,10 +288,16 @@ section number, or `top` with `--after` for a new first H2.
 - `move` takes a whole section to a new place under the same rules.
 - `remove` deletes a whole section.
 
+Section edits keep footnote definitions at the end of the article and remove
+definitions whose last reference an edit removes. Include new definitions
+with new references on stdin. You can reuse an existing label or include its
+unchanged definition when copying a section from `kb read`.
+
 Text on stdin is scanned for possible secrets before anything is written. It
 must not start with `---`, contain an H1, or leave a code fence open. CRLF
-input is normalized and written with the article's line ending; lines outside
-the edit keep their bytes. The edited article is linted in memory, and an edit
+input is normalized and written with the article's line ending. Outside the
+edited prose and footnote definitions, lines keep their bytes. The edited
+article is linted in memory, and an edit
 that adds a lint error is refused. The file is replaced atomically under the
 shared writer lock and left uncommitted.
 

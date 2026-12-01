@@ -17,7 +17,7 @@ def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
     definition_lines: set[int] = set()
     for line_index, line in enumerate(lines):
         match = _DEFINITION.fullmatch(line)
-        if match is None:
+        if match is None or match.group(1).startswith("^"):
             continue
         target = _destination(match.group(2), 0)
         if target is not None:

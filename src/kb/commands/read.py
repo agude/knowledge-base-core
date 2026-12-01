@@ -51,7 +51,10 @@ def render(context: Context, word: str) -> str:
     name = f"{relpath}#{locator.fragment}"
     heading = selection.heading or locators.display_title(document)
     head = _header(document, name, heading, selection.section)
-    return locators.block(head, selection.lines)
+    lines = selection.lines
+    if corpus.is_curated(relpath) and locator.fragment != "title":
+        lines = document.cited_lines(selection.section)
+    return locators.block(head, lines)
 
 
 def _file(context: Context, path: str) -> str:
@@ -66,7 +69,7 @@ def _file(context: Context, path: str) -> str:
 def _whole_file(document: Document, relpath: str) -> str:
     head = _header(document, relpath, locators.display_title(document), None)
     body = locators.outline(document)
-    top = document.top_lines()
+    top = document.cited_lines(None) if corpus.is_curated(relpath) else document.top_lines()
     if body and top:
         body.append("")
     body.extend(top)

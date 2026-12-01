@@ -97,6 +97,7 @@ def references(document: Document) -> list[Reference]:
             line_index < document.body_start
             or line_index in document.fenced_lines
             or line_index in metadata_lines
+            or line_index in document.footnotes.definition_code_lines
         )
         else _INLINE_CODE.sub("", line)
         for line_index, line in enumerate(document.lines)
@@ -132,7 +133,7 @@ def reference_findings(
     *,
     content: snapshot.Content | None = None,
 ) -> list[Finding]:
-    """Check one document's local links, caching each Markdown target."""
+    """Check local links and cited observations, caching each Markdown target."""
     findings: list[Finding] = []
     content = snapshot.Worktree(root) if content is None else content
     for reference in references(source):
@@ -173,10 +174,7 @@ def reference_findings(
         if not has_fragment or not fragment or not relpath.endswith(".md"):
             continue
 
-        target_document = documents.get(relpath)
-        if target_document is None:
-            target_document = model.parse(relpath, corpus.decode_text(content.read_bytes(relpath)))
-            documents[relpath] = target_document
+        target_document = _target_document(content, documents, relpath)
         if not fragment_resolves(target_document, fragment):
             message = f"missing local Markdown link anchor '#{fragment}': {reference.destination}"
             findings.append(
@@ -189,6 +187,45 @@ def reference_findings(
                     ("link", reference.destination),
                 )
             )
+    findings.extend(_observation_findings(content, source, documents))
+    return findings
+
+
+def _target_document(
+    content: snapshot.Content, documents: dict[str, Document], relpath: str
+) -> Document:
+    if relpath not in documents:
+        documents[relpath] = model.parse(relpath, corpus.decode_text(content.read_bytes(relpath)))
+    return documents[relpath]
+
+
+def _observation_findings(
+    content: snapshot.Content, source: Document, documents: dict[str, Document]
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for definition in source.footnotes.definitions:
+        for observation in definition.observations:
+            locator = locators.parse_locator(observation.locator)
+            try:
+                relpath = content.resolve(locator.path)
+            except (ValueError, RuntimeError):
+                relpath = ""
+            if relpath.startswith("observations/") and content.is_file(relpath):
+                if locator.fragment is None:
+                    continue
+                target = _target_document(content, documents, relpath)
+                if locators.select(target, locator.fragment) is not None:
+                    continue
+            findings.append(
+                Finding(
+                    source.path,
+                    observation.line + 1,
+                    "error",
+                    f"unresolved footnote observation: {observation.locator}",
+                    relpath or None,
+                    ("observation", observation.locator),
+                )
+            )
     return findings
 
 
@@ -198,11 +235,38 @@ def check_document(document: Document) -> list[Finding]:
     _check_front_matter(document, findings)
     _check_headings(document, findings)
     _check_section_metadata(document, findings)
+    _check_footnotes(document, findings)
     for mention in document.as_of_mentions:
         if mention.date is None:
             message = f"malformed as of date, expected YYYY-MM-DD: {mention.text}"
             _add(findings, document, mention.line + 1, "warning", message)
     return sorted(findings, key=_finding_order)
+
+
+def _check_footnotes(document: Document, findings: list[Finding]) -> None:
+    notes = document.footnotes
+    used = notes.used_labels(document.body_start, len(document.lines))
+    defined: set[str] = set()
+    references = list(notes.references)
+    for definition in notes.definitions:
+        label = definition.label
+        if label in defined:
+            _add(
+                findings, document, definition.start + 1, "error", f"duplicate footnote [^{label}]"
+            )
+        elif label not in used:
+            _add(findings, document, definition.start + 1, "error", f"unused footnote [^{label}]")
+        defined.add(label)
+        references.extend(definition.references)
+    for reference in references:
+        if reference.label not in defined:
+            _add(
+                findings,
+                document,
+                reference.line + 1,
+                "error",
+                f"undefined footnote [^{reference.label}]",
+            )
 
 
 def _check_front_matter(document: Document, findings: list[Finding]) -> None:

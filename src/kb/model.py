@@ -37,7 +37,8 @@ from dataclasses import dataclass
 from datetime import date
 from functools import cached_property
 
-from kb import dates
+from kb import dates, footnotes
+from kb.markdown import fence_closes, fence_opening
 
 DEPRECATED_METADATA_FIELDS = frozenset({"ttl", "verified"})
 SECTION_FIELDS = DEPRECATED_METADATA_FIELDS | {
@@ -55,7 +56,6 @@ _RULE = re.compile(r"---[ \t]*")
 _KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(.*)")
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _ITEM = re.compile(r"[ \t]*-[ \t]+(.*)")
-_FENCE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})(.*)")
 _HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
 _CLOSING_HASHES = re.compile(r"(.*[^#\s])[ \t]+#+")
 _ESCAPED = re.compile(r'\\(["\\])')
@@ -180,10 +180,41 @@ class Document:
         """The body before the first H2, without leading or trailing blank lines."""
         return _trim(self.lines[self.body_start : self.top_end])
 
+    def cited_lines(self, section: Section | None) -> tuple[str, ...]:
+        """A section or the lead, followed by the definitions it cites."""
+        start, end = (
+            (self.body_start, self.top_end) if section is None else (section.start, section.end)
+        )
+        notes = self.footnotes
+        body = _trim(
+            [
+                line
+                for index, line in enumerate(self.lines[start:end], start)
+                if index not in notes.definition_lines
+            ]
+        )
+        definitions = notes.cited_lines(self.lines, start, end)
+        return (*body, "", *definitions) if definitions else body
+
+    @cached_property
+    def footnotes(self) -> footnotes.Footnotes:
+        """Article-level definitions and references outside fences and legacy markers."""
+        comments = frozenset(
+            index
+            for comment in self.metadata_comments
+            for index in range(comment.span.start, comment.span.end)
+        )
+        return footnotes.parse(self.lines, self.body_start, self.fenced_lines | comments)
+
     @cached_property
     def as_of_mentions(self) -> tuple[dates.AsOfMention, ...]:
         """The article's date-like markers outside headings, fences, and section metadata."""
-        skipped = self.heading_lines | self.fenced_lines | self.comment_lines
+        skipped = (
+            self.heading_lines
+            | self.fenced_lines
+            | self.comment_lines
+            | self.footnotes.definition_lines
+        )
         body = [
             "" if index in skipped else line
             for index, line in enumerate(self.lines[self.body_start :], self.body_start)
@@ -209,12 +240,13 @@ class Document:
         """The oldest date in the section or top prose, if any."""
         return min(self.as_of_dates(section), default=None)
 
-    def prose(self, start: int, end: int) -> tuple[str, ...]:
-        """The lines from start to end that are text: no headings and no metadata comments."""
+    def prose(self, start: int, end: int, *, skip_footnotes: bool = False) -> tuple[str, ...]:
+        """Text without headings or metadata comments, optionally excluding footnotes."""
+        skipped = self.heading_lines | self.comment_lines
+        if skip_footnotes:
+            skipped |= self.footnotes.definition_lines
         kept = [
-            line
-            for index, line in enumerate(self.lines[start:end], start)
-            if index not in self.heading_lines and index not in self.comment_lines
+            line for index, line in enumerate(self.lines[start:end], start) if index not in skipped
         ]
         return _trim(kept)
 
@@ -600,26 +632,6 @@ def _scan(
             if heading[0] == 1:
                 h1_positions.append(index)
     return inside, headings, tuple(h1_positions), unclosed_fence_start
-
-
-def fence_opening(line: str) -> tuple[str, int] | None:
-    """The fence character and length when line opens a fence."""
-    match = _FENCE.fullmatch(line)
-    if match is None:
-        return None
-    marker, info = match.group(1), match.group(2)
-    if marker[0] == "`" and "`" in info:
-        return None
-    return marker[0], len(marker)
-
-
-def fence_closes(line: str, marker: str, length: int) -> bool:
-    """True when line closes an open fence of this character and length."""
-    match = _FENCE.fullmatch(line)
-    if match is None:
-        return False
-    closing, info = match.group(1), match.group(2)
-    return closing[0] == marker and len(closing) >= length and not info.strip(" \t")
 
 
 def _heading(line: str) -> tuple[int, str] | None:

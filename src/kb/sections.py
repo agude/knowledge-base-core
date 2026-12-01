@@ -3,14 +3,16 @@
 The writer supplies whole sections as text; these functions decide where the text lands.
 A section is an H2 with its H3s, or one H3, as model.parse numbers them. Every function
 takes an article's text and returns the edited text and the line span of what it wrote.
-Lines outside the edited span keep their bytes, including their line endings.
+Lines outside the edited span and footnote definitions keep their bytes.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from dataclasses import replace as replace_fields
 from typing import Literal
 
 from kb import model
+from kb.footnotes import Definition
 from kb.model import Document, LineSpan, Section
 
 Placement = Literal["after", "before"]
@@ -42,6 +44,76 @@ class Block:
 
     lines: tuple[str, ...]
     headings: tuple[Heading, ...]
+
+
+def edit_with_footnotes(text: str, edit: Callable[[str], Edited]) -> Edited:
+    """Apply a section edit with the article's footnotes outside the edited ranges."""
+    before = model.parse("", text)
+    original = before.footnotes
+    original_raw = model.split_raw_lines(text)
+    edited = edit(_without_definitions(original_raw, original.definition_lines))
+    after = model.parse("", edited.text)
+    supplied = after.footnotes
+    if not original.definitions and not supplied.definitions:
+        return edited
+
+    existing = {
+        (definition.label, before.lines[definition.start : definition.end])
+        for definition in original.definitions
+    }
+    additions: list[Definition] = []
+    for definition in supplied.definitions:
+        key = (definition.label, after.lines[definition.start : definition.end])
+        if key in existing:
+            # A section copied from kb read can include its existing citations.
+            existing.remove(key)
+        else:
+            additions.append(definition)
+    combined = replace_fields(supplied, definitions=(*original.definitions, *additions))
+    used_before = original.used_labels(before.body_start, len(before.lines))
+    used_after = combined.used_labels(after.body_start, len(after.lines))
+    dropped = used_before - used_after
+    kept = [
+        original_raw[definition.start : definition.end]
+        for definition in original.definitions
+        if definition.label not in dropped
+    ]
+    raw = model.split_raw_lines(edited.text)
+    kept.extend(raw[definition.start : definition.end] for definition in additions)
+    return Edited(
+        _write_definitions(raw, supplied.definition_lines, kept),
+        _without_definition_span(edited.written, supplied.definition_lines),
+    )
+
+
+def _without_definitions(raw: Sequence[str], occupied: frozenset[int]) -> str:
+    return "".join(line for index, line in enumerate(raw) if index not in occupied)
+
+
+def _write_definitions(
+    raw: Sequence[str], occupied: frozenset[int], definitions: Sequence[Sequence[str]]
+) -> str:
+    ending = _ending(raw)
+    body = model.split_raw_lines(_without_definitions(raw, occupied))
+    while body and not body[-1].strip():
+        body.pop()
+    if body and not body[-1].endswith(("\n", "\r")):
+        body[-1] += ending
+    for definition in definitions:
+        if body:
+            body.append(ending)
+        body.extend(definition)
+        if not body[-1].endswith(("\n", "\r")):
+            body[-1] += ending
+    return "".join(body)
+
+
+def _without_definition_span(span: LineSpan | None, occupied: frozenset[int]) -> LineSpan | None:
+    if span is None:
+        return None
+    start = span.start - sum(index < span.start for index in occupied)
+    end = span.end - sum(index < span.end for index in occupied)
+    return LineSpan(start, end) if start < end else None
 
 
 def parse_block(text: str) -> Block:

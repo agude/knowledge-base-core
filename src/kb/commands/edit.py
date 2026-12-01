@@ -105,7 +105,7 @@ def run(words: Sequence[str]) -> int:
             article = articles.read(root, relpath, WHO)
             edit = _operation(action, fragment, placement, supplied)
             try:
-                edited = edit(article.text)
+                edited = sections.edit_with_footnotes(article.text, edit)
             except sections.EditError as error:
                 raise KbError(_refusal(relpath, article.text, str(error))) from error
             report = _check(root, relpath, article.text, edited)
