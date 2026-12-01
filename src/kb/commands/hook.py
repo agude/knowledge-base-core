@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import args, corpus, dates, git, git_paths, lint, model, publish, snapshot
+from kb import args, corpus, dates, git, git_paths, model, publish, snapshot
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
@@ -66,16 +66,14 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
         root, changes, content=content, baseline=snapshot.read_head(root, WHO)
     )
     for finding in verdict.warnings:
-        _say(_finding_line(finding))
+        _say(str(finding))
     if verdict.blocking:
         for finding in verdict.blocking:
-            _say(_finding_line(finding))
+            _say(str(finding))
         _say("lint errors; commit rejected, nothing modified.")
         return 1
-    if verdict.preexisting:
-        _say(f"Preexisting (not blocking): {len(verdict.preexisting)}")
-        for finding in verdict.preexisting:
-            _say(f"  {_finding_line(finding)}")
+    for line in verdict.preexisting_lines():
+        _say(line)
     today = dates.now(environ).date().isoformat()
     edits, kept = _stamp_edits(root, articles, today, partial=_is_partial(root, environ))
     for relpath, current in kept:
@@ -203,10 +201,6 @@ def _write_and_stage(root: Path, edit: _Edit) -> None:
     (root / edit.relpath).write_bytes(edit.content)
     result = git.run(root, "add", "--", edit.relpath)
     _require_success(result, f"cannot stage {edit.relpath}")
-
-
-def _finding_line(finding: lint.Finding) -> str:
-    return f"{finding.path}:{finding.line}: {finding.severity}: {finding.message}"
 
 
 def _say(text: str) -> None:

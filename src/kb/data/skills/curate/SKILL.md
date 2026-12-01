@@ -82,8 +82,9 @@ kb edit remove ARTICLE#N
 
 To change one bullet or add an entry mid-section, read the section with
 `kb read`, rewrite the whole section, and `replace` it. Several headings in the
-text split a section that is too long. `replace` removes the section's legacy
-marker. Each edit prints the locators it wrote and any section it renumbered.
+text split a section that is too long. `replace` strips valid legacy section
+markers from stdin, including markers copied from `kb read`. Each edit prints
+the locators it wrote and any section it renumbered.
 Use the printed locator for completion.
 
 Completion records the observation's destinations in the batch manifest.
@@ -160,12 +161,15 @@ kb curate finish RUN
 
 `finish` renumbers a destination whose section moved when its heading is still
 unique, and names `kb curate amend` for any other changed destination. The
-commit message maps observations to section destinations by heading slug.
+commit message uses heading slugs for section destinations and keeps the
+numbered locator when the slug is empty. Repeated slugs receive numeric
+suffixes in article order.
 `finish` validates the publication set, commits it once, then fetches, rebases,
 and pushes. It refuses pending work, interrupted archives, staged changes,
 and files outside the batch. Lint errors in changed articles and newly broken
-references in unchanged articles block publication. Warnings are printed and
-publication can proceed. If publication fails after the local commit,
+references in unchanged articles block publication. Finish lists warnings in
+changed articles and preexisting reference errors. It summarizes the remaining
+findings in unchanged articles. If publication fails after the local commit,
 resolve the reported cause and run `kb sync` or repeat `kb curate finish RUN`;
 the repeat pushes the existing commit without creating another. Use
 `--no-push` only when the user requests a local commit or the machine is

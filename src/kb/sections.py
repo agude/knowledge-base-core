@@ -166,7 +166,7 @@ def replace(text: str, key: str, replacement: str) -> Edited:
     """Replace a whole section with one or more sections of the same level."""
     document = model.parse("", text)
     target = section(document, key)
-    block = _sections_block(replacement)
+    block = _sections_block(_without_legacy_markers(replacement))
     if block.headings[0].level != target.level:
         raise EditError(f"section {key} is an H{target.level}; the text must start with one")
     return _splice(text, document, target.start, target.end, block.lines)
@@ -195,8 +195,21 @@ def replace_top(text: str, replacement: str) -> Edited:
     The H1 stays. The lead is prose, so the text must not contain H2 or H3 headings.
     """
     document = model.parse("", text)
-    block = _lead_block(replacement, "replace")
+    block = _lead_block(_without_legacy_markers(replacement), "replace")
     return _splice(text, document, _lead_start(document), document.top_end, block.lines)
+
+
+def _without_legacy_markers(text: str) -> str:
+    """Drop complete marker lines from replacement text outside code fences."""
+    # Replacement text has no front matter.
+    document = model.parse("", "\n" + text.replace("\r\n", "\n").replace("\r", "\n"))
+    markers = {
+        index
+        for comment in document.metadata_comments
+        if not comment.diagnostics
+        for index in range(comment.span.start, comment.span.end)
+    }
+    return "\n".join(line for index, line in enumerate(document.lines) if index not in markers)
 
 
 def append_top(text: str, addition: str) -> Edited:

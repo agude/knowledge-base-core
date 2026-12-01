@@ -114,6 +114,35 @@ def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
     assert "front.md: incorporated -> knowledge/workflow.md#second\n" in message
 
 
+def test_finish_uses_unicode_and_unique_document_order_anchors(git_kb: Kb) -> None:
+    run = _batch(git_kb, "front.md")
+    _article(git_kb).write_text(
+        ARTICLE + "\n## 日本語\n## Café -- 2!\n### Café -- 2!\n## Café -- 2!\n## !!!\n",
+        encoding="utf-8",
+    )
+    locators = ("#6", "#5", "#3", "#4.1", "#4")
+    completed = git_kb(
+        "curate",
+        "complete",
+        run,
+        "front.md",
+        "--disposition",
+        "incorporated",
+        *(f"knowledge/workflow.md{fragment}" for fragment in locators),
+    )
+    assert completed.returncode == 0, completed.stderr
+
+    finished = git_kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    message = run_git(git_kb.content, "log", "-1", "--format=%B")
+    assert (
+        "front.md: incorporated -> knowledge/workflow.md#6, knowledge/workflow.md#café----2-2, "
+        "knowledge/workflow.md#日本語, knowledge/workflow.md#café----2-1, "
+        "knowledge/workflow.md#café----2\n"
+    ) in message
+
+
 def test_finish_publishes_an_article_with_lint_warnings_and_reports_them(git_kb: Kb) -> None:
     run = _batch(git_kb, "front.md")
     completed = git_kb(

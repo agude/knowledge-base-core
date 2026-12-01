@@ -40,7 +40,7 @@ class Invalid:
 class ArticleMeta:
     """An article's front matter fields, converted, as one section sees them.
 
-    Synced and sources can come from the section, its H2, or the article.
+    Synced can come from the section, its H2, or the article.
     Title, updated, conflict, and aliases always come from the article.
     """
 
@@ -48,7 +48,6 @@ class ArticleMeta:
     updated: date | Invalid | None
     conflict: str | None
     synced: date | Invalid | None
-    sources: tuple[str, ...]
     aliases: tuple[str, ...]
 
     @classmethod
@@ -59,7 +58,6 @@ class ArticleMeta:
             updated=_unlocated(_date(resolve(document, None, "updated"))),
             conflict=document.scalar("conflict"),
             synced=_unlocated(_date(resolve(document, section, "synced"))),
-            sources=document.items("sources", section),
             aliases=document.items("aliases"),
         )
 

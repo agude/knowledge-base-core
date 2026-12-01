@@ -38,6 +38,27 @@ class Verdict:
     warnings: tuple[lint.Finding, ...]
     preexisting: tuple[lint.Finding, ...]
 
+    def preexisting_lines(self) -> list[str]:
+        """List unchanged reference errors and summarize the remaining findings."""
+        references = [
+            finding
+            for finding in self.preexisting
+            if finding.severity == "error" and finding.reference is not None
+        ]
+        remaining_count = len(self.preexisting) - len(references)
+        lines: list[str] = []
+        if references:
+            lines.append(f"Preexisting (not blocking): {len(references)}")
+            lines.extend(f"  {finding}" for finding in references)
+        if remaining_count:
+            warning_count = sum(finding.severity == "warning" for finding in self.preexisting)
+            label = "warnings" if remaining_count == warning_count else "findings"
+            lines.append(
+                f"Preexisting {label} in unchanged articles: {remaining_count} "
+                "(run kb lint for details)"
+            )
+        return lines
+
 
 def is_article(path: str) -> bool:
     """Whether a content-relative path is a Markdown article under knowledge/."""
@@ -187,7 +208,9 @@ def _invalid_references(root: Path, content: snapshot.Content) -> frozenset[tupl
     return frozenset(invalid)
 
 
-def render_message(run_id: str, batch: curation.Batch, changes: Iterable[Change]) -> str:
+def render_message(
+    run_id: str, batch: curation.Batch, changes: Iterable[Change], content: snapshot.Content
+) -> str:
     """The finishing commit's message, rendered from the manifest and the publication set.
 
     Lists are complete.
@@ -208,7 +231,10 @@ def render_message(run_id: str, batch: curation.Batch, changes: Iterable[Change]
         lines.extend(f"- {change.path} ({_change_word(change)})" for change in articles)
         lines.append("")
     lines.append("Outcomes:")
-    lines.extend(f"- {_outcome(member)}" for member in batch.members)
+    anchors = _destination_anchors(
+        (destination for member in complete for destination in member.destinations), content
+    )
+    lines.extend(f"- {_outcome(member, anchors)}" for member in batch.members)
     questions = [
         change.path
         for change in listed
@@ -230,20 +256,31 @@ def _change_word(change: Change) -> str:
     return "modified"
 
 
-def _outcome(member: curation.Member) -> str:
+def _outcome(member: curation.Member, anchors: dict[str, str]) -> str:
     if member.status != "complete":
         return f"{member.filename}: {member.status} ({member.reason or ''})"
     if member.disposition == "ephemeral":
         return f"{member.filename}: ephemeral ({member.reason or ''})"
     destinations = ", ".join(
-        _destination_anchor(destination) for destination in member.destinations
+        anchors.get(destination.locator, destination.locator) for destination in member.destinations
     )
     return f"{member.filename}: {member.disposition} -> {destinations}"
 
 
-def _destination_anchor(destination: curation.Destination) -> str:
-    """Use the recorded heading for numbered sections in the commit message."""
-    path, _, fragment = destination.locator.partition("#")
-    if destination.heading and locators.NUMBERED.fullmatch(fragment):
-        return f"{path}#{locators.heading_slug(destination.heading)}"
-    return destination.locator
+def _destination_anchors(
+    destinations: Iterable[curation.Destination], content: snapshot.Content
+) -> dict[str, str]:
+    """Use the staged headings, including those the batch does not cite."""
+    anchors: dict[str, str] = {}
+    article_slugs: dict[str, dict[str, str]] = {}
+    for destination in destinations:
+        path, _, fragment = destination.locator.partition("#")
+        if not locators.NUMBERED.fullmatch(fragment):
+            continue
+        if path not in article_slugs:
+            document = model.parse(path, corpus.decode_text(content.read_bytes(path)))
+            article_slugs[path] = locators.section_slugs(document)
+        slug = article_slugs[path].get(fragment)
+        if slug:
+            anchors[destination.locator] = f"{path}#{slug}"
+    return anchors

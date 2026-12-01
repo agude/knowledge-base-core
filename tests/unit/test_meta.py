@@ -202,7 +202,6 @@ def test_article_fields_are_converted() -> None:
         updated=date(2026, 10, 2),
         conflict="unresolved",
         synced=None,
-        sources=("sources/a.md",),
         aliases=("nickname",),
     )
 
@@ -219,7 +218,7 @@ def test_missing_article_fields_read_as_none_or_empty() -> None:
     read = meta.ArticleMeta.read(article("title: Example\n"))
 
     assert (read.updated, read.conflict, read.synced) == (None, None, None)
-    assert (read.sources, read.aliases) == ((), ())
+    assert read.aliases == ()
 
 
 def test_a_front_matter_list_is_not_a_scalar_field() -> None:

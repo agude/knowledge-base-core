@@ -37,6 +37,9 @@ class Finding:
     reference: tuple[str, str] | None = None
     is_deprecation: bool = False
 
+    def __str__(self) -> str:
+        return f"{self.path}:{self.line}: {self.severity}: {self.message}"
+
     @classmethod
     def deprecated(cls, path: str, line: int, message: str) -> Self:
         """Report deprecated syntax as a warning with a stable prefix."""
@@ -86,25 +89,26 @@ def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT)
 
 def references(document: Document) -> list[Reference]:
     """Return Markdown links read from one parsed document."""
-    metadata_lines = {
-        line_index
-        for comment in document.metadata_comments
-        for line_index in range(comment.span.start, comment.span.end)
-    }
     link_lines = [
         ""
         if (
             line_index < document.body_start
             or line_index in document.fenced_lines
-            or line_index in metadata_lines
             or line_index in document.footnotes.definition_code_lines
         )
-        else _INLINE_CODE.sub("", line)
+        else line
         for line_index, line in enumerate(document.lines)
     ]
+    for comment in document.metadata_comments:
+        if comment.closed:
+            last = comment.span.end - 1
+            link_lines[comment.span.start : last] = [""] * (last - comment.span.start)
+            link_lines[last] = link_lines[last].partition("-->")[2]
     return [
         Reference(document.path, line, destination)
-        for line, destination in links.destinations(link_lines)
+        for line, destination in links.destinations(
+            [_INLINE_CODE.sub("", line) for line in link_lines]
+        )
     ]
 
 
@@ -121,7 +125,9 @@ def fragment_resolves(document: Document, fragment: str) -> bool:
     lowered = locators.lower_heading(fragment)
     return any(
         section.level in (2, 3)
-        and (section.heading == fragment or locators.heading_slug(section.heading) == lowered)
+        and (
+            section.heading == fragment or locators.legacy_heading_slug(section.heading) == lowered
+        )
         for section in document.sections
     )
 
@@ -344,8 +350,13 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
 
 
 def _check_section_metadata(document: Document, findings: list[Finding]) -> None:
+    for diagnostic in document.metadata_diagnostics:
+        _add(findings, document, diagnostic.line_index + 1, "error", diagnostic.message)
     for comment in document.metadata_comments:
-        findings.append(Finding.deprecated(document.path, comment.span.start + 1, "section marker"))
+        if not comment.diagnostics:
+            findings.append(
+                Finding.deprecated(document.path, comment.span.start + 1, "section marker")
+            )
 
 
 def _external_or_absolute(destination: str, path: str) -> bool:
