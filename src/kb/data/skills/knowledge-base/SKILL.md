@@ -38,8 +38,14 @@ section. They also show the oldest `as of YYYY-MM-DD` date
 in the displayed section when it has one. Use the dates beside individual
 facts to judge how old they are and whether they are still current.
 
-Use `kb map PATH` to see the articles and section locators in an area. Use
-`kb questions --context PATH` to list open questions about that area and its
+Use `kb map PATH` to see the articles and section locators in an area.
+Use `kb links ARTICLE` to follow local links and backlinks, including links
+in footnotes. Before updating a fact, use `kb links ARTICLE --mentions` to
+find other knowledge pages that link to the article or name its title or
+aliases. Read the reported locators and use the line numbers to find the
+references in the files.
+
+Use `kb questions --context PATH` to list open questions about that area and its
 descendants. Use `kb evidence QUERY...` when you need supporting observations,
 transcript turns, or resolved questions. Evidence rows include a locator, date,
 kind, and title or excerpt; `kb read` accepts the locator unchanged. Add

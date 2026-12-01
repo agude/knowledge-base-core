@@ -5,23 +5,12 @@ from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
-from mdit_py_plugins.footnote import footnote_plugin
+
+from kb.markdown import INLINE_HIDDEN, block_tokens
 
 _LABEL = r"\[\^(?P<label>[^\s\[\]\\]+)\]"
-_INLINE = re.compile(
-    r"\\[^\w\s]|(?P<ticks>`+)(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`)|`+|<!--.*?-->|" + _LABEL,
-    re.DOTALL,
-)
-
-# Keep definitions in source order and use block maps for exact edit spans.
-# The model supplies line boundaries. Inline scanning retains token line numbers.
-_BLOCKS = (
-    MarkdownIt()
-    .use(footnote_plugin, inline=False, move_to_end=False)
-    .disable(["normalize", "inline"])
-)
+_INLINE = re.compile(INLINE_HIDDEN + "|" + _LABEL, re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -90,7 +79,7 @@ def parse(lines: Sequence[str], start: int) -> Footnotes:
     """Find article-level footnotes and map their Markdown blocks to source lines."""
     if not any("[^" in line for line in lines[start:]):
         return Footnotes((), (), frozenset(), frozenset(), ())
-    tree = SyntaxTreeNode(_BLOCKS.parse("\n".join(lines[start:]) + "\n"))
+    tree = SyntaxTreeNode(block_tokens(lines[start:]))
     references: list[Reference] = []
     definitions: list[Definition] = []
     nested: list[NestedDefinition] = []

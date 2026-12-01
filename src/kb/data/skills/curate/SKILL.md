@@ -94,6 +94,10 @@ evidence, and open questions. Verify time-sensitive claims against current
 sources. Preserve durable facts, decisions, and useful attribution. Do not
 copy secrets or temporary task details into articles.
 
+When a fact changes, use `kb links ARTICLE --mentions` to find pages that link
+to the article or name its title or aliases. Read the matching sections and
+update every affected claim in the same batch.
+
 For an incorporated fact, write the text and let `kb edit` place it. Do not
 splice text into article files by hand. Pass the text on stdin:
 

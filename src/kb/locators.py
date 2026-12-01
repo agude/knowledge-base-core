@@ -34,6 +34,9 @@ class Locator:
     path: str
     fragment: str | None
 
+    def __str__(self) -> str:
+        return self.path if self.fragment is None else f"{self.path}#{self.fragment}"
+
 
 @dataclass(frozen=True)
 class Selection:

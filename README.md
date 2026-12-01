@@ -2,7 +2,7 @@
 
 `kb` lets LLM agent sessions read and search a knowledge base: curated
 articles and source documents, and the observations and questions behind them.
-`recall`, `read`, `map`, `questions`, and `evidence` are read-only. `kb observe`
+`recall`, `read`, `map`, `links`, `questions`, and `evidence` are read-only. `kb observe`
 records an observation, `kb gap` records an open question, and `kb sync` can
 record finished Claude Code, Codex, and Goose transcripts. `kb lint`,
 `kb new`, `kb edit`, and `kb resolve` provide curator checks and explicit
@@ -19,6 +19,7 @@ with its fix.
 kb recall QUERY...    # find the curated sections that answer a query
 kb read LOCATOR...    # print the text that each locator names
 kb map [PATH]         # list the articles under PATH, with their sections
+kb links ARTICLE [--mentions]  # show links from and to an article
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict]  # check articles before publication
@@ -91,6 +92,21 @@ Query words and curated section words are matched the same way:
 - A numeric identifier such as `50-59` or `192.168.1.10` is matched whole, and
   its parts also match. A query for `50-59` finds only sections that contain
   that identifier, and a query for `50 59` finds sections that contain the parts.
+
+### `kb links`
+
+`kb links knowledge/infra/nas.md` lists local Markdown links from the article
+and backlinks from pages under `knowledge/`. Backlinks include links to the
+article and its sections. Links in footnote definitions appear with the
+article locator and the definition's line number. Other links show the
+section locator and source line, followed by the target path and any anchor.
+The command scans the current files each time.
+
+Add `--mentions` to find lines in other knowledge pages that contain the
+article's title or an alias. The search matches whole words without regard
+to case and skips code. Each row shows a locator, a one-based line number,
+and the matching line's text. Pass the locator before the line number to
+`kb read`.
 
 ### `kb questions`
 

@@ -1,8 +1,43 @@
-"""Markdown fence syntax shared by article and footnote parsing."""
+"""Markdown syntax shared by article and footnote parsing."""
 
 import re
+from collections.abc import Sequence
+
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
+from mdit_py_plugins.footnote import footnote_plugin
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+INLINE_HIDDEN = r"\\[^\w\s]|(?P<ticks>`+)(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`)|`+|<!--.*?-->"
+_INLINE_HIDDEN = re.compile(INLINE_HIDDEN, re.DOTALL)
+_INLINE = MarkdownIt()
+_BLOCKS = (
+    MarkdownIt()
+    .use(footnote_plugin, inline=False, move_to_end=False)
+    .disable(["normalize", "inline"])
+)
+
+
+def block_tokens(lines: Sequence[str], env: dict[str, object] | None = None) -> list[Token]:
+    """Parse blocks in source order, with footnotes and line maps."""
+    return _BLOCKS.parse("\n".join(lines) + "\n", env)
+
+
+def inline_text(source: str, env: dict[str, object]) -> str:
+    """Visible text from one source line, using the document's reference definitions."""
+    tokens = _INLINE.parseInline(source, env)[0]
+    return "".join(token.content for token in tokens.children or [] if token.type == "text")
+
+
+def mask_inline_hidden(text: str) -> str:
+    """Blank code spans and HTML comments while preserving line positions."""
+
+    def mask(match: re.Match[str]) -> str:
+        if match["code"] is not None or match[0].startswith("<!--"):
+            return re.sub(r"[^\n]", " ", match[0])
+        return match[0]
+
+    return _INLINE_HIDDEN.sub(mask, text)
 
 
 def fence_opening(line: str) -> tuple[str, int] | None:

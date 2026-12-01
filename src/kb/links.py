@@ -1,10 +1,63 @@
-"""Read inline and reference-style Markdown link destinations for content linting."""
+"""Read inline and reference-style Markdown links from articles."""
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import PurePosixPath, PureWindowsPath
+from urllib.parse import unquote
+
+from kb import locators, markdown
+from kb.model import Document
 
 _DEFINITION = re.compile(r" {0,3}\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*)")
 _ESCAPED_PUNCTUATION = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])")
+_EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+@dataclass(frozen=True)
+class Reference:
+    """One Markdown link at a one-based source line."""
+
+    source_path: str
+    line: int
+    destination: str
+
+    def local_target(self, *, decode_percent_escapes: bool = False) -> locators.Locator | None:
+        """A relative target joined to the source directory, before filesystem resolution."""
+        path, separator, fragment = self.destination.partition("#")
+        if decode_percent_escapes:
+            path, fragment = unquote(path), unquote(fragment)
+        if path.startswith("/") or PureWindowsPath(path).is_absolute():
+            return None
+        if _EXTERNAL_SCHEME.match(self.destination):
+            return None
+        source = PurePosixPath(self.source_path)
+        target = str(source.parent / path) if path else self.source_path
+        return locators.Locator(target, fragment if separator else None)
+
+
+def references(document: Document) -> list[Reference]:
+    """Return Markdown links in the body, including footnote definitions."""
+    link_lines = [""] * document.body_start + list(document.lines[document.body_start :])
+    for index in document.fenced_lines | document.footnotes.definition_code_lines:
+        link_lines[index] = ""
+    for comment in document.metadata_comments:
+        if comment.closed:
+            last = comment.span.end - 1
+            link_lines[comment.span.start : last] = [""] * (last - comment.span.start)
+            link_lines[last] = link_lines[last].partition("-->")[2]
+
+    for token in markdown.block_tokens(document.lines[document.body_start :]):
+        if token.map is None:
+            continue
+        start, end = (document.body_start + index for index in token.map)
+        if token.type in {"fence", "code_block"}:
+            link_lines[start:end] = [""] * (end - start)
+        elif token.type in {"inline", "html_block"}:
+            block = "\n".join(link_lines[start:end])
+            link_lines[start:end] = markdown.mask_inline_hidden(block).split("\n")
+    visible_lines = [markdown.mask_inline_hidden(line) for line in link_lines]
+    return [Reference(document.path, line, target) for line, target in destinations(visible_lines)]
 
 
 def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:

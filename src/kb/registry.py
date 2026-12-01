@@ -9,6 +9,7 @@ from kb.commands import edit as edit_command
 from kb.commands import evidence as evidence_command
 from kb.commands import gap as gap_command
 from kb.commands import hook as hook_command
+from kb.commands import links as links_command
 from kb.commands import lint as lint_command
 from kb.commands import map as map_command
 from kb.commands import observe as observe_command
@@ -39,6 +40,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(name="read", summary="Print the text that LOCATORs name.", run=read_command.run),
     Command(name="map", summary="List articles and their sections.", run=map_command.run),
+    Command(name="links", summary="List links and mentions for an article.", run=links_command.run),
     Command(
         name="lint",
         summary="Check article structure and metadata.",

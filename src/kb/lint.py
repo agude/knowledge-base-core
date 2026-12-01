@@ -1,13 +1,13 @@
 """Article structure, metadata, and local reference checks."""
 
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Self
 
-from kb import corpus, dates, links, locators, model, snapshot
+from kb import corpus, dates, locators, model, snapshot
+from kb.links import references as references
 from kb.meta import ArticleMeta, Invalid
 from kb.model import Document
 
@@ -17,8 +17,6 @@ MAX_ARTICLE_H2S = 15
 DEFAULT_STALE_LIMIT = 20
 TEMPLATE_PLACEHOLDER = "**TODO: Replace this paragraph with the page lead.**"
 RETIRED_PAGE_FIELDS = frozenset({"ttl", "verified", "sources", "conflict"})
-_EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-_INLINE_CODE = re.compile(r"`+[^`]*`+")
 
 
 @dataclass(frozen=True)
@@ -46,15 +44,6 @@ class Finding:
     def deprecated(cls, path: str, line: int, message: str) -> Self:
         """Report deprecated syntax as a warning with a stable prefix."""
         return cls(path, line, "warning", f"deprecated: {message}", is_deprecation=True)
-
-
-@dataclass(frozen=True)
-class Reference:
-    """One local Markdown link at a one-based source line."""
-
-    source_path: str
-    line: int
-    destination: str
 
 
 @dataclass(frozen=True, order=True)
@@ -89,31 +78,6 @@ def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT)
     return sorted(found)[:limit]
 
 
-def references(document: Document) -> list[Reference]:
-    """Return Markdown links read from one parsed document."""
-    link_lines = [
-        ""
-        if (
-            line_index < document.body_start
-            or line_index in document.fenced_lines
-            or line_index in document.footnotes.definition_code_lines
-        )
-        else line
-        for line_index, line in enumerate(document.lines)
-    ]
-    for comment in document.metadata_comments:
-        if comment.closed:
-            last = comment.span.end - 1
-            link_lines[comment.span.start : last] = [""] * (last - comment.span.start)
-            link_lines[last] = link_lines[last].partition("-->")[2]
-    return [
-        Reference(document.path, line, destination)
-        for line, destination in links.destinations(
-            [_INLINE_CODE.sub("", line) for line in link_lines]
-        )
-    ]
-
-
 def fragment_resolves(document: Document, fragment: str) -> bool:
     """Whether a fragment selects text or names an H2/H3 heading in the document."""
     if fragment in {"title", "top"} and locators.select(document, fragment) is not None:
@@ -145,14 +109,12 @@ def reference_findings(
     findings: list[Finding] = []
     content = snapshot.Worktree(root) if content is None else content
     for reference in references(source):
-        path, has_fragment, fragment = reference.destination.partition("#")
-        if _external_or_absolute(reference.destination, path):
+        target = reference.local_target()
+        if target is None:
             continue
 
         try:
-            source_file = PurePosixPath(source.path)
-            target = str(source_file.parent / path) if path else str(source_file)
-            relpath = content.resolve(target)
+            relpath = content.resolve(target.path)
         except ValueError:
             message = f"local Markdown link escapes content root: {reference.destination}"
             findings.append(
@@ -179,7 +141,8 @@ def reference_findings(
                 )
             )
             continue
-        if not has_fragment or not fragment or not relpath.endswith(".md"):
+        fragment = target.fragment
+        if not fragment or not relpath.endswith(".md"):
             continue
 
         target_document = _target_document(content, documents, relpath)
@@ -403,16 +366,6 @@ def _check_section_metadata(document: Document, findings: list[Finding]) -> None
             findings.append(
                 Finding.deprecated(document.path, comment.span.start + 1, "section marker")
             )
-
-
-def _external_or_absolute(destination: str, path: str) -> bool:
-    """Whether a target is a URL or an absolute path, both outside local linting."""
-    return (
-        destination.startswith("//")
-        or _EXTERNAL_SCHEME.match(destination) is not None
-        or path.startswith("/")
-        or PureWindowsPath(path).is_absolute()
-    )
 
 
 def _add(

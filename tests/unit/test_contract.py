@@ -63,7 +63,8 @@ def test_third_party_imports_are_limited_to_the_modules_that_use_them() -> None:
     allowed = set(sys.stdlib_module_names) | {"kb"}
     third_party = {
         PACKAGE / "secrets.py": {"detect_secrets"},
-        PACKAGE / "footnotes.py": {"markdown_it", "mdit_py_plugins"},
+        PACKAGE / "footnotes.py": {"markdown_it"},
+        PACKAGE / "markdown.py": {"markdown_it", "mdit_py_plugins"},
     }
     for module in PACKAGE.rglob("*.py"):
         extra = third_party.get(module, set())
