@@ -5,14 +5,22 @@ from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from kb.markdown import fence_closes, fence_opening
+from markdown_it import MarkdownIt
+from markdown_it.tree import SyntaxTreeNode
+from mdit_py_plugins.footnote import footnote_plugin
 
 _LABEL = r"\[\^(?P<label>[^\s\[\]\\]+)\]"
-_DEFINITION = re.compile(r" {0,3}" + _LABEL + r":[ \t]*(?P<body>.*)")
-_INDENT = re.compile(r" {0,3}\t| {4}")
 _INLINE = re.compile(
-    r"\\[^\w\s]|(?P<ticks>`+)(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`)|`+|" + _LABEL,
+    r"\\[^\w\s]|(?P<ticks>`+)(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`)|`+|<!--.*?-->|" + _LABEL,
     re.DOTALL,
+)
+
+# Keep definitions in source order and use block maps for exact edit spans.
+# The model supplies line boundaries. Inline scanning retains token line numbers.
+_BLOCKS = (
+    MarkdownIt()
+    .use(footnote_plugin, inline=False, move_to_end=False)
+    .disable(["normalize", "inline"])
 )
 
 
@@ -38,11 +46,19 @@ class Definition:
 
 
 @dataclass(frozen=True)
+class NestedDefinition:
+    label: str
+    line: int
+    container: str
+
+
+@dataclass(frozen=True)
 class Footnotes:
     references: tuple[Reference, ...]
     definitions: tuple[Definition, ...]
     definition_lines: frozenset[int]
     definition_code_lines: frozenset[int]
+    nested_definitions: tuple[NestedDefinition, ...]
 
     def used_labels(self, start: int, end: int) -> set[str]:
         """Labels cited by the selected prose and by the notes it cites."""
@@ -70,120 +86,90 @@ class Footnotes:
         return found
 
 
-def parse(lines: Sequence[str], start: int, skipped: frozenset[int]) -> Footnotes:
-    """Find definitions, their inline targets, and references outside code."""
+def parse(lines: Sequence[str], start: int) -> Footnotes:
+    """Find article-level footnotes and map their Markdown blocks to source lines."""
     if not any("[^" in line for line in lines[start:]):
-        return Footnotes((), (), frozenset(), frozenset())
-    visible = [
-        "" if index < start or index in skipped else line for index, line in enumerate(lines)
-    ]
-    _mask_blocks(visible)
-    protected = {
-        index
-        for match, first, last in _inline_matches(visible)
-        if match["code"] is not None
-        for index in range(first + 1, last + 1)
-    }
+        return Footnotes((), (), frozenset(), frozenset(), ())
+    tree = SyntaxTreeNode(_BLOCKS.parse("\n".join(lines[start:]) + "\n"))
+    references: list[Reference] = []
     definitions: list[Definition] = []
+    nested: list[NestedDefinition] = []
     code_lines: set[int] = set()
-    prose = [""] * len(lines)
-    index = start
-    while index < len(lines):
-        if not visible[index]:
-            index += 1
-            continue
-        line = visible[index]
-        match = None if index in protected else _DEFINITION.fullmatch(line)
-        if match is None:
-            prose[index] = line
-            index += 1
-            continue
-
-        end = _definition_end(lines, index + 1, skipped)
-        body = [match["body"], *(_INDENT.sub("", line, count=1) for line in lines[index + 1 : end])]
-        code_lines.update(index + offset for offset in _mask_blocks(body))
-        references, observations = _scan(body, index)
-        definitions.append(
-            Definition(match["label"].casefold(), index, end, references, observations)
-        )
-        index = end
-
-    references, _ = _scan(prose, 0)
+    for node in _blocks(tree):
+        if node.type == "inline":
+            assert node.map is not None
+            refs, _ = _scan(node.content, start + node.map[0])
+            references.extend(refs)
+        elif node.type == "footnote_reference":
+            assert node.map is not None
+            label = str(node.meta["label"]).casefold()
+            first, end = (start + line for line in node.map)
+            if node.parent is tree:
+                while end > first + 1 and not lines[end - 1].strip():
+                    end -= 1
+                definition, code = _definition(node, label, first, end, start)
+                definitions.append(definition)
+                code_lines.update(code)
+            else:
+                nested.append(NestedDefinition(label, first, _container(node)))
     occupied = frozenset(
         index for definition in definitions for index in range(definition.start, definition.end)
     )
-    return Footnotes(references, tuple(definitions), occupied, frozenset(code_lines))
+    return Footnotes(
+        tuple(references), tuple(definitions), occupied, frozenset(code_lines), tuple(nested)
+    )
 
 
-def _definition_end(lines: Sequence[str], start: int, skipped: frozenset[int]) -> int:
-    """Indented continuation lines, with any blank lines between them."""
-    end = start
-    for index in range(start, len(lines)):
-        if index in skipped:
-            break
-        if not lines[index].strip():
-            continue
-        if not _INDENT.match(lines[index]):
-            break
-        end = index + 1
-    return end
+def _blocks(tree: SyntaxTreeNode) -> Iterable[SyntaxTreeNode]:
+    for node in tree.children:
+        yield node
+        if node.type != "footnote_reference":
+            yield from _blocks(node)
 
 
-def _mask_blocks(lines: list[str]) -> set[int]:
-    """Blank fenced and indented code blocks, retaining their line indexes."""
-    fence = None
-    code_lines: set[int] = set()
-    for index, line in enumerate(lines):
-        if fence is not None:
-            if fence_closes(line, *fence):
-                fence = None
-        else:
-            fence = fence_opening(line)
-            if fence is None and (
-                not _INDENT.match(line) or (index > 0 and lines[index - 1].strip())
-            ):
-                continue
-        lines[index] = ""
-        code_lines.add(index)
-    return code_lines
+def _container(node: SyntaxTreeNode) -> str:
+    parent = node.parent
+    while parent is not None:
+        if parent.type == "blockquote":
+            return "a blockquote"
+        parent = parent.parent
+    return "a list item"
 
 
-def _paragraphs(lines: Sequence[str]) -> Iterable[tuple[int, list[str]]]:
-    """Runs of nonblank lines in which an inline code span can cross a newline."""
-    paragraph: list[str] = []
-    for index, line in enumerate(lines):
-        if line.strip():
-            paragraph.append(line)
-        elif paragraph:
-            yield index - len(paragraph), paragraph
-            paragraph = []
-    if paragraph:
-        yield len(lines) - len(paragraph), paragraph
-
-
-def _scan(
-    lines: Sequence[str], start: int
-) -> tuple[tuple[Reference, ...], tuple[Observation, ...]]:
+def _definition(
+    node: SyntaxTreeNode, label: str, first: int, end: int, offset: int
+) -> tuple[Definition, set[int]]:
     references: list[Reference] = []
     observations: list[Observation] = []
-    for match, first, _ in _inline_matches(lines):
-        line_index = start + first
+    code_lines: set[int] = set()
+    for child in _blocks(node):
+        if child.map is None:
+            continue
+        child_start, child_end = child.map
+        if child.type == "inline":
+            refs, locators = _scan(child.content, offset + child_start)
+            references.extend(refs)
+            observations.extend(locators)
+        elif child.type in {"code_block", "fence", "html_block"}:
+            code_lines.update(range(offset + child_start, offset + child_end))
+    return Definition(label, first, end, tuple(references), tuple(observations)), code_lines
+
+
+def strip_reference_labels(text: str) -> str:
+    """Remove footnote references from a line of search prose."""
+    return _INLINE.sub(lambda match: " " if match["label"] else match[0], text)
+
+
+def _scan(text: str, start: int) -> tuple[tuple[Reference, ...], tuple[Observation, ...]]:
+    references: list[Reference] = []
+    observations: list[Observation] = []
+    newlines = [match.start() for match in re.finditer("\n", text)]
+    for match in _INLINE.finditer(text):
+        line = start + bisect_right(newlines, match.start())
         if label := match["label"]:
-            references.append(Reference(label.casefold(), line_index))
+            references.append(Reference(label.casefold(), line))
         elif (code := match["code"]) is not None:
             locator = code.replace("\n", " ").strip()
             if locator.startswith("observations/"):
-                observations.append(Observation(locator, line_index))
+                observations.append(Observation(locator, line))
     return tuple(references), tuple(observations)
-
-
-def _inline_matches(lines: Sequence[str]) -> Iterable[tuple[re.Match[str], int, int]]:
-    """Yield inline tokens with the first and last lines they occupy."""
-    for index, paragraph in _paragraphs(lines):
-        offsets = [0]
-        for line in paragraph:
-            offsets.append(offsets[-1] + len(line) + 1)
-        for match in _INLINE.finditer("\n".join(paragraph)):
-            first = index + bisect_right(offsets, match.start()) - 1
-            last = index + bisect_right(offsets, match.end() - 1) - 1
-            yield match, first, last

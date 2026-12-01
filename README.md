@@ -238,11 +238,15 @@ The invoice is paid in full as of 2026-10-14.[^3gen-paid]
 ```
 
 A citation can use a Markdown link to a `sources/` record, an inline-code
-`observations/` locator relative to the content root, or plain text
-`Alex, YYYY-MM-DD` for a fact Alex supplied. Observation locators may include
-a numbered section or heading slug, both of which `kb read` accepts.
+`observations/archived/` locator relative to the content root, or plain
+text `Alex, YYYY-MM-DD` for a fact Alex supplied. Observation locators may
+include a numbered section or heading slug. Use the archived path during
+curation too. Lint checks the pending copy if the archived file does not
+exist yet. Lint reports a pending path as an error and prints the archived
+path to use.
 Lint reports undefined references, unused or duplicate definitions, and
-unresolved observation locators. Markdown links inside definitions use the
+unresolved observation locators. Place definitions outside blockquotes and
+list items. Markdown links inside definitions use the
 same checks as links in article prose. `kb read ARTICLE#SECTION` and
 `kb recall` print the cited definitions after each displayed section.
 
@@ -294,8 +298,10 @@ section number, or `top` with `--after` for a new first H2.
 
 Section edits keep footnote definitions at the end of the article and remove
 definitions whose last reference an edit removes. Include new definitions
-with new references on stdin. You can reuse an existing label or include its
-unchanged definition when copying a section from `kb read`.
+with new references on stdin. To update a definition, supply it with the
+existing label. Labels match case-insensitively. The new text applies to
+every section that cites the label. You can also include its unchanged
+definition when copying a section from `kb read`.
 
 Text on stdin is scanned for possible secrets before anything is written. It
 must not start with `---`, contain an H1, or leave a code fence open. CRLF

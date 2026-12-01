@@ -199,14 +199,8 @@ class Document:
 
     @cached_property
     def footnotes(self) -> footnotes.Footnotes:
-        """Article-level definitions and references outside fences and legacy markers."""
-        comments = frozenset(
-            index
-            for comment in self.metadata_comments
-            if comment.closed
-            for index in range(comment.span.start, comment.span.end)
-        )
-        return footnotes.parse(self.lines, self.body_start, self.fenced_lines | comments)
+        """Article-level definitions and references in Markdown prose."""
+        return footnotes.parse(self.lines, self.body_start)
 
     @cached_property
     def as_of_mentions(self) -> tuple[dates.AsOfMention, ...]:

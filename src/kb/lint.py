@@ -212,11 +212,16 @@ def _observation_findings(
     for definition in source.footnotes.definitions:
         for observation in definition.observations:
             locator = locators.parse_locator(observation.locator)
-            try:
-                relpath = content.resolve(locator.path)
-            except (ValueError, RuntimeError):
-                relpath = ""
-            if relpath.startswith("observations/") and content.is_file(relpath):
+            relpath = None
+            if locator.path.startswith("observations/pending/"):
+                archived = observation.locator.replace(
+                    "observations/pending/", "observations/archived/", 1
+                )
+                message = f"pending footnote observation: {observation.locator}; use {archived}"
+            else:
+                message = f"unresolved footnote observation: {observation.locator}"
+                relpath = _observation_target(content, locator.path)
+            if relpath is not None and content.is_file(relpath):
                 if locator.fragment is None:
                     continue
                 target = _target_document(content, documents, relpath)
@@ -227,12 +232,36 @@ def _observation_findings(
                     source.path,
                     observation.line + 1,
                     "error",
-                    f"unresolved footnote observation: {observation.locator}",
-                    relpath or None,
+                    message,
+                    relpath,
                     ("observation", observation.locator),
                 )
             )
     return findings
+
+
+def _observation_target(content: snapshot.Content, path: str) -> str | None:
+    archived = "observations/archived/"
+    resolved = _resolve_observation(content, path)
+    if (
+        resolved is not None
+        and path.startswith(archived)
+        and resolved.startswith(archived)
+        and not content.is_file(resolved)
+    ):
+        pending = "observations/pending/" + path.removeprefix(archived)
+        fallback = _resolve_observation(content, pending)
+        if fallback is not None and content.is_file(fallback):
+            return fallback
+    return resolved
+
+
+def _resolve_observation(content: snapshot.Content, path: str) -> str | None:
+    try:
+        resolved = content.resolve(path)
+    except (ValueError, RuntimeError):
+        return None
+    return resolved if resolved.startswith("observations/") else None
 
 
 def check_document(document: Document) -> list[Finding]:
@@ -264,6 +293,15 @@ def _check_footnotes(document: Document, findings: list[Finding]) -> None:
             _add(findings, document, definition.start + 1, "error", f"unused footnote [^{label}]")
         defined.add(label)
         references.extend(definition.references)
+    for nested in notes.nested_definitions:
+        _add(
+            findings,
+            document,
+            nested.line + 1,
+            "error",
+            f"footnote definition inside {nested.container}",
+        )
+        defined.add(nested.label)
     for reference in references:
         if reference.label not in defined:
             _add(

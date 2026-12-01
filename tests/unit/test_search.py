@@ -346,3 +346,16 @@ def test_long_line_excerpts_center_on_expanded_tokens(
 
     assert expected in result
     assert result.startswith("...")
+
+
+def test_footnote_labels_do_not_become_article_search_terms() -> None:
+    document = parse(
+        "knowledge/a.md",
+        "# Alpha\n\nLead.[^unique-label]\n\n## Status\n\nSection.[^unique-label]\n\n"
+        "[^unique-label]: Private source.\n",
+    )
+
+    assert [candidate.unit.body for candidate in search.article_candidates(document)] == [
+        tuple(search.index_tokens("Lead.")),
+        tuple(search.index_tokens("Section.")),
+    ]
