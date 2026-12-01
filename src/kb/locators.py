@@ -18,6 +18,11 @@ from kb.model import Document, Section
 
 NUMBERED = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
+_NON_SLUG = re.compile(r"[^A-Za-z0-9 _-]")
+_WHITESPACE = re.compile(r"[ \t\f\v]+")
+_HYPHENS = re.compile(r"-+")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
 
 @dataclass(frozen=True)
 class Locator:
@@ -44,6 +49,18 @@ def parse_locator(text: str) -> Locator:
     if NUMBERED.fullmatch(fragment):
         fragment = ".".join(str(int(part)) for part in fragment.split("."))
     return Locator(path, fragment)
+
+
+def lower_heading(heading: str) -> str:
+    """Lowercase ASCII letters for matching Markdown heading anchors."""
+    return heading.translate(_ASCII_LOWER)
+
+
+def heading_slug(heading: str) -> str:
+    """The ASCII GitHub-style slug of a heading, the form that Markdown heading anchors take."""
+    slug = _NON_SLUG.sub("", lower_heading(heading))
+    slug = _WHITESPACE.sub("-", slug)
+    return _HYPHENS.sub("-", slug).strip("-")
 
 
 def display_title(document: Document) -> str:
@@ -75,18 +92,16 @@ def select(document: Document, fragment: str) -> Selection | None:
     return Selection(section.heading, document.section_lines(section), section)
 
 
-def header(locator: str, heading: str, status: str | None, sources: int | None) -> str:
-    """The line before a block: locator, heading, and, for curated files, status and sources."""
+def header(locator: str, heading: str, status: str | None) -> str:
+    """The line before a block: locator, heading, and, for curated files, status."""
     parts = [locator, heading]
     if status is not None:
         parts.append(status)
-    if sources is not None:
-        parts.append(f"{sources} source" + ("" if sources == 1 else "s"))
     return " | ".join(parts)
 
 
 def article_header(document: Document, locator: str, heading: str, section: Section | None) -> str:
-    """Show the article's updated date or a source's sync date, with sources and any conflict."""
+    """Show the article's updated date or a source's sync date, with any conflict."""
     article = ArticleMeta.read(document, section)
     if document.path.startswith("sources/"):
         label, value = "source, synced", article.synced
@@ -99,7 +114,7 @@ def article_header(document: Document, locator: str, heading: str, section: Sect
         status = "unknown" if value is None else "invalid"
     if article.conflict == "unresolved":
         status += ", conflict"
-    return header(locator, heading, status, len(article.sources))
+    return header(locator, heading, status)
 
 
 def block(head: str, lines: Sequence[str]) -> str:

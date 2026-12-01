@@ -5,12 +5,12 @@ import pytest
 from .harness import Kb
 
 NAS_RESTART = (
-    "knowledge/infra/nas.md#1 | Restart order | updated 2026-10-15 | 1 source\n"
+    "knowledge/infra/nas.md#1 | Restart order | updated 2026-10-15\n"
     "## Restart order\n"
     "\n"
     "Traefik first, then Syncthing, then Plex.\n"
     "\n"
-    "knowledge/infra/syncthing.md#2 | Restart order | updated 2026-10-20 | 0 sources\n"
+    "knowledge/infra/syncthing.md#2 | Restart order | updated 2026-10-20\n"
     "## Restart order\n"
     "\n"
     "Restart Syncthing after Traefik, and before Plex.\n"
@@ -23,7 +23,7 @@ NAS_RESTART = (
     "Read with: kb read <locator>\n"
 )
 NAS_RESTART_LIMIT_ONE = (
-    "knowledge/infra/nas.md#1 | Restart order | updated 2026-10-15 | 1 source\n"
+    "knowledge/infra/nas.md#1 | Restart order | updated 2026-10-15\n"
     "## Restart order\n"
     "\n"
     "Traefik first, then Syncthing, then Plex.\n"
@@ -38,7 +38,7 @@ NAS_RESTART_LIMIT_ONE = (
     "Read with: kb read <locator>\n"
 )
 SYNCTHING_ONLY = (
-    "knowledge/infra/syncthing.md#2 | Restart order | updated 2026-10-20 | 0 sources\n"
+    "knowledge/infra/syncthing.md#2 | Restart order | updated 2026-10-20\n"
     "## Restart order\n"
     "\n"
     "Restart Syncthing after Traefik, and before Plex.\n"
@@ -62,7 +62,7 @@ def test_a_numeric_identifier_ranks_the_section_that_holds_it_first(kb: Kb) -> N
     result = kb("recall", "50-59")
     assert result.returncode == 0
     assert result.stdout.splitlines()[0] == (
-        "knowledge/infra/shelves.md#1 | Row labels | updated 2026-10-20 | 0 sources"
+        "knowledge/infra/shelves.md#1 | Row labels | updated 2026-10-20"
     )
 
 

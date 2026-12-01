@@ -16,7 +16,6 @@ from typing import cast
 from kb import (
     archive,
     args,
-    articles,
     commit,
     config,
     corpus,
@@ -36,7 +35,6 @@ from kb import (
     remote,
     scratch,
     secrets,
-    sections,
     snapshot,
 )
 from kb.args import Spec
@@ -98,7 +96,7 @@ AMEND_SPEC = Spec(
     usage="curate amend RUN FILENAME LOCATOR...",
     summary=(
         "Replace the destinations of a completed incorporated or duplicate member before the "
-        "batch is committed, and add its archive to the new destinations' sources."
+        "batch is committed."
     ),
 )
 FINISH_SPEC = Spec(
@@ -114,8 +112,8 @@ SPEC = Spec(
     summary=(
         "Manage curation batches. Start synchronizes and selects bounded input; status reports "
         "persisted progress and local publication state without changing files or contacting "
-        "origin. Complete records outcomes, archives unchanged observations, and cites the archive "
-        "in each destination article; amend corrects a completed member's destinations. Finish "
+        "origin. Complete archives unchanged observations and records outcomes and destinations. "
+        "Amend corrects a completed member's destinations. Finish "
         "renumbers destinations whose heading moved, validates "
         "a settled batch, commits it once, and pushes it. Triage archives pending transcripts "
         "that curation skips."
@@ -1166,7 +1164,6 @@ def _complete(
     if _member_file_bytes(root, ARCHIVED, member.filename) is not None:
         raise KbError(f"{WHO}: archive already exists: {ARCHIVED}/{member.filename}")
     _refuse_inbound_pending_references(root, member.filename)
-    _cite_archive(root, git_directory, member.filename, destinations, write=False)
 
     try:
         original_text = original.decode("utf-8")
@@ -1305,57 +1302,10 @@ def _resume_archive(
     if pending_exists:
         _remove_pending(root, member)
 
-    cited = _cite_archive(root, git_directory, member.filename, member.destinations, write=True)
     completed = curation.finish_archive(member)
     completed_batch = curation.replace_member(batch, completed)
     _replace_manifest(git_directory, _batch_path(root, batch.id), completed_batch)
-    return _archived_line(member.filename) + cited
-
-
-def _cite_archive(
-    root: Path,
-    git_directory: Path,
-    filename: str,
-    destinations: Sequence[curation.Destination],
-    *,
-    write: bool,
-) -> str:
-    """Add the archive locator to each destination's sources; report the additions.
-
-    A destination section whose metadata comment holds sources, itself or through its H2,
-    gets the locator there; every other destination gets it in the front matter sources.
-    The edit is idempotent, so an interrupted completion can repeat it. With write=False
-    it only proves that every edit applies, before anything is archived.
-    """
-    source = f"{ARCHIVED}/{filename}"
-    by_article: dict[str, list[str | None]] = {}
-    for destination in destinations:
-        locator = locators.parse_locator(destination.locator)
-        by_article.setdefault(locator.path, []).append(locator.fragment)
-    lines: list[str] = []
-    for relpath, fragments in by_article.items():
-        article = articles.read(root, relpath, WHO)
-        text = article.text
-        try:
-            for fragment in fragments:
-                document = model.parse(relpath, text)
-                owner = None
-                if fragment is not None and locators.NUMBERED.fullmatch(fragment):
-                    owner = sections.section_source_owner(document, fragment)
-                if owner is not None and fragment is not None:
-                    edited = sections.add_section_source(text, fragment, source)
-                    where = f"{relpath}#{owner.key}"
-                else:
-                    edited = sections.add_front_source(text, source)
-                    where = relpath
-                if edited != text:
-                    lines.append(f"Cited: {source} in {where}\n")
-                text = edited
-        except sections.EditError as error:
-            raise KbError(f"{WHO}: cannot cite the archive in {relpath}: {error}") from error
-        if write:
-            articles.write(root, git_directory, article, text, WHO)
-    return "".join(lines)
+    return _archived_line(member.filename)
 
 
 def _amend(
@@ -1365,7 +1315,7 @@ def _amend(
     filename: str,
     destination_words: Sequence[str],
 ) -> str:
-    """Replace a completed member's destinations and cite its archive in the new ones."""
+    """Replace a completed member's destinations."""
     _scan_completion_text(git_directory, destination_words, None)
     member = next((item for item in batch.members if item.filename == filename), None)
     if member is None:
@@ -1377,14 +1327,12 @@ def _amend(
     destinations = _requested_destinations(
         root, destination_words, cast(curation.Disposition, member.disposition), None
     )
-    _cite_archive(root, git_directory, filename, destinations, write=False)
-    cited = _cite_archive(root, git_directory, filename, destinations, write=True)
     amended = dataclasses.replace(member, destinations=destinations)
     _replace_manifest(
         git_directory, _batch_path(root, batch.id), curation.replace_member(batch, amended)
     )
     listing = ", ".join(destination.locator for destination in destinations)
-    return f"Amended: {filename} -> {listing}\n{cited}"
+    return f"Amended: {filename} -> {listing}\n"
 
 
 def _requested_destinations(
@@ -1497,15 +1445,14 @@ def inbound_references(root: Path) -> dict[Path, list[str]]:
                     or PureWindowsPath(target_text).is_absolute()
                 ):
                     continue
-                base = root if reference.kind == "source" else (root / relpath).parent
                 try:
-                    target = (base / target_text).resolve()
+                    target = ((root / relpath).parent / target_text).resolve()
                 except (OSError, RuntimeError) as error:
                     raise KbError(
                         f"{WHO}: cannot resolve a reference in {relpath}: {error}"
                     ) from error
                 found.setdefault(target, []).append(
-                    f"{reference.source_path}:{reference.line} ({reference.kind})"
+                    f"{reference.source_path}:{reference.line} (link)"
                 )
     return found
 

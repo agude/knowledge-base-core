@@ -203,7 +203,10 @@ def test_the_commit_message_renders_every_outcome_and_the_resolved_question(
     )
     assert "Articles changed:\n- knowledge/workflow.md (modified)\n" in message
     assert "- incorporated.md: incorporated -> knowledge/workflow.md" in message
-    assert "- duplicate.md: duplicate -> knowledge/workflow.md#2" in message
+    article = run_git(kb.content, "show", "HEAD:knowledge/workflow.md")
+    assert "sources:" not in article
+    assert "<!-- kb-section:" not in article
+    assert "- duplicate.md: duplicate -> knowledge/workflow.md#2-duplicate-fact\n" in message
     assert "- ephemeral.md: ephemeral (Session-only detail)\n" in message
     assert "- deferred.md: deferred (Need owner input)\n" in message
     assert "- dropped.md: dropped (Input was removed externally)\n" in message

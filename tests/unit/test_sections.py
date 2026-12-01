@@ -35,16 +35,13 @@ def _outline(text: str) -> list[tuple[str, str]]:
     return [(item.key, item.heading) for item in model.parse("a.md", text).sections]
 
 
-def test_replace_keeps_the_metadata_comment_that_the_rewrite_omits() -> None:
+def test_replace_drops_the_legacy_section_marker() -> None:
     edited = sections.replace(ARTICLE, "1", "## One\n\nNew body.\n\n### Sub\n\nNew sub.\n")
 
-    assert "<!-- kb-section: effective=2026-02-02;" in edited.text
+    assert "<!-- kb-section:" not in edited.text
     assert "Body one." not in edited.text
     assert "New body.\n\n### Sub\n\nNew sub.\n\n## Two\n" in edited.text
     assert _outline(edited.text) == [("1", "One"), ("1.1", "Sub"), ("2", "Two")]
-    document = model.parse("a.md", edited.text)
-    assert document.section("1") is not None
-    assert document.section("1").meta["effective"] == "2026-02-02"  # type: ignore[union-attr]
 
 
 def test_replace_with_two_sections_splits_one_and_renumbers_the_rest() -> None:
@@ -138,51 +135,6 @@ def test_unrelated_line_endings_are_preserved() -> None:
     edited = sections.append(crlf, "2", "Added.")
 
     assert edited.text == crlf.replace("Body two.\r\n", "Body two.\r\n\r\nAdded.\r\n")
-
-
-def test_add_front_source_prepends_once() -> None:
-    once = sections.add_front_source(ARTICLE, "observations/archived/b.md")
-    twice = sections.add_front_source(once, "observations/archived/b.md")
-
-    assert "sources:\n  - observations/archived/b.md\n  - observations/archived/a.md\n" in once
-    assert twice == once
-
-
-def test_a_fragment_citation_of_the_same_file_counts_as_present() -> None:
-    cited = ARTICLE.replace("archived/a.md", "archived/b.md#2")
-
-    assert sections.add_front_source(cited, "observations/archived/b.md") == cited
-    assert sections.add_section_source(cited, "1", "observations/archived/x.md") == cited
-
-
-def test_add_front_source_creates_the_field() -> None:
-    bare = ARTICLE.replace("sources:\n  - observations/archived/a.md\n", "")
-
-    edited = sections.add_front_source(bare, "observations/archived/b.md")
-
-    assert "updated: 2026-01-01\nsources:\n  - observations/archived/b.md\n---\n" in edited
-
-
-def test_add_front_source_refuses_a_scalar_field() -> None:
-    scalar = ARTICLE.replace(
-        "sources:\n  - observations/archived/a.md\n", "sources: observations/archived/a.md\n"
-    )
-
-    with pytest.raises(sections.EditError, match="not a block list"):
-        sections.add_front_source(scalar, "observations/archived/b.md")
-
-
-def test_section_sources_are_found_through_the_parent_h2() -> None:
-    document = model.parse("a.md", ARTICLE)
-
-    owner = sections.section_source_owner(document, "1.1")
-    assert owner is not None
-    assert owner.key == "1"
-    assert sections.section_source_owner(document, "2") is None
-
-    edited = sections.add_section_source(ARTICLE, "1.1", "observations/archived/c.md")
-    assert "sources=observations/archived/x.md, observations/archived/c.md -->" in edited
-    assert sections.add_section_source(edited, "1", "observations/archived/c.md") == edited
 
 
 def test_replace_top_rewrites_the_lead_and_keeps_the_h1() -> None:

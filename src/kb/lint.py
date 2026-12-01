@@ -3,22 +3,15 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Literal, Self
+from typing import Self
 
-from kb import corpus, links, locators, meta, model, snapshot
-from kb.dates import parse_date
+from kb import corpus, links, locators, model, snapshot
 from kb.meta import ArticleMeta, Invalid
-from kb.model import Document, Section
+from kb.model import Document
 
 MAX_H2_LINES = 50
-_SECTION_LOCATOR = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _INLINE_CODE = re.compile(r"`+[^`]*`+")
-_NON_SLUG = re.compile(r"[^A-Za-z0-9 _-]")
-_WHITESPACE = re.compile(r"[ \t\f\v]+")
-_HYPHENS = re.compile(r"-+")
-_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-_VALID_SECTION_STATUSES = {"current", "superseded", "unresolved"}
 
 
 @dataclass(frozen=True)
@@ -47,30 +40,20 @@ class Finding:
 
 @dataclass(frozen=True)
 class Reference:
-    """One local Markdown link or source reference at a one-based source line."""
+    """One local Markdown link at a one-based source line."""
 
     source_path: str
     line: int
-    kind: Literal["link", "source"]
     destination: str
 
 
 def references(document: Document) -> list[Reference]:
-    """Return Markdown links and source entries read from one parsed document."""
-    found = _front_matter_sources(document)
+    """Return Markdown links read from one parsed document."""
     metadata_lines = {
         line_index
         for comment in document.metadata_comments
         for line_index in range(comment.span.start, comment.span.end)
     }
-    for section in document.sections:
-        comment = section.metadata_comment
-        if "sources" not in section.meta or comment is None:
-            continue
-        entry = next((entry for entry in comment.entries if entry.name == "sources"), None)
-        if entry is not None:
-            found.extend(_source_values(document.path, entry.value, entry.line_index + 1))
-
     link_lines = [
         ""
         if (
@@ -81,11 +64,10 @@ def references(document: Document) -> list[Reference]:
         else _INLINE_CODE.sub("", line)
         for line_index, line in enumerate(document.lines)
     ]
-    found.extend(
-        Reference(document.path, line, "link", destination)
+    return [
+        Reference(document.path, line, destination)
         for line, destination in links.destinations(link_lines)
-    )
-    return sorted(found, key=lambda reference: reference.line)
+    ]
 
 
 def fragment_resolves(document: Document, fragment: str) -> bool:
@@ -98,10 +80,10 @@ def fragment_resolves(document: Document, fragment: str) -> bool:
             return True
     # A heading matches by its exact text or by its ASCII GitHub-style slug, the form
     # that Markdown heading anchors take.
-    lowered = fragment.translate(_ASCII_LOWER)
+    lowered = locators.lower_heading(fragment)
     return any(
         section.level in (2, 3)
-        and (section.heading == fragment or _heading_slug(section.heading) == lowered)
+        and (section.heading == fragment or locators.heading_slug(section.heading) == lowered)
         for section in document.sections
     )
 
@@ -113,7 +95,7 @@ def reference_findings(
     *,
     content: snapshot.Content | None = None,
 ) -> list[Finding]:
-    """Check one document's local links and sources, caching each Markdown target."""
+    """Check one document's local links, caching each Markdown target."""
     findings: list[Finding] = []
     content = snapshot.Worktree(root) if content is None else content
     for reference in references(source):
@@ -124,30 +106,22 @@ def reference_findings(
         try:
             source_file = PurePosixPath(source.path)
             target = str(source_file.parent / path) if path else str(source_file)
-            relpath = content.resolve(target if reference.kind == "link" else path)
+            relpath = content.resolve(target)
         except ValueError:
-            message = (
-                f"local Markdown link escapes content root: {reference.destination}"
-                if reference.kind == "link"
-                else f"local source reference escapes content root: {reference.destination}"
-            )
+            message = f"local Markdown link escapes content root: {reference.destination}"
             findings.append(
                 Finding(
                     reference.source_path,
                     reference.line,
                     "error",
                     message,
-                    reference=(reference.kind, reference.destination),
+                    reference=("link", reference.destination),
                 )
             )
             continue
 
         if not content.is_file(relpath):
-            message = (
-                f"missing local Markdown link target: {reference.destination}"
-                if reference.kind == "link"
-                else f"missing local source reference: {reference.destination}"
-            )
+            message = f"missing local Markdown link target: {reference.destination}"
             findings.append(
                 Finding(
                     reference.source_path,
@@ -155,7 +129,7 @@ def reference_findings(
                     "error",
                     message,
                     relpath,
-                    (reference.kind, reference.destination),
+                    ("link", reference.destination),
                 )
             )
             continue
@@ -167,11 +141,7 @@ def reference_findings(
             target_document = model.parse(relpath, corpus.decode_text(content.read_bytes(relpath)))
             documents[relpath] = target_document
         if not fragment_resolves(target_document, fragment):
-            message = (
-                f"missing local Markdown link anchor '#{fragment}': {reference.destination}"
-                if reference.kind == "link"
-                else f"missing source reference anchor '#{fragment}': {reference.destination}"
-            )
+            message = f"missing local Markdown link anchor '#{fragment}': {reference.destination}"
             findings.append(
                 Finding(
                     reference.source_path,
@@ -179,7 +149,7 @@ def reference_findings(
                     "error",
                     message,
                     relpath,
-                    (reference.kind, reference.destination),
+                    ("link", reference.destination),
                 )
             )
     return findings
@@ -204,7 +174,7 @@ def _check_front_matter(document: Document, findings: list[Finding]) -> None:
         elif isinstance(value, Invalid):
             _add(findings, document, line, "error", f"{name} is not a YYYY-MM-DD date")
     for field in document.front_fields:
-        if field.name in model.DEPRECATED_METADATA_FIELDS:
+        if field.name in {"ttl", "verified", "sources"}:
             findings.append(
                 Finding.deprecated(
                     document.path, field.span.start + 1, f"front matter {field.name}"
@@ -259,132 +229,8 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
 
 
 def _check_section_metadata(document: Document, findings: list[Finding]) -> None:
-    for diagnostic in document.metadata_diagnostics:
-        _add(findings, document, diagnostic.line_index + 1, "error", diagnostic.message)
-
     for comment in document.metadata_comments:
-        for entry in comment.entries:
-            if entry.name in model.DEPRECATED_METADATA_FIELDS:
-                findings.append(
-                    Finding.deprecated(document.path, entry.line_index + 1, f"section {entry.name}")
-                )
-
-    supersedes_edges: dict[str, tuple[str, int]] = {}
-    section_keys = {section.key for section in document.sections}
-    for section in document.sections:
-        _check_section_values(document, section, findings)
-        _check_supersedes(document, section, section_keys, supersedes_edges, findings)
-    _check_supersedes_cycles(document, supersedes_edges, findings)
-
-
-def _check_section_values(document: Document, section: Section, findings: list[Finding]) -> None:
-    effective = section.meta.get("effective")
-    if effective is not None and parse_date(effective) is None:
-        line = model.section_field_line(section, "effective")
-        _add(findings, document, line, "error", "invalid section effective date")
-    if "synced" in section.meta:
-        line = model.section_field_line(section, "synced")
-        _add(findings, document, line, "error", "synced is a sources/ field")
-
-    status = section.meta.get("status")
-    if status is not None and status not in _VALID_SECTION_STATUSES:
-        _add(
-            findings,
-            document,
-            model.section_field_line(section, "status"),
-            "error",
-            "invalid section status",
-        )
-
-
-def _check_supersedes(
-    document: Document,
-    section: Section,
-    section_keys: set[str],
-    edges: dict[str, tuple[str, int]],
-    findings: list[Finding],
-) -> None:
-    target = section.meta.get("supersedes")
-    if target is None:
-        return
-    line = model.section_field_line(section, "supersedes")
-    status = meta.resolve(document, section, "status")
-    if status is not None and status.value == "superseded":
-        _add(
-            findings,
-            document,
-            line,
-            "error",
-            "superseded section must not declare supersedes",
-        )
-    if _SECTION_LOCATOR.fullmatch(target) is None:
-        _add(findings, document, line, "error", f"invalid supersedes locator: {target}")
-        return
-    if target not in section_keys:
-        _add(findings, document, line, "error", f"supersedes section does not exist: {target}")
-        return
-    if target == section.key:
-        _add(
-            findings,
-            document,
-            line,
-            "error",
-            f"section cannot supersede itself: {section.key}",
-        )
-        return
-    edges[section.key] = (target, line)
-
-
-def _check_supersedes_cycles(
-    document: Document,
-    edges: dict[str, tuple[str, int]],
-    findings: list[Finding],
-) -> None:
-    reported_cycles: set[frozenset[str]] = set()
-    for start in sorted(edges):
-        path: list[str] = []
-        seen: dict[str, int] = {}
-        current = start
-        while current in edges:
-            if current in seen:
-                cycle = frozenset(path[seen[current] :])
-                if cycle not in reported_cycles:
-                    reported_cycles.add(cycle)
-                    line = edges[current][1]
-                    _add(
-                        findings,
-                        document,
-                        line,
-                        "error",
-                        "supersedes relationship contains a cycle",
-                    )
-                break
-            seen[current] = len(path)
-            path.append(current)
-            current = edges[current][0]
-
-
-def _front_matter_sources(document: Document) -> list[Reference]:
-    """Return sources from the first front-matter field occurrence."""
-    field = next((field for field in document.front_fields if field.name == "sources"), None)
-    if field is None:
-        return []
-    if isinstance(field.value, tuple):
-        return [
-            Reference(document.path, line_index + 1, "source", value)
-            for value, line_index in zip(field.value, field.item_line_indices, strict=True)
-            if value
-        ]
-    if field.value:
-        return [Reference(document.path, field.span.start + 1, "source", field.value)]
-    return []
-
-
-def _source_values(path: str, value: str, line: int) -> list[Reference]:
-    """Split a comma-separated section source field into reference entries."""
-    return [
-        Reference(path, line, "source", item.strip()) for item in value.split(",") if item.strip()
-    ]
+        findings.append(Finding.deprecated(document.path, comment.span.start + 1, "section marker"))
 
 
 def _external_or_absolute(destination: str, path: str) -> bool:
@@ -395,13 +241,6 @@ def _external_or_absolute(destination: str, path: str) -> bool:
         or path.startswith("/")
         or PureWindowsPath(path).is_absolute()
     )
-
-
-def _heading_slug(heading: str) -> str:
-    """The ASCII GitHub-style slug of a heading, the form that Markdown heading anchors take."""
-    slug = _NON_SLUG.sub("", heading.translate(_ASCII_LOWER))
-    slug = _WHITESPACE.sub("-", slug)
-    return _HYPHENS.sub("-", slug).strip("-")
 
 
 def _add(

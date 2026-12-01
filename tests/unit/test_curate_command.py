@@ -613,8 +613,7 @@ def test_complete_publishes_each_outcome_and_is_idempotent(
     archived = archive_path.read_bytes()
     member = curate._read_batch(root, RUN).members[0]
     archived_line = "Archived: observations/pending/item.md -> observations/archived/item.md\n"
-    cited = "Cited: observations/archived/item.md in knowledge/topic.md\n"
-    assert result == archived_line + ("" if disposition == "ephemeral" else cited)
+    assert result == archived_line
     assert not (root / "observations" / "pending" / "item.md").exists()
     assert member.status == "complete"
     assert member.disposition == disposition

@@ -1,4 +1,4 @@
-"""Pure, byte-preserving edits to an article's sections and curation metadata.
+"""Pure, byte-preserving edits to an article's sections.
 
 The writer supplies whole sections as text; these functions decide where the text lands.
 A section is an H2 with its H3s, or one H3, as model.parse numbers them. Every function
@@ -6,7 +6,6 @@ takes an article's text and returns the edited text and the line span of what it
 Lines outside the edited span keep their bytes, including their line endings.
 """
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -15,8 +14,6 @@ from kb import model
 from kb.model import Document, LineSpan, Section
 
 Placement = Literal["after", "before"]
-_SOURCES_ENTRY = re.compile(r"(\bsources[ \t]*=)([^;]*?)([ \t]*(?:;|-->))")
-_METADATA_START = re.compile(r"[ \t]*<!--[ \t]*kb-section(?=[: \t]|-->)")
 
 
 class EditError(ValueError):
@@ -33,11 +30,10 @@ class Edited:
 
 @dataclass(frozen=True)
 class Heading:
-    """One H2 or H3 in writer text: its line index in the block, level, and text."""
+    """One H2 or H3 in writer text: its line index in the block and level."""
 
     index: int
     level: int
-    text: str
 
 
 @dataclass(frozen=True)
@@ -46,13 +42,6 @@ class Block:
 
     lines: tuple[str, ...]
     headings: tuple[Heading, ...]
-
-    def has_metadata(self, heading: Heading) -> bool:
-        """Whether the first nonblank line after the heading opens a metadata comment."""
-        for line in self.lines[heading.index + 1 :]:
-            if line.strip():
-                return _METADATA_START.match(line) is not None
-        return False
 
 
 def parse_block(text: str) -> Block:
@@ -75,11 +64,11 @@ def parse_block(text: str) -> Block:
     for index in sorted(document.heading_lines):
         parsed = model.heading(document.lines[index])
         assert parsed is not None
-        level, heading_text = parsed
+        level, _ = parsed
         if level == 1:
             raise EditError("the text must not contain an H1")
         if level in (2, 3):
-            headings.append(Heading(index - 1, level, heading_text))
+            headings.append(Heading(index - 1, level))
     return Block(tuple(lines), tuple(headings))
 
 
@@ -102,19 +91,13 @@ def section(document: Document, key: str) -> Section:
 
 
 def replace(text: str, key: str, replacement: str) -> Edited:
-    """Replace a whole section with one or more sections of the same level.
-
-    A replacement section that has no metadata comment keeps the comment of the replaced
-    section with the same level and heading, preserving its metadata.
-    """
+    """Replace a whole section with one or more sections of the same level."""
     document = model.parse("", text)
     target = section(document, key)
     block = _sections_block(replacement)
     if block.headings[0].level != target.level:
         raise EditError(f"section {key} is an H{target.level}; the text must start with one")
-    replaced = [item for item in document.sections if target.start <= item.start < target.end]
-    lines = _with_kept_metadata(document, replaced, block)
-    return _splice(text, document, target.start, target.end, lines)
+    return _splice(text, document, target.start, target.end, block.lines)
 
 
 def append(text: str, key: str, addition: str) -> Edited:
@@ -209,84 +192,6 @@ def remove(text: str, key: str) -> Edited:
     return _splice(text, document, target.start, target.end, ())
 
 
-def add_front_source(text: str, value: str) -> str:
-    """Add value to the front matter sources block list, newest first.
-
-    An existing citation of the same file, whole or by fragment, leaves the text unchanged.
-    """
-    document = model.parse("", text)
-    if not document.front_matter_opened or not document.front_matter_closed:
-        raise EditError("front matter is missing or unclosed")
-    fields = [field for field in document.front_fields if field.name == "sources"]
-    if len(fields) > 1:
-        raise EditError("front matter field is duplicated: sources")
-    raw = model.split_raw_lines(text)
-    ending = _ending(raw)
-    if not fields:
-        span = document.front_matter_span
-        assert span is not None
-        raw[span.end - 1 : span.end - 1] = [f"sources:{ending}", f"  - {value}{ending}"]
-    else:
-        field = fields[0]
-        if not field.block:
-            raise EditError("front matter sources is not a block list")
-        if _cites(document.items("sources"), value):
-            return text
-        prefix = "  - "
-        if field.item_line_indices:
-            item = document.lines[field.item_line_indices[0]]
-            prefix = item[: len(item) - len(item.lstrip(" \t-"))]
-        raw.insert(field.span.start + 1, f"{prefix}{value}{ending}")
-    result = "".join(raw)
-    if value not in model.parse("", result).items("sources"):
-        raise EditError("the added source did not round-trip")
-    return result
-
-
-def section_source_owner(document: Document, key: str) -> Section | None:
-    """The section whose metadata comment supplies sources for key, or None for the article."""
-    target = document.section(key)
-    if target is None:
-        return None
-    if "sources" in target.meta:
-        return target
-    parent = None if target.parent is None else document.section(target.parent)
-    if parent is not None and "sources" in parent.meta:
-        return parent
-    return None
-
-
-def add_section_source(text: str, key: str, value: str) -> str:
-    """Add value to the sources of the metadata comment that supplies them for key."""
-    document = model.parse("", text)
-    owner = section_source_owner(document, key)
-    if owner is None or owner.metadata_comment is None:
-        raise EditError(f"section {key} has no section-level sources")
-    if _cites(document.items("sources", owner), value):
-        return text
-    comment = owner.metadata_comment
-    if comment.span.end - comment.span.start != 1:
-        raise EditError(f"section {owner.key} has a multi-line metadata comment")
-    raw = model.split_raw_lines(text)
-    line = raw[comment.span.start]
-    match = _SOURCES_ENTRY.search(line)
-    if match is None:
-        raise EditError(f"section {owner.key} has a sources entry that cannot be edited")
-    current = match.group(2).rstrip(" \t")
-    joined = f"{current}, {value}" if current.strip() else value
-    raw[comment.span.start] = line[: match.start(2)] + joined + line[match.end(2) :]
-    result = "".join(raw)
-    edited = model.parse("", result)
-    if value not in edited.items("sources", edited.section(owner.key)):
-        raise EditError("the added source did not round-trip")
-    return result
-
-
-def _cites(items: Sequence[str], value: str) -> bool:
-    """Whether items already cite the file value names, wholly or by a fragment."""
-    return any(item == value or item.startswith(f"{value}#") for item in items)
-
-
 def _position(document: Document, anchor: str, placement: Placement, level: int) -> int:
     """The line index where a section of this level goes relative to the anchor."""
     if anchor == "top":
@@ -299,26 +204,6 @@ def _position(document: Document, anchor: str, placement: Placement, level: int)
     if level == 3 and target.level == 2 and placement == "before":
         raise EditError("an H3 goes --after an H2, as its last H3, or relative to an H3")
     return target.end if placement == "after" else target.start
-
-
-def _with_kept_metadata(document: Document, replaced: Sequence[Section], block: Block) -> list[str]:
-    """Block lines, with replaced sections' metadata comments restored where omitted."""
-    kept: dict[tuple[int, str], tuple[str, ...]] = {}
-    for item in replaced:
-        comment = item.metadata_comment
-        if comment is not None and comment.section_key == item.key:
-            kept.setdefault(
-                (item.level, item.heading),
-                document.lines[comment.span.start : comment.span.end],
-            )
-    lines = list(block.lines)
-    # Insert from the bottom so the indices of earlier headings stay valid.
-    for heading in reversed(block.headings):
-        comment_lines = kept.get((heading.level, heading.text))
-        if comment_lines is None or block.has_metadata(heading):
-            continue
-        lines[heading.index + 1 : heading.index + 1] = ["", *comment_lines]
-    return lines
 
 
 def _splice(text: str, document: Document, start: int, end: int, lines: Sequence[str]) -> Edited:

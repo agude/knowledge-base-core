@@ -9,18 +9,15 @@ from kb import args, corpus, locators
 from kb.args import Spec
 from kb.context import Context, load
 from kb.errors import KbError
-from kb.meta import ArticleMeta
 from kb.model import Document, Section
 
 WHO = "kb read"
 SPEC = Spec(
-    usage="read LOCATOR... [--sources]",
+    usage="read LOCATOR...",
     summary=(
-        "Print the text each LOCATOR names, with a header line for each: locator, heading,\n"
-        "updated or synced date, and sources. PATH alone prints the file's outline and its top prose.\n"
-        "--sources prints the sources of each locator instead."
+        "Print the text each LOCATOR names with its heading and updated or synced date.\n"
+        "PATH alone prints the file's outline and its top prose."
     ),
-    switches=frozenset({"--sources"}),
 )
 
 
@@ -33,27 +30,24 @@ def run(words: Sequence[str]) -> int:
     if not parsed.words:
         raise SPEC.usage_error()
     context = load(os.environ, sys.platform, Path.home())
-    sources_only = "--sources" in parsed.switches
     for index, word in enumerate(parsed.words):
-        text = render(context, word, sources_only)
-        if index and not sources_only:
+        text = render(context, word)
+        if index:
             sys.stdout.write("\n")
         sys.stdout.write(text)
     return 0
 
 
-def render(context: Context, word: str, sources_only: bool) -> str:
+def render(context: Context, word: str) -> str:
     """The output for one locator. Raises KbError when it names nothing."""
     locator = locators.parse_locator(word)
     relpath = _file(context, locator.path)
     document = corpus.read_document(context.root, relpath)
     if locator.fragment is None:
-        return _whole_file(document, relpath, sources_only)
+        return _whole_file(document, relpath)
     selection = locators.select(document, locator.fragment)
     if selection is None:
         raise KbError(_missing(document, relpath, locator.fragment))
-    if sources_only:
-        return _lines(ArticleMeta.read(document, selection.section).sources)
     name = f"{relpath}#{locator.fragment}"
     heading = selection.heading or locators.display_title(document)
     head = _header(document, name, heading, selection.section)
@@ -69,9 +63,7 @@ def _file(context: Context, path: str) -> str:
     return relpath
 
 
-def _whole_file(document: Document, relpath: str, sources_only: bool) -> str:
-    if sources_only:
-        return _lines(ArticleMeta.read(document).sources)
+def _whole_file(document: Document, relpath: str) -> str:
     head = _header(document, relpath, locators.display_title(document), None)
     body = locators.outline(document)
     top = document.top_lines()
@@ -88,12 +80,8 @@ def _header(
     section: Section | None,
 ) -> str:
     if not corpus.is_curated(document.path):
-        return locators.header(name, heading, None, None)
+        return locators.header(name, heading, None)
     return locators.article_header(document, name, heading, section)
-
-
-def _lines(items: Sequence[str]) -> str:
-    return "".join(f"{item}\n" for item in items)
 
 
 def _missing(document: Document, relpath: str, fragment: str) -> str:

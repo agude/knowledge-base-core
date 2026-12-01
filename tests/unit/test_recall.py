@@ -108,9 +108,7 @@ def test_curated_evidence_uses_one_combined_five_row_cap(context: Context) -> No
 
 def test_a_top_result_prints_the_top_lines_with_its_article_status(context: Context) -> None:
     text = recall.answer(context, ["nas", "runs", "traefik"], 3, None)
-    assert text.splitlines()[0] == (
-        "knowledge/infra/nas.md#top | NAS | updated 2026-10-15 | 1 source"
-    )
+    assert text.splitlines()[0] == ("knowledge/infra/nas.md#top | NAS | updated 2026-10-15")
     assert "# NAS" in text.splitlines()
 
 
@@ -134,7 +132,7 @@ def test_batched_locator_ranking_matches_independent_recall_queries(context: Con
 def test_sources_documents_are_curated_results(context: Context) -> None:
     text = recall.answer(context, ["firmware", "update"], 3, None)
     assert text.splitlines()[0] == (
-        "sources/vendor-guide.md#1 | Firmware update | source, synced 2026-09-01 | 0 sources"
+        "sources/vendor-guide.md#1 | Firmware update | source, synced 2026-09-01"
     )
 
 

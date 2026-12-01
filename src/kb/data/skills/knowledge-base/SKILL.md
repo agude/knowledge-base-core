@@ -19,7 +19,7 @@ kb recall backup retention
 ```
 
 `kb recall QUERY...` prints the best curated sections in full, with a locator,
-heading, the article's updated date or the source's sync date, and sources.
+heading, and the article's updated date or the source's sync date.
 It may list matching pending observations and open questions under
 `Uncurated`. When a curated section matches, it may also
 list up to three raw session transcript rows under `From sessions (raw,
