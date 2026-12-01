@@ -170,7 +170,10 @@ def _resolve(
 
         paths = (source_relpath, target_relpath)
         rendered_bytes = rendered.encode("utf-8")
-        run_id = curate.has_open_batch(root)
+        batch = curate.read_open_batch(root)
+        if batch is not None and batch.pages:
+            raise KbError(f"{WHO}: finish the page batch {batch.id} before resolving a question")
+        run_id = None if batch is None else batch.id
         commit_state = None
         if run_id is None:
             commit_state = _save_commit_state(root, paths, rendered_bytes)

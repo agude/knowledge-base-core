@@ -3,12 +3,12 @@
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 
-from kb import git, lock, secrets
+from kb import curation, git, lock, secrets
 from kb.commands import curate, resolve
 from kb.context import Context
 from kb.errors import KbError
@@ -43,7 +43,9 @@ def test_resolution_commits_under_the_writer_lock_only_outside_a_batch(
     content: Path, monkeypatch: pytest.MonkeyPatch, batch_open: bool
 ) -> None:
     run_id = RUN if batch_open else None
-    monkeypatch.setattr(curate, "has_open_batch", lambda _root: run_id)
+    member = curation.make_member("item.md", b"Observation.")
+    batch = curation.make_batch(RUN, datetime(2026, 10, 28, tzinfo=UTC), 20, (member,))
+    monkeypatch.setattr(curate, "read_open_batch", lambda _root: batch if batch_open else None)
     fake = git_fakes.install(monkeypatch)
 
     def check_lock(root: Path, words: tuple[str, ...]) -> None:

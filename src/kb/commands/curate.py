@@ -16,6 +16,7 @@ from typing import cast
 from kb import (
     archive,
     args,
+    articles,
     commit,
     config,
     corpus,
@@ -51,15 +52,19 @@ ARCHIVED = "observations/archived"
 BATCHES = "observations/batches"
 MAX_REPORT_ITEMS = curation.MAX_REPORT_ITEMS
 START_SPEC = Spec(
-    usage="curate start [--no-sync] --max-bytes N [FILENAME...]",
+    usage=(
+        "curate start [--no-sync] --max-bytes N [FILENAME...]\n"
+        "       kb curate start --pages PATH... [--title TEXT]"
+    ),
     summary=(
         "Synchronize with origin, then create a local batch from pending observations. "
         "N counts the UTF-8 bytes that next shows, so a transcript counts its curation view; "
         "selection is bounded. --no-sync skips "
-        "synchronization for offline work and records the batch as local."
+        "synchronization for offline work and records the batch as local. "
+        "--pages opens a local batch scoped to existing Markdown pages under knowledge/."
     ),
-    valued=frozenset({"--max-bytes"}),
-    switches=frozenset({"--no-sync"}),
+    valued=frozenset({"--max-bytes", "--title"}),
+    switches=frozenset({"--no-sync", "--pages"}),
 )
 STATUS_SPEC = Spec(
     usage="curate status RUN",
@@ -100,17 +105,17 @@ AMEND_SPEC = Spec(
     ),
 )
 FINISH_SPEC = Spec(
-    usage="curate finish RUN [--no-push]",
+    usage="curate finish [RUN] [--no-push]",
     summary=(
         "Commit a settled batch's publication set once, after validating it, then push. "
-        "--no-push stops after the local commit."
+        "Omit RUN to finish the open batch. --no-push stops after the local commit."
     ),
     switches=frozenset({"--no-push"}),
 )
 SPEC = Spec(
     usage="curate {start,status,next,complete,amend,defer,drop,finish,triage} ...",
     summary=(
-        "Manage curation batches. Start synchronizes and selects bounded input; status reports "
+        "Manage curation batches. Start selects bounded input or opens a page batch; status reports "
         "persisted progress and local publication state without changing files or contacting "
         "origin. Complete archives unchanged observations and records outcomes and destinations. "
         "Amend corrects a completed member's destinations. Finish "
@@ -166,11 +171,15 @@ def _start_command(words: Sequence[str]) -> int:
         sys.stdout.write(START_SPEC.help_text())
         return 0
     raw_budget = parsed.values.get("--max-bytes")
-    if raw_budget is None:
+    page_batch = "--pages" in parsed.switches
+    title = parsed.values.get("--title")
+    if page_batch:
+        if not parsed.words or raw_budget is not None or "--no-sync" in parsed.switches:
+            raise START_SPEC.usage_error()
+    elif raw_budget is None or title is not None:
         raise START_SPEC.usage_error()
-    if not raw_budget.isascii() or not raw_budget.isdigit():
+    if raw_budget is not None and (not raw_budget.isascii() or not raw_budget.isdigit()):
         raise KbError(f"{WHO}: --max-bytes must be a nonnegative ASCII decimal integer")
-    max_bytes = int(raw_budget)
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:
@@ -182,10 +191,12 @@ def _start_command(words: Sequence[str]) -> int:
         backend = lock.default_backend(sys.platform)
         synchronize = "--no-sync" not in parsed.switches
         with lock.write_lock(git_directory, wait, backend):
+            if raw_budget is None:
+                return _start_pages(context.root, git_directory, tuple(parsed.words), title)
             return _start(
                 context,
                 git_directory,
-                max_bytes,
+                int(raw_budget),
                 parsed.words,
                 synchronize=synchronize,
             )
@@ -436,12 +447,7 @@ def _start(
         synchronized=synchronize,
         base_commit=base_commit,
     )
-    batches_directory = _fixed_directory(root, BATCHES, create=True)
-    assert batches_directory is not None
-    target = batches_directory / f"{batch.id}.json"
-    if target.exists() or target.is_symlink():
-        raise KbError(f"{WHO}: batch manifest already exists: {target.name}")
-    _publish_manifest(git_directory, target, curation.render_batch(batch))
+    _save_new_batch(root, git_directory, batch)
     if not synchronize:
         sys.stdout.write("Not synchronized: local batch\n")
     sys.stdout.write(
@@ -455,6 +461,43 @@ def _start(
         )
     )
     return 0
+
+
+def _start_pages(root: Path, git_directory: Path, pages: tuple[str, ...], title: str | None) -> int:
+    require_clean_tree(root)
+    check_existing_batches(root)
+    for page in pages:
+        if not articles.page_path(root, page, WHO).is_file():
+            raise KbError(f"{WHO}: no such page: {page}")
+    now = dates.now(os.environ)
+    batch = curation.make_batch(
+        curation.make_run_id(now, os.urandom(4).hex()),
+        now,
+        0,
+        (),
+        base_commit=head_commit(root),
+        pages=pages,
+        title=title,
+    )
+    _scan_message(git_directory, "\n".join([*pages, title or ""]), supplied=True)
+    _save_new_batch(root, git_directory, batch)
+    sys.stdout.write(f"Created batch: {batch.id}\n")
+    sys.stdout.write(_page_batch_scope(batch) + "\n")
+    return 0
+
+
+def _save_new_batch(root: Path, git_directory: Path, batch: curation.Batch) -> None:
+    directory = _fixed_directory(root, BATCHES, create=True)
+    assert directory is not None
+    target = directory / f"{batch.id}.json"
+    if target.exists() or target.is_symlink():
+        raise KbError(f"{WHO}: batch manifest already exists: {target.name}")
+    _publish_manifest(git_directory, target, curation.render_batch(batch))
+
+
+def _page_batch_scope(batch: curation.Batch) -> str:
+    label = f"Page batch: {batch.title}" if batch.title else "Page batch"
+    return "\n".join([label, *(f"  {page}" for page in batch.pages)])
 
 
 def _synchronize(root: Path, git_directory: Path) -> None:
@@ -501,7 +544,7 @@ def _finish_command(words: Sequence[str]) -> int:
     if parsed.help:
         sys.stdout.write(FINISH_SPEC.help_text())
         return 0
-    if len(parsed.words) != 1:
+    if len(parsed.words) > 1:
         raise FINISH_SPEC.usage_error()
     no_push = "--no-push" in parsed.switches
     try:
@@ -514,7 +557,11 @@ def _finish_command(words: Sequence[str]) -> int:
         git_directory = lock.git_dir(context.root, WHO)
         backend = lock.default_backend(sys.platform)
         with lock.write_lock(git_directory, wait, backend):
-            return _finish(context.root, git_directory, parsed.words[0], no_push=no_push)
+            root = context.root
+            run_id = parsed.words[0] if parsed.words else has_open_batch(root)
+            if run_id is None:
+                raise FINISH_SPEC.usage_error()
+            return _finish(root, git_directory, run_id, no_push=no_push)
     except lock.LockBusy as busy:
         raise KbError(
             f"{WHO}: content repository is busy (waited {busy.waited}s for the lock)"
@@ -542,7 +589,9 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     if branch is None:
         raise KbError(f"{WHO}: HEAD is detached; check out a branch before finishing")
     if not no_push and not _has_origin(root):
-        raise KbError(f"{WHO}: no origin remote; use --no-push to commit locally")
+        if not batch.pages:
+            raise KbError(f"{WHO}: no origin remote; use --no-push to commit locally")
+        no_push = True
     committed = _committed_batch(root, batch)
     if committed is not None:
         return _resume_publication(root, committed, branch, no_push=no_push)
@@ -713,7 +762,12 @@ def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Chan
             if "R" in entry.code:
                 paths.append(("D", entry.old_path))
         for status, path in paths:
-            if publish.is_published(path) or path == manifest or path in archives:
+            if batch.pages and path != manifest:
+                if articles.is_page_path(path) and (path in batch.pages or status == "A"):
+                    changes.append(publish.Change(status, path))
+                else:
+                    refused.append(path)
+            elif publish.is_published(path) or path == manifest or path in archives:
                 changes.append(publish.Change(status, path))
             elif path in removable and status == "D":
                 changes.append(publish.Change("D", path))
@@ -890,11 +944,13 @@ def commit_set(
             text.unlink(missing_ok=True)
 
 
-def _scan_message(git_directory: Path, message: str) -> None:
-    """Scan the rendered commit message. Reasons were scanned on entry, so a match is internal."""
+def _scan_message(git_directory: Path, message: str, *, supplied: bool = False) -> None:
+    """Scan a rendered commit message or the user-supplied text that will go into it."""
     found = secrets.findings(scratch.shared_directory(git_directory, WHO), message)
     if found:
         kinds = ", ".join(sorted({kind for kind, _ in found}))
+        if supplied:
+            raise KbError(f"{WHO}: possible secret in the page batch scope or title ({kinds})")
         raise KbError(f"{WHO}: the commit message matched a secret check ({kinds}); internal error")
 
 
@@ -988,6 +1044,12 @@ def _nul_terminated(paths: Sequence[str]) -> bytes:
 
 def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
     """Format progress, checking pending inputs and archives without mutations."""
+    if batch.pages:
+        return (
+            f"Batch {batch.id}\n{_page_batch_scope(batch)}\n"
+            f"Base commit: {batch.base_commit}\n{_publication_line(root, batch)}\n",
+            0,
+        )
     counts = Counter(member.status for member in batch.members)
     dispositions = Counter(
         member.disposition for member in batch.members if member.disposition is not None
@@ -1055,6 +1117,8 @@ def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
 
 def _next(context: Context, batch: curation.Batch, query_override: str | None) -> tuple[str, int]:
     """Render the first pending member with recall context, without changing state."""
+    if batch.pages:
+        return f"{_page_batch_scope(batch)}\nNo observations in this batch.\n", 0
     recoverable = [member for member in batch.members if member.status == "archiving"]
     if recoverable:
         commands = [
@@ -1795,6 +1859,39 @@ def has_open_batch(root: Path) -> str | None:
             continue
         return path.stem
     return None
+
+
+def require_open_batch(root: Path, who: str) -> curation.Batch:
+    """Return the open batch or tell the writer how to start one."""
+    batch = read_open_batch(root)
+    if batch is None:
+        raise KbError(f"{who}: start a batch with kb curate start --pages PATH...")
+    return batch
+
+
+def read_open_batch(root: Path) -> curation.Batch | None:
+    """Read the open batch, if present."""
+    run_id = has_open_batch(root)
+    return None if run_id is None else _read_batch(root, run_id)
+
+
+def check_section_edit_scope(root: Path, path: str, who: str) -> None:
+    """Check scope when an open batch exists. Section edits also work outside batches."""
+    batch = read_open_batch(root)
+    if batch is not None:
+        check_page_scope(root, batch, path, who)
+
+
+def check_page_scope(root: Path, batch: curation.Batch, path: str, who: str) -> None:
+    """Allow declared pages and new pages in a page batch."""
+    if batch.pages and path not in batch.pages:
+        tracked = git.run_bytes(
+            root, "--literal-pathspecs", "ls-files", "-z", "--", path, optional_locks=False
+        )
+        if tracked.returncode != 0:
+            raise KbError(f"{who}: cannot check page batch scope: {path}")
+        if tracked.stdout:
+            raise KbError(f"{who}: page is outside the batch scope: {path}")
 
 
 def check_existing_batches(root: Path) -> None:

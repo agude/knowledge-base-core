@@ -1,10 +1,12 @@
 """Read and atomically replace one curated article under the caller's write lock."""
 
+import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 
 from kb import corpus, scratch
+from kb.content_paths import fixed_directory
 from kb.errors import KbError
 
 
@@ -16,6 +18,45 @@ class Article:
     original: bytes
     bom: str
     text: str
+
+
+def is_page_path(path: str) -> bool:
+    """Whether path is a visible, content-relative Markdown path under knowledge/."""
+    parts = path.split("/")
+    return (
+        path.startswith("knowledge/")
+        and path.endswith(".md")
+        and not any(character in path for character in "\\:#\r\n\0")
+        and all(part and not part.startswith(".") for part in parts)
+    )
+
+
+def page_path(root: Path, path: str, who: str) -> Path:
+    """Validate a page path without following symlinks."""
+    if not is_page_path(path):
+        raise KbError(f"{who}: expected a Markdown path under knowledge/: {path}")
+    target = root / path
+    fixed_directory(root, path.rsplit("/", 1)[0], command=who, create=False, optional=True)
+    if target.is_symlink():
+        raise KbError(f"{who}: page is a symlink: {path}")
+    return target
+
+
+def create(root: Path, git_directory: Path, relpath: str, text: str, who: str) -> None:
+    """Publish a new page atomically without replacing an existing file."""
+    target = page_path(root, relpath, who)
+    temporary = scratch.create_file(
+        scratch.shared_directory(git_directory, who),
+        "page-",
+        ".md",
+        text.encode("utf-8"),
+        mode=0o666,
+    )
+    try:
+        fixed_directory(root, relpath.rsplit("/", 1)[0], command=who, create=True)
+        os.link(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def read(root: Path, relpath: str, who: str) -> Article:

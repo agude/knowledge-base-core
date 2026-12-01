@@ -177,7 +177,7 @@ def test_manifest_loader_rejects_unknown_fields_and_unsupported_schema() -> None
     with pytest.raises(curation.StateError, match="unknown unexpected"):
         curation.load_batch(json.dumps(value))
     value.pop("unexpected")
-    value["schema_version"] = curation.SCHEMA_VERSION + 1
+    value["schema_version"] = max(curation.SUPPORTED_VERSIONS) + 1
     with pytest.raises(curation.StateError, match="unsupported"):
         curation.load_batch(json.dumps(value))
 

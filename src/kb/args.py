@@ -19,14 +19,15 @@ class Spec:
     """A command's usage line, summary, and options.
 
     usage is the text after "Usage: kb ", for example "recall QUERY...".
-    valued lists the options that take one value; switches lists the options
-    that take none.
+    valued lists the options that take one value, repeated lists options that
+    collect a value per occurrence, and switches lists options that take none.
     """
 
     usage: str
     summary: str
     valued: frozenset[str] = field(default_factory=frozenset)
     switches: frozenset[str] = field(default_factory=frozenset)
+    repeated: frozenset[str] = field(default_factory=frozenset)
 
     def help_text(self) -> str:
         """The text `kb COMMAND --help` prints."""
@@ -45,6 +46,7 @@ class Parsed:
     values: dict[str, str] = field(default_factory=dict)
     switches: set[str] = field(default_factory=set)
     help: bool = False
+    repeated: dict[str, list[str]] = field(default_factory=dict)
 
 
 def parse(spec: Spec, args: Sequence[str]) -> Parsed:
@@ -64,14 +66,18 @@ def parse(spec: Spec, args: Sequence[str]) -> Parsed:
             return parsed
         elif arg.startswith("--"):
             name, equals, inline = arg.partition("=")
-            if name in spec.valued:
+            if name in spec.valued or name in spec.repeated:
                 if equals:
-                    parsed.values[name] = inline
+                    value = inline
                 elif index < len(args):
-                    parsed.values[name] = args[index]
+                    value = args[index]
                     index += 1
                 else:
                     raise KbError(f"Option {name} requires an argument")
+                if name in spec.repeated:
+                    parsed.repeated.setdefault(name, []).append(value)
+                else:
+                    parsed.values[name] = value
             elif name in spec.switches and not equals:
                 parsed.switches.add(name)
             else:

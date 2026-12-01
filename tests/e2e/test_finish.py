@@ -625,4 +625,4 @@ def test_finish_refuses_an_unknown_batch_and_takes_usage_errors(remote_git_kb: K
     assert "batch not found: 20261028T120000-deadbeef" in missing.stderr
     usage = remote_git_kb("curate", "finish")
     assert usage.returncode == 1
-    assert usage.stderr == "Usage: kb curate finish RUN [--no-push]\n"
+    assert usage.stderr == "Usage: kb curate finish [RUN] [--no-push]\n"

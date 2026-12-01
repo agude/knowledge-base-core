@@ -86,11 +86,12 @@ question, or use `--obsolete` in place of `--destination LOCATOR` when the
 question no longer applies. The command moves the question to
 `questions/resolved/`. Outside an open curation batch, commit or finish any
 new or edited destination article first so `kb resolve` can commit the move.
-During an open batch, the resolve output names the run, and
-`kb curate finish` commits the move with the batch.
+During an observation batch, the resolve output names the run, and
+`kb curate finish` commits the move with the batch. Finish any open page
+batch before resolving a question.
 
 ## Curation
 
 The user starts curation. Do not start a batch as part of ordinary task work.
-When the user asks you to curate pending observations, follow the separate
-`curate` skill.
+When the user asks you to curate pending observations or named pages, follow
+the separate `curate` skill.

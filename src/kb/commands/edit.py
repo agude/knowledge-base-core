@@ -15,6 +15,7 @@ from typing import cast
 
 from kb import args, articles, corpus, lint, lock, model, scratch, secrets, sections
 from kb.args import Spec
+from kb.commands import curate, page
 from kb.context import load
 from kb.errors import KbError
 from kb.locators import NUMBERED, parse_locator
@@ -62,10 +63,10 @@ SPECS = {
     "remove": REMOVE_SPEC,
 }
 SPEC = Spec(
-    usage="edit {replace,append,insert,move,remove} ...",
+    usage="edit {replace,append,insert,move,remove,meta} ...",
     summary=(
         "Place section text from stdin in a knowledge article and report the resulting "
-        "locators. Each edit is checked and written atomically; nothing is committed."
+        "locators, or edit page front matter with meta. Edits write to the worktree."
     ),
 )
 
@@ -76,6 +77,8 @@ def run(words: Sequence[str]) -> int:
         sys.stdout.write(SPEC.help_text())
         return 0
     action, *rest = words
+    if action == "meta":
+        return page.run_meta(rest)
     spec = SPECS.get(action)
     if spec is None:
         raise KbError(f"Usage: kb {SPEC.usage}")
@@ -101,6 +104,7 @@ def run(words: Sequence[str]) -> int:
         git_directory = lock.git_dir(root, WHO)
         backend = lock.default_backend(sys.platform)
         with lock.write_lock(git_directory, wait, backend):
+            curate.check_section_edit_scope(root, relpath, WHO)
             if supplied is not None:
                 _scan(git_directory, supplied)
             article = articles.read(root, relpath, WHO)

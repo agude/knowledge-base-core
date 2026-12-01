@@ -15,6 +15,8 @@ MAX_H2_LINES = 50
 MAX_ARTICLE_LINES = 300
 MAX_ARTICLE_H2S = 15
 DEFAULT_STALE_LIMIT = 20
+TEMPLATE_PLACEHOLDER = "**TODO: Replace this paragraph with the page lead.**"
+RETIRED_PAGE_FIELDS = frozenset({"ttl", "verified", "sources", "conflict"})
 _EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _INLINE_CODE = re.compile(r"`+[^`]*`+")
 
@@ -271,6 +273,12 @@ def check_document(document: Document) -> list[Finding]:
     _check_headings(document, findings)
     _check_section_metadata(document, findings)
     _check_footnotes(document, findings)
+    for index in range(document.body_start, len(document.lines)):
+        if (
+            document.lines[index].strip() == TEMPLATE_PLACEHOLDER
+            and index not in document.fenced_lines
+        ):
+            _add(findings, document, index + 1, "warning", "unfinished page template placeholder")
     for mention in document.as_of_mentions:
         if mention.date is None:
             message = f"malformed as of date, expected YYYY-MM-DD: {mention.text}"
@@ -323,7 +331,7 @@ def _check_front_matter(document: Document, findings: list[Finding]) -> None:
         elif isinstance(value, Invalid):
             _add(findings, document, line, "error", f"{name} is not a YYYY-MM-DD date")
     for field in document.front_fields:
-        if field.name in {"ttl", "verified", "sources"}:
+        if field.name in RETIRED_PAGE_FIELDS:
             findings.append(
                 Finding.deprecated(
                     document.path, field.span.start + 1, f"front matter {field.name}"

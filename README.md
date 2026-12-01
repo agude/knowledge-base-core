@@ -5,9 +5,9 @@ articles and source documents, and the observations and questions behind them.
 `recall`, `read`, `map`, `questions`, and `evidence` are read-only. `kb observe`
 records an observation, `kb gap` records an open question, and `kb sync` can
 record finished Claude Code, Codex, and Goose transcripts. `kb lint`,
-`kb edit`, and `kb resolve` provide curator checks and explicit
+`kb new`, `kb edit`, and `kb resolve` provide curator checks and explicit
 updates.
-`kb curate` runs resumable batches: `start` synchronizes with `origin`, and
+`kb curate` runs resumable batches for pending observations or selected pages.
 `finish` validates a batch, commits it once, and pushes it. The content
 pre-commit hook, `kb hook pre-commit`, checks every content commit. `kb setup`
 configures a machine and installs that hook, and `kb doctor` names each problem
@@ -23,7 +23,8 @@ kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict]  # check articles before publication
 kb lint --stale [N]           # list the oldest dates in Status and Open items
-kb edit {replace,append,insert,move,remove} ...  # place section text from stdin
+kb new PATH --template NAME --title TITLE [--alias A]...
+kb edit {replace,append,insert,move,remove,meta} ...
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
 kb curate {start,status,next,complete,amend,defer,drop,finish} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
@@ -194,8 +195,8 @@ publication.
 ### Curation commands
 
 `kb lint` is read-only and works without locks, Git, or network access.
-`kb edit` leaves its edits in the worktree. `kb resolve` commits the question
-move outside an open curation batch. Both use the shared writer lock and wait
+`kb new` and `kb edit` leave their edits in the worktree. `kb resolve` commits the
+question move outside an open curation batch. Writers use the shared lock and wait
 according to `KB_LOCK_WAIT`,
 which is a non-negative number of seconds and defaults to 30.
 
@@ -217,9 +218,10 @@ External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
 
 `updated` must be a valid `YYYY-MM-DD` date. Lint warns once per legacy
-`<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`, or
-`verified` field in front matter. An unclosed marker, malformed opener, or
+`<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`,
+`verified`, or `conflict` field in front matter. An unclosed marker, malformed opener, or
 text after the closing delimiter is a syntax error.
+An unfinished lead paragraph from a page template produces a non-blocking warning.
 
 Write `as of YYYY-MM-DD` in plain text next to facts that change. Lint warns
 about date-like text after `as of` that uses another format or gives an invalid
@@ -261,6 +263,28 @@ summary such as `Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints
 an error or cannot read its input. Warnings alone exit 0. Deprecation warnings
 have a `deprecated:` prefix. With `--strict`, lint reports and counts them as
 errors. Usage errors print the usage line.
+
+#### `kb new` and `kb edit meta`
+
+```sh
+kb new knowledge/projects/example.md --template project --title "Example project" --alias Example
+kb edit meta ARTICLE title "New title"
+kb edit meta ARTICLE aliases "First alias" "Second alias"
+kb edit meta ARTICLE aliases --add "Another alias"
+kb edit meta ARTICLE aliases --remove "First alias"
+kb edit meta ARTICLE ttl --unset
+```
+
+Both commands require an open curation batch and write to its worktree.
+`kb new` requires an unused Markdown path under `knowledge/`. The `page`
+template includes a lead placeholder and Related. The `project` template
+also includes Status, Open items, Decisions, and History. Replace the lead
+with `kb edit replace ARTICLE#top`. The content hook stamps `updated` at commit time.
+
+Titles and aliases must be unique across pages, ignoring case and runs of
+whitespace. Each alias is one shell argument. Pass a list to replace the
+aliases, or use `--add` or `--remove` to change one alias. `--unset` removes
+`ttl`, `verified`, `sources`, or `conflict`. A title edit changes front matter.
 
 #### `kb edit`
 
@@ -380,15 +404,15 @@ kb questions --context infra --all
 
 #### `kb curate`
 
-The batch commands select a fixed set of pending observations, show one at a
-time with relevant context, record each outcome in a JSON manifest, and publish
-the result as one commit. `start` synchronizes with `origin` first. `finish`
-validates the batch's changes, commits them once, and pushes. Between those
-commands, the curator edits articles directly in the working tree.
+An observation batch selects pending observations and records each outcome.
+A page batch records a scope of existing pages and allows new pages. Both
+store a JSON manifest. The curator edits articles in the working tree, then
+`finish` validates and commits the batch once.
 
 ```sh
 kb curate start --max-bytes 65536 [FILENAME...]
 kb curate start --no-sync --max-bytes 65536 [FILENAME...]
+kb curate start --pages knowledge/a.md [PATH...] [--title TEXT]
 kb curate status RUN
 kb curate next RUN [--query TEXT]
 kb curate complete RUN FILENAME --disposition incorporated LOCATOR...
@@ -396,11 +420,22 @@ kb curate complete RUN FILENAME --disposition duplicate LOCATOR...
 kb curate complete RUN FILENAME --disposition ephemeral --reason TEXT
 kb curate defer RUN FILENAME --reason TEXT
 kb curate drop RUN FILENAME --reason TEXT
-kb curate finish RUN [--no-push]
+kb curate finish [RUN] [--no-push]
 kb curate triage [--dry-run]
 ```
 
-`start` requires a byte budget. It counts the UTF-8 bytes that `next` shows for
+`start --pages` opens a local batch from a clean worktree and selects no
+observations. Supply content-relative Markdown paths under `knowledge/`
+and an optional title. Use `kb edit` and `kb edit meta` on the named pages
+or pages added during the batch. Use `kb new` to add a page.
+Finish the page batch before resolving questions.
+`kb curate finish` selects the open batch when RUN is omitted. For a page
+batch, it commits the changes to the named pages, new pages, and the manifest.
+It pushes when `origin` is configured, unless you pass `--no-push`. The version
+4 page manifest records the requested scope and title. The commit message
+lists the scope and changed pages. Upgrade older clients before using page batches.
+
+An observation batch requires a byte budget. It counts the UTF-8 bytes that `next` shows for
 each observation, including front matter: the curation view of a session
 transcript, or the whole file for anything else. It selects ordinary Markdown
 files directly under `observations/pending/`. It snapshots the chosen
@@ -420,7 +455,7 @@ conflicts (the rebase is aborted and local commits are kept), or the push
 fails. The message names the failing step and says `no batch created`. Use
 `--no-sync` for offline work. It creates an unpublished local batch and prints
 `Not synchronized: local batch`. The manifest records `synchronized` and
-`base_commit`, the HEAD the batch started from. New manifests are version 3,
+`base_commit`, the HEAD the batch started from. New observation manifests are version 3,
 which records each member's `shown_bytes`. Version 2 manifests, whose budgets
 counted original bytes, are still read. Version 1 manifests are refused; finish
 or abandon them with kb 0.4.2 or earlier before upgrading. A kb that predates
@@ -503,8 +538,9 @@ Dropping an unchanged input or deferring a changed or missing input is refused.
 
 `finish RUN` publishes a settled batch. It refuses before it writes anything
 when the batch has pending work, an interrupted archive, a detached HEAD, no
-`origin` (unless `--no-push`), staged changes already in the index, or a
-worktree path outside the batch. The publication set is:
+`origin` for an observation batch (unless `--no-push`), staged changes already
+in the index, or a worktree path outside the batch. The observation batch
+publication set contains the following files.
 
 - changes under `knowledge/`, `sources/`, and `questions/`;
 - each completed member's new archive and removed pending file;

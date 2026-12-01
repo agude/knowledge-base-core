@@ -396,11 +396,7 @@ def edit_front_matter(
     if "\n" in value or "\r" in value:
         raise FrontMatterEditError("front matter value must be a single line")
 
-    document = parse("", text)
-    if not document.front_matter_opened:
-        raise FrontMatterEditError("front matter is missing")
-    if not document.front_matter_closed:
-        raise FrontMatterEditError("front matter is unclosed")
+    document, span = _editable_front_matter(text)
 
     matches = [field for field in document.front_fields if field.name == name]
     if len(matches) > 1:
@@ -413,13 +409,10 @@ def edit_front_matter(
         line_ending = _line_ending(raw_lines[field.span.start])
         raw_lines[field.span.start] = f"{name}: {_scalar_source(value, quoted=quoted)}{line_ending}"
         result = "".join(raw_lines)
-        if parse("", result).scalar(name) != value:
+        if parse_front_matter("", result).scalar(name) != value:
             raise FrontMatterEditError(f"edited value did not round-trip: {name}")
         return result
 
-    span = document.front_matter_span
-    if span is None:
-        raise FrontMatterEditError("front matter is missing")
     if after is None:
         insert_at = span.end - 1
     else:
@@ -442,9 +435,47 @@ def edit_front_matter(
         line_ending = "\n"
     raw_lines.insert(insert_at, f"{name}: {_scalar_source(value, quoted=quoted)}{line_ending}")
     result = "".join(raw_lines)
-    if parse("", result).scalar(name) != value:
+    if parse_front_matter("", result).scalar(name) != value:
         raise FrontMatterEditError(f"edited value did not round-trip: {name}")
     return result
+
+
+def edit_front_matter_list(text: str, name: str, values: tuple[str, ...]) -> str:
+    """Replace a list or legacy scalar with a block list, removing the field when empty."""
+    if _FIELD_NAME.fullmatch(name) is None:
+        raise FrontMatterEditError(f"invalid field name: {name}")
+    if any("\n" in value or "\r" in value for value in values):
+        raise FrontMatterEditError("front matter values must be single lines")
+    document, span = _editable_front_matter(text)
+    matches = [field for field in document.front_fields if field.name == name]
+    if len(matches) > 1 and values:
+        raise FrontMatterEditError(f"front matter field is duplicated: {name}")
+    if not matches and not values:
+        return text
+
+    removed = {index for field in matches for index in (field.span.start, *field.item_line_indices)}
+    start = matches[0].span.start if matches else span.end - 1
+    lines = _split_raw_lines(text)
+    ending = _line_ending(lines[start]) or _line_ending(lines[start - 1]) or "\n"
+    replacement = []
+    if values:
+        replacement = [f"{name}:{ending}"]
+        replacement.extend(f"  - {_quoted_scalar(value)}{ending}" for value in values)
+    kept = [line for index, line in enumerate(lines) if index not in removed]
+    kept[start:start] = replacement
+    result = "".join(kept)
+    if parse_front_matter("", result).items(name) != values:
+        raise FrontMatterEditError(f"edited value did not round-trip: {name}")
+    return result
+
+
+def _editable_front_matter(text: str) -> tuple[Document, LineSpan]:
+    document = parse_front_matter("", text)
+    if document.front_matter_span is None:
+        raise FrontMatterEditError("front matter is missing")
+    if not document.front_matter_closed:
+        raise FrontMatterEditError("front matter is unclosed")
+    return document, document.front_matter_span
 
 
 def split_lines(text: str) -> list[str]:

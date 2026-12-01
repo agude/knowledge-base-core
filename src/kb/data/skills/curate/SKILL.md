@@ -1,14 +1,40 @@
 ---
 name: curate
-description: Process pending knowledge-base observations into checked articles, settle each batch item, and publish the result.
+description: Curate pending knowledge-base observations or a named set of pages, validate the changes, and publish the batch.
 ---
 
 # Curate the knowledge base
 
 The user starts a curation run. Use this skill only when the user asks you to
 curate. Curation edits articles in the content repository and publishes each
-batch in one commit. A run continues through successive batches until the
+batch in one commit. An observation run continues through successive batches until the
 pending queue is empty; see "Repeat until the queue is empty".
+
+## Curate named pages
+
+When the user asks for work on named pages, start from a clean worktree.
+
+```sh
+kb curate start --pages knowledge/a.md --title "Update the project pages"
+kb new knowledge/b.md --template project --title "Project B"
+kb edit meta knowledge/a.md ttl --unset
+kb edit replace knowledge/b.md#top < lead.txt
+kb curate status RUN
+kb lint knowledge/a.md knowledge/b.md
+kb curate finish RUN
+```
+
+Use the printed run ID for `RUN`. The batch includes the named pages and any
+new pages. `start --pages` is local and selects no observations. Use `kb edit`
+for content, `kb edit meta ARTICLE title TITLE` for the front-matter title,
+and `kb edit meta ARTICLE aliases ALIAS...` for the alias list. Use `--add`
+or `--remove` to change one alias. Use `--unset` for `ttl`, `verified`,
+`sources`, or `conflict`. The content hook stamps `updated`.
+
+Choose the `page` template for a lead and Related, or `project` to include
+Status, Open items, Decisions, and History. Replace the template placeholder
+with `kb edit replace ARTICLE#top` before finishing. Review lint warnings
+as part of this check.
 
 ## Start or resume a batch
 

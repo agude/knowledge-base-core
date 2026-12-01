@@ -57,6 +57,7 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
         "knowledge/rules/no-front-matter.md:1: error: front matter missing title\n"
         "knowledge/rules/no-front-matter.md:1: error: front matter missing updated\n"
         "knowledge/rules/no-h1.md:1: error: no H1\n"
+        "knowledge/rules/section-metadata.md:4: warning: deprecated: front matter conflict\n"
         "knowledge/rules/section-metadata.md:9: warning: deprecated: section marker\n"
         "knowledge/rules/section-metadata.md:15: warning: deprecated: section marker\n"
         "knowledge/rules/section-metadata.md:21: warning: deprecated: section marker\n"
@@ -67,7 +68,7 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
         "knowledge/rules/section-metadata.md:58: warning: deprecated: section marker\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing title\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing updated\n"
-        "Lint: 11 errors, 18 warnings in 15 file(s)\n"
+        "Lint: 11 errors, 19 warnings in 15 file(s)\n"
     )
     assert result.stderr == ""
 

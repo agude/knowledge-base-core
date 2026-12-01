@@ -647,9 +647,12 @@ def test_usage_wait_and_wrapped_failures_are_reported(
     root = make_content()
     run = _settled(root, capsys)
 
-    assert _run(capsys, "curate", "finish")[2] == "Usage: kb curate finish RUN [--no-push]\n"
+    assert (
+        _run(capsys, "curate", "finish", run, run)[2]
+        == "Usage: kb curate finish [RUN] [--no-push]\n"
+    )
     code, out, _ = _run(capsys, "curate", "finish", "--help")
-    assert code == 0 and out.startswith("Usage: kb curate finish RUN [--no-push]\n")
+    assert code == 0 and out.startswith("Usage: kb curate finish [RUN] [--no-push]\n")
     monkeypatch.setenv("KB_LOCK_WAIT", "soon")
     assert _run(capsys, "curate", "finish", run)[2].startswith("Usage: kb curate finish")
     monkeypatch.delenv("KB_LOCK_WAIT")

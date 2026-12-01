@@ -87,6 +87,23 @@ def test_a_commit_with_lint_warnings_succeeds_and_reports_them(git_kb: Kb) -> No
     assert f"updated: {TODAY}" in _committed(git_kb, relpath)
 
 
+def test_hand_commit_with_a_template_placeholder_warns_and_stamps(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "knowledge/unfinished.md"
+    _write(
+        git_kb,
+        relpath,
+        ARTICLE.replace("Nightly.", "**TODO: Replace this paragraph with the page lead.**"),
+    )
+    git_kb.git("add", "--", relpath)
+
+    result = _commit(git_kb, "Add an unfinished draft")
+
+    assert result.returncode == 0, result.stderr
+    assert f"{relpath}:9: warning: unfinished page template placeholder" in result.stderr
+    assert f"updated: {TODAY}" in _committed(git_kb, relpath)
+
+
 def test_as_of_and_style_warnings_do_not_block_hand_edits(git_kb: Kb) -> None:
     _install_hook(git_kb)
     relpath = "knowledge/infra/dated.md"

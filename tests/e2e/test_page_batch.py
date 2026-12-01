@@ -1,0 +1,232 @@
+"""Page creation and metadata edits in isolated Git repositories."""
+
+import json
+from collections.abc import Sequence
+
+import pytest
+
+from .harness import TODAY, Kb
+
+PAGE = "knowledge/a.md"
+NEW_PAGE = "knowledge/projects/b.md"
+OTHER = "knowledge/c.md"
+QUESTION = "questions/open/20261001T090000-bbbb2222.md"
+ARTICLE = (
+    "---\r\ntitle: A\r\nupdated: 2026-10-20\r\n"
+    "ttl: domain\r\nverified: 2026-10-20\r\n"
+    "sources:\r\n  - sources/old.md\r\n\r\n  - sources/older.md\r\n"
+    "conflict: unresolved\r\n---\r\n\r\n# A\r\n\r\nA lead.\r\n"
+)
+
+
+def _prepare(kb: Kb) -> None:
+    (kb.content / PAGE).write_bytes(b"\xef\xbb\xbf" + ARTICLE.encode())
+    (kb.content / OTHER).write_text(
+        "---\ntitle: Other Page\naliases:\n  - Other Alias\nupdated: 2026-10-20\n---\n# C\n",
+        encoding="utf-8",
+    )
+    kb.git("add", "--", PAGE, OTHER)
+    kb.git("commit", "-qm", "Prepare pages")
+
+
+def _start(kb: Kb, *options: str) -> str:
+    result = kb("curate", "start", "--pages", PAGE, *options)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()[0].removeprefix("Created batch: ")
+
+
+def _ok(kb: Kb, *words: str, stdin: str | None = None) -> str:
+    result = kb(*words, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _refused(kb: Kb, words: Sequence[str], message: str, *, stdin: str | None = None) -> None:
+    result = kb(*words, stdin=stdin)
+    assert result.returncode == 1
+    assert message in result.stderr
+
+
+def test_page_batch_commits_a_new_page_and_metadata_change_once(git_kb: Kb) -> None:
+    kb = git_kb
+    _prepare(kb)
+    before = kb.git("rev-parse", "HEAD")
+    run = _start(kb, "--title", "Migrate pages")
+    manifest = f"observations/batches/{run}.json"
+    batch = json.loads((kb.content / manifest).read_text(encoding="utf-8"))
+    assert batch["kind"] == "pages"
+    assert batch["schema_version"] == 4
+    assert batch["pages"] == [PAGE]
+    assert batch["title"] == "Migrate pages"
+    assert batch["members"] == []
+    assert f"Page batch: Migrate pages\n  {PAGE}" in _ok(kb, "curate", "status", run)
+    assert "No observations in this batch." in _ok(kb, "curate", "next", run)
+
+    _ok(
+        kb,
+        "new",
+        NEW_PAGE,
+        "--template",
+        "project",
+        "--title",
+        "B",
+        "--alias",
+        "Bee",
+        "--alias=Project B",
+    )
+    _ok(kb, "edit", "meta", PAGE, "ttl", "--unset")
+
+    assert kb.git("rev-parse", "HEAD") == before
+    assert kb.git("diff", "--cached", "--name-only") == ""
+    assert "warning: unfinished page template placeholder" in _ok(kb, "lint", NEW_PAGE, "--strict")
+    result = _ok(kb, "curate", "finish")
+    assert "warning: unfinished page template placeholder" in result
+    assert "Committed locally" in result
+
+    assert kb.git("rev-parse", "HEAD^") == before
+    assert kb.git("status", "--porcelain") == ""
+    assert set(kb.git("show", "--format=", "--name-only", "HEAD").splitlines()) == {
+        PAGE,
+        NEW_PAGE,
+        manifest,
+    }
+    assert "ttl:" not in kb.git("show", f"HEAD:{PAGE}")
+    page = kb.git("show", f"HEAD:{NEW_PAGE}")
+    assert "# B\n" in page
+    assert f"updated: {TODAY}\n" in page
+    assert 'aliases:\n  - "Bee"\n  - "Project B"\n' in page
+    assert [line for line in page.splitlines() if line.startswith("## ")] == [
+        "## Status",
+        "## Open items",
+        "## Decisions",
+        "## History",
+        "## Related",
+    ]
+    message = kb.git("log", "-1", "--format=%B")
+    assert f"Curate {run}: page batch (Migrate pages)" in message
+    assert f"Page scope:\n- {PAGE}" in message
+    assert f"- {NEW_PAGE} (added)" in message
+    _ok(kb, "curate", "finish", run)
+    assert kb.git("rev-parse", "HEAD^") == before
+
+
+def test_meta_edits_preserve_bom_crlf_body_and_hook_date(git_kb: Kb) -> None:
+    kb = git_kb
+    _prepare(kb)
+    _start(kb)
+    _ok(kb, "edit", "meta", "a.md", "title", 'New: "A"')
+    _ok(kb, "edit", "meta", PAGE, "aliases", "Alpha", 'A "quote" \\ slash')
+    _ok(kb, "edit", "meta", PAGE, "aliases", "--add", " A Second Name ")
+    _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", "a  second name")
+    for key in ("ttl", "verified", "sources", "conflict"):
+        _ok(kb, "edit", "meta", PAGE, key, "--unset")
+    _ok(kb, "edit", "meta", PAGE, "sources", "--unset")
+
+    text = (kb.content / PAGE).read_bytes()
+    assert (
+        text
+        == (
+            '\ufeff---\r\ntitle: "New: \\"A\\""\r\nupdated: 2026-10-20\r\n\r\n'
+            'aliases:\r\n  - "Alpha"\r\n  - "A \\"quote\\" \\\\ slash"\r\n'
+            "---\r\n\r\n# A\r\n\r\nA lead.\r\n"
+        ).encode()
+    )
+    _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", "alpha")
+    _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", 'A "quote" \\ slash')
+    assert b"aliases:" not in (kb.content / PAGE).read_bytes()
+
+
+def test_page_commands_refuse_conflicts_and_writes_outside_scope(git_kb: Kb) -> None:
+    kb = git_kb
+    _prepare(kb)
+    new = ("new", NEW_PAGE, "--template", "page", "--title")
+    _refused(kb, (*new, "B"), "start a batch")
+    _refused(kb, ("edit", "meta", PAGE, "ttl", "--unset"), "start a batch")
+    _start(kb)
+    _refused(kb, (*new, " OTHER\t page "), f"already used by {OTHER}")
+    _refused(kb, (*new, "B", "--alias", "other  ALIAS"), f"already used by {OTHER}")
+    _refused(kb, (*new, "B", "--alias", " OTHER PAGE "), f"already used by {OTHER}")
+    _refused(
+        kb,
+        ("new", "knowledge/../escape.md", "--template", "page", "--title", "B"),
+        "expected a Markdown path under knowledge/",
+    )
+    _refused(kb, ("new", OTHER, "--template", "page", "--title", "D"), "path already exists")
+    _refused(kb, ("edit", "meta", PAGE, "title", "Other Alias"), f"already used by {OTHER}")
+    _refused(kb, ("edit", "meta", PAGE, "updated", "--unset"), "unsupported front-matter field")
+    _refused(kb, ("edit", "meta", PAGE, "ttl", "30"), "Usage:")
+    _refused(kb, ("edit", "meta", OTHER, "title", "D"), "outside the batch scope")
+    _refused(
+        kb, ("resolve", QUESTION, "--answer", "Retired.", "--obsolete"), "finish the page batch"
+    )
+    assert (kb.content / QUESTION).is_file()
+    _refused(kb, ("edit", "append", f"{OTHER}#top"), "outside the batch scope", stdin="Later.\n")
+    assert not (kb.content / NEW_PAGE).exists()
+
+    _ok(kb, *new, "B")
+    _refused(
+        kb,
+        ("new", "knowledge/duplicate.md", "--template", "page", "--title", " b "),
+        f"already used by {NEW_PAGE}",
+    )
+    _ok(kb, "edit", "meta", NEW_PAGE, "aliases", "--add", "Bee")
+    _ok(kb, "edit", "replace", f"{NEW_PAGE}#top", stdin="This is the lead.\n")
+    assert "0 errors, 0 warnings" in _ok(kb, "lint", NEW_PAGE)
+    assert "## Related\n" in (kb.content / NEW_PAGE).read_text(encoding="utf-8")
+
+    other = kb.content / OTHER
+    original = other.read_bytes()
+    other.write_bytes(original + b"Out of scope.\n")
+    _refused(kb, ("curate", "finish"), "uncommitted changes outside the batch")
+    other.write_bytes(original)
+    _ok(kb, "curate", "finish")
+
+
+def test_page_writes_scan_text_and_refuse_ignored_paths(git_kb: Kb) -> None:
+    kb = git_kb
+    _prepare(kb)
+    (kb.content / ".gitignore").write_text("knowledge/ignored.md\n", encoding="utf-8")
+    kb.git("add", "--", ".gitignore")
+    kb.git("commit", "-qm", "Ignore a local file")
+    _start(kb)
+    original = (kb.content / PAGE).read_bytes()
+
+    secret = 'password = "hunter2hunter2"'
+    _refused(kb, ("new", NEW_PAGE, "--template", "page", "--title", secret), "possible secret")
+    _refused(kb, ("edit", "meta", PAGE, "aliases", "--add", secret), "possible secret")
+    _refused(
+        kb,
+        ("new", "knowledge/ignored.md", "--template", "page", "--title", "Ignored"),
+        "Git ignores the page path",
+    )
+    assert not (kb.content / NEW_PAGE).exists()
+    assert (kb.content / PAGE).read_bytes() == original
+
+
+def test_finish_publishes_page_batches_to_origin(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _prepare(kb)
+    kb.git("push", "-q", "origin", "main")
+    run = _start(kb, OTHER)
+    _ok(kb, "edit", "meta", OTHER, "aliases", "--add", "Another name")
+
+    assert "Published: origin/main" in _ok(kb, "curate", "finish", run)
+    assert kb.git("rev-parse", "origin/main") == kb.git("rev-parse", "HEAD")
+    assert f"Page scope:\n- {PAGE}\n- {OTHER}" in kb.git("log", "-1", "--format=%B")
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ((), "Usage: kb curate start"),
+        ((PAGE, "--max-bytes", "1200"), "Usage: kb curate start"),
+        (("sources/missing.md",), "expected a Markdown path under knowledge/"),
+        (("knowledge/missing.md",), "no such page"),
+        ((PAGE, PAGE), "duplicate paths"),
+        ((PAGE, "--title", "two\nlines"), "title must be a nonempty single line"),
+    ],
+)
+def test_page_batch_rejects_invalid_scope(git_kb: Kb, args: tuple[str, ...], message: str) -> None:
+    _prepare(git_kb)
+    _refused(git_kb, ("curate", "start", "--pages", *args), message)
+    assert git_kb.git("status", "--porcelain") == ""

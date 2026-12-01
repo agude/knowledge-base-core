@@ -9,12 +9,13 @@ from datetime import UTC, date, datetime
 from pathlib import PurePosixPath
 from typing import Literal, cast
 
-from kb import dates
+from kb import articles, dates
 from kb.locators import parse_locator
 
 SCHEMA_VERSION = 3
+PAGE_SCHEMA_VERSION = 4
 # Version 2 members have no shown_bytes; their budget counted original bytes. They stay readable.
-SUPPORTED_VERSIONS = frozenset({2, 3})
+SUPPORTED_VERSIONS = frozenset({2, SCHEMA_VERSION, PAGE_SCHEMA_VERSION})
 MAX_REPORT_ITEMS = 8
 Disposition = Literal["incorporated", "duplicate", "ephemeral"]
 Status = Literal["pending", "archiving", "complete", "deferred", "dropped"]
@@ -34,6 +35,7 @@ _TOP_FIELDS = (
     "base_commit",
     "members",
 )
+_PAGE_FIELDS = (*_TOP_FIELDS, "kind", "pages", "title")
 _MEMBER_FIELDS_V2 = (
     "filename",
     "original_sha256",
@@ -94,7 +96,7 @@ class Member:
 
 @dataclass(frozen=True)
 class Batch:
-    """The versioned, local state for one selected group of observations."""
+    """The versioned, local state for an observation or page batch."""
 
     schema_version: int
     id: str
@@ -104,6 +106,8 @@ class Batch:
     members: tuple[Member, ...]
     synchronized: bool = False
     base_commit: str | None = None
+    pages: tuple[str, ...] = ()
+    title: str | None = None
 
     def __post_init__(self) -> None:
         validate_batch(self)
@@ -233,6 +237,8 @@ def make_batch(
     *,
     synchronized: bool = False,
     base_commit: str | None = None,
+    pages: tuple[str, ...] = (),
+    title: str | None = None,
 ) -> Batch:
     """Create a validated batch with byte totals derived from its members."""
     if created.tzinfo is None or created.utcoffset() is None:
@@ -253,7 +259,7 @@ def make_batch(
     )
     total = sum(member.budget_bytes for member in ordered_members)
     return Batch(
-        SCHEMA_VERSION,
+        PAGE_SCHEMA_VERSION if pages else SCHEMA_VERSION,
         run_id,
         timestamp,
         max_bytes,
@@ -261,6 +267,8 @@ def make_batch(
         ordered_members,
         synchronized,
         base_commit,
+        pages,
+        title,
     )
 
 
@@ -285,13 +293,20 @@ def load_batch(text: str) -> Batch:
     version = value.get("schema_version")
     if type(version) is not int or version not in SUPPORTED_VERSIONS:
         raise StateError(f"unsupported batch schema version: {version!r}")
-    _exact_fields(value, _TOP_FIELDS, "batch")
+    _exact_fields(value, _PAGE_FIELDS if version == PAGE_SCHEMA_VERSION else _TOP_FIELDS, "batch")
     members_value = value["members"]
     if not isinstance(members_value, list):
         raise StateError("batch members must be an array")
     members = tuple(_member_from_object(item, version) for item in members_value)
     synchronized = _boolean(value["synchronized"], "batch synchronized")
     base_commit = _nullable_string(value["base_commit"], "batch base_commit")
+    pages: tuple[str, ...] = ()
+    title = None
+    if version == PAGE_SCHEMA_VERSION:
+        if value["kind"] != "pages" or not isinstance(value["pages"], list):
+            raise StateError("page batch must have kind 'pages' and a pages array")
+        pages = tuple(_string(path, "batch page") for path in value["pages"])
+        title = _nullable_string(value["title"], "batch title")
     return Batch(
         schema_version=version,
         id=_string(value["id"], "batch id"),
@@ -301,6 +316,8 @@ def load_batch(text: str) -> Batch:
         members=members,
         synchronized=synchronized,
         base_commit=base_commit,
+        pages=pages,
+        title=title,
     )
 
 
@@ -323,6 +340,11 @@ def validate_batch(batch: Batch) -> None:
         type(batch.base_commit) is str and is_commit_id(batch.base_commit)
     ):
         raise StateError("base_commit must be a full lowercase hexadecimal commit identifier")
+    if batch.schema_version == PAGE_SCHEMA_VERSION:
+        _validate_page_batch(batch)
+        return
+    if batch.pages or batch.title is not None:
+        raise StateError("only page batches can have pages or a title")
     if not batch.members:
         raise StateError("batch must contain at least one member")
     filenames = [member.filename for member in batch.members]
@@ -340,6 +362,21 @@ def validate_batch(batch: Batch) -> None:
         raise StateError(f"selected_bytes is {batch.selected_bytes}, expected {total}")
     if total > batch.max_bytes:
         raise StateError("selected bytes exceed max_bytes")
+
+
+def _validate_page_batch(batch: Batch) -> None:
+    if batch.members or batch.max_bytes or batch.selected_bytes:
+        raise StateError("page batches cannot have observations or a byte budget")
+    if not batch.pages or any(not articles.is_page_path(path) for path in batch.pages):
+        raise StateError("page batches need Markdown paths under knowledge/")
+    if len(batch.pages) != len(set(batch.pages)):
+        raise StateError("page batch contains duplicate paths")
+    if batch.title is not None and (
+        not _valid_reason(batch.title)
+        or "\0" in batch.title
+        or batch.title.splitlines() != [batch.title]
+    ):
+        raise StateError("page batch title must be a nonempty single line")
 
 
 def validate_member(member: Member) -> None:
@@ -529,7 +566,7 @@ def _destination_from_object(value: object) -> Destination:
 
 
 def _batch_object(batch: Batch) -> dict[str, object]:
-    return {
+    value: dict[str, object] = {
         "schema_version": batch.schema_version,
         "id": batch.id,
         "created": batch.created,
@@ -539,6 +576,9 @@ def _batch_object(batch: Batch) -> dict[str, object]:
         "base_commit": batch.base_commit,
         "members": [_member_object(member) for member in batch.members],
     }
+    if batch.pages:
+        value.update(kind="pages", pages=list(batch.pages), title=batch.title)
+    return value
 
 
 def _member_object(member: Member) -> dict[str, object]:

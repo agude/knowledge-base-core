@@ -219,22 +219,27 @@ def render_message(
     complete = [member for member in batch.members if member.status == "complete"]
     dispositions = Counter(member.disposition for member in complete)
     statuses = Counter(member.status for member in batch.members)
-    lines = [
-        f"Curate {run_id}: {dispositions['incorporated']} incorporated, "
+    summary = (
+        f"{dispositions['incorporated']} incorporated, "
         f"{dispositions['duplicate']} duplicate, {dispositions['ephemeral']} ephemeral, "
-        f"{statuses['deferred']} deferred, {statuses['dropped']} dropped",
-        "",
-    ]
+        f"{statuses['deferred']} deferred, {statuses['dropped']} dropped"
+    )
+    if batch.pages:
+        summary = f"page batch ({batch.title})" if batch.title else "page batch"
+    lines = [f"Curate {run_id}: {summary}", ""]
+    if batch.pages:
+        lines.extend(["Page scope:", *(f"- {page}" for page in batch.pages), ""])
     articles = [change for change in listed if is_article(change.path)]
     if articles:
         lines.append("Articles changed:")
         lines.extend(f"- {change.path} ({_change_word(change)})" for change in articles)
         lines.append("")
-    lines.append("Outcomes:")
-    anchors = _destination_anchors(
-        (destination for member in complete for destination in member.destinations), content
-    )
-    lines.extend(f"- {_outcome(member, anchors)}" for member in batch.members)
+    if not batch.pages:
+        lines.append("Outcomes:")
+        anchors = _destination_anchors(
+            (destination for member in complete for destination in member.destinations), content
+        )
+        lines.extend(f"- {_outcome(member, anchors)}" for member in batch.members)
     questions = [
         change.path
         for change in listed

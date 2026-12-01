@@ -124,7 +124,8 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
     help_result = git_kb("curate", "start", "--help")
     assert help_result.returncode == 0
     assert help_result.stdout.startswith(
-        "Usage: kb curate start [--no-sync] --max-bytes N [FILENAME...]\n\n"
+        "Usage: kb curate start [--no-sync] --max-bytes N [FILENAME...]\n"
+        "       kb curate start --pages PATH... [--title TEXT]\n\n"
     )
     assert git_kb("curate").stdout.startswith(
         "Usage: kb curate {start,status,next,complete,amend,defer,drop,finish,triage} ..."
@@ -133,7 +134,10 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
     missing = git_kb("curate", "start")
     assert missing.returncode == 1
     assert missing.stdout == ""
-    assert missing.stderr == "Usage: kb curate start [--no-sync] --max-bytes N [FILENAME...]\n"
+    assert missing.stderr == (
+        "Usage: kb curate start [--no-sync] --max-bytes N [FILENAME...]\n"
+        "       kb curate start --pages PATH... [--title TEXT]\n"
+    )
     for budget in ("-1", "1.5", chr(0x661)):
         invalid = git_kb("curate", "start", "--no-sync", "--max-bytes", budget)
         _failure(invalid, "nonnegative ASCII decimal integer")

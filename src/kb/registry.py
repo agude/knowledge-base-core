@@ -12,6 +12,7 @@ from kb.commands import hook as hook_command
 from kb.commands import lint as lint_command
 from kb.commands import map as map_command
 from kb.commands import observe as observe_command
+from kb.commands import page as page_command
 from kb.commands import questions as questions_command
 from kb.commands import read as read_command
 from kb.commands import recall as recall_command
@@ -55,9 +56,10 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         name="edit",
-        summary="Place section text from stdin in an article.",
+        summary="Edit article sections or front matter.",
         run=edit_command.run,
     ),
+    Command(name="new", summary="Create a page from a template.", run=page_command.run_new),
     Command(
         name="resolve",
         summary="Resolve an open question to a curated answer or mark it obsolete.",
