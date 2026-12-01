@@ -561,6 +561,8 @@ def _hydrated(
         except OSError as error:
             failures.append(Failure(label, f"cannot read transcript: {error.strerror}"))
             continue
+        if full.skip_harvest:
+            continue
         by_id = {message.id: message for message in full.messages}
         if any(message.id not in by_id for message in plan.messages):
             failures.append(Failure(label, "transcript changed after it was scanned"))

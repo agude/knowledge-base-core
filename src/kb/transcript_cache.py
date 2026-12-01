@@ -148,6 +148,7 @@ def _valid_session(session: object) -> bool:
         and isinstance(session.snapshot_complete, bool)
         and isinstance(session.malformed_lines, int)
         and isinstance(session.duplicate_ids, int)
+        and isinstance(session.skip_harvest, bool)
         and all(isinstance(name, str) for name in session.invoked)
         and all(_valid_message(message) for message in session.messages)
     )

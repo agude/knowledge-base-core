@@ -695,8 +695,9 @@ it are ignored.
 Claude transcripts are read from `$CLAUDE_CONFIG_DIR/projects` (default
 `~/.claude/projects`), including subagents. Codex rollouts are read from
 `$CODEX_HOME/sessions` (default `~/.codex/sessions`), including subagent
-threads. Goose sessions, including subagent sessions, are read from the SQLite
-database `sessions.db` in Goose's sessions directory:
+threads. Harvest skips Codex auto-approval reviewer sessions. Goose sessions,
+including subagent sessions, are read from the SQLite database `sessions.db`
+in Goose's sessions directory:
 `$GOOSE_PATH_ROOT/data/sessions` when `GOOSE_PATH_ROOT` is an absolute path,
 otherwise `$XDG_DATA_HOME/goose/sessions` (default
 `~/.local/share/goose/sessions`), or `%APPDATA%\Block\goose\data\sessions` on
@@ -718,14 +719,14 @@ When transcripts share a message prefix, the first session to harvest those
 message IDs owns them. If the later session has messages to record, its
 observation names the owner of the shared prefix.
 
-Harvest saves every ready transcript, but files two kinds straight into
+Harvest files two kinds of ready transcript straight into
 `observations/archived/` instead of `observations/pending/`, so curation never
 reads them. Each carries `triage: <rule>` in its front matter, in the same
 commit as the rest of the run:
 
 - `delegated`: the session has a parent. This is a Claude Code subagent, a
-  Codex guardian review or subagent thread, or a Goose subagent. The parent
-  session holds the delegated task and its result.
+  Codex subagent thread, or a Goose subagent. The parent session holds the
+  delegated task and its result.
 - `curation`: the user invoked the `curate` skill in the session, so it is a
   curation run. Every part of the session is filed this way.
 

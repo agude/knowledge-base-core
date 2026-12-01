@@ -49,6 +49,7 @@ class Session:
     # The skills and slash commands the user invoked, in first-use order. A session keeps them
     # even when the invoking message is not retained.
     invoked: tuple[str, ...] = ()
+    skip_harvest: bool = False
 
 
 def add_invoked(invoked: list[str], names: Iterable[str]) -> None:

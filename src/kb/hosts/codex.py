@@ -82,6 +82,7 @@ def parse(text: str, filename: str) -> Session:
     latest_timestamp = None
     malformed = 0
     invoked: list[str] = []
+    skip_harvest = False
 
     for index, line in enumerate(lines):
         try:
@@ -100,15 +101,11 @@ def parse(text: str, filename: str) -> Session:
             latest_timestamp is None or record_timestamp > latest_timestamp
         ):
             latest_timestamp = record_timestamp
-        if record.get("type") == "session_meta":
-            session_id, project, parent_session, forked_from = _metadata(
-                record.get("payload"),
-                filename_id,
-                session_id,
-                project,
-                parent_session,
-                forked_from,
-            )
+        if record.get("type") == "session_meta" and session_id is None:
+            metadata = _metadata(record.get("payload"), filename_id)
+            if metadata is not None:
+                session_id = filename_id
+                project, parent_session, forked_from, skip_harvest = metadata
         add_invoked(invoked, _invoked_skills(record))
         message, invalid = _message(record)
         if invalid:
@@ -129,6 +126,7 @@ def parse(text: str, filename: str) -> Session:
         malformed_lines=malformed,
         duplicate_ids=duplicates,
         invoked=tuple(invoked),
+        skip_harvest=skip_harvest,
     )
 
 
@@ -146,26 +144,22 @@ def _filename_id(filename: str) -> str | None:
 
 
 def _metadata(
-    value: object,
-    filename_id: str | None,
-    session_id: str | None,
-    project: str,
-    parent_session: str | None,
-    forked_from: str | None,
-) -> tuple[str | None, str, str | None, str | None]:
+    value: object, filename_id: str | None
+) -> tuple[str, str | None, str | None, bool] | None:
     """Use only metadata whose ID matches the rollout filename."""
-    if not isinstance(value, Mapping) or filename_id is None:
-        return session_id, project, parent_session, forked_from
-    candidate_id = value.get("id")
-    if candidate_id != filename_id or session_id is not None:
-        return session_id, project, parent_session, forked_from
+    if filename_id is None or not isinstance(value, Mapping) or value.get("id") != filename_id:
+        return None
     cwd = value.get("cwd")
     project = cwd if isinstance(cwd, str) else ""
     parent = value.get("parent_thread_id")
     fork = value.get("forked_from_id")
     parent_session = parent if isinstance(parent, str) else None
     forked_from = fork if isinstance(fork, str) else None
-    return filename_id, project, parent_session, forked_from
+    source = value.get("source")
+    subagent = source.get("subagent") if isinstance(source, Mapping) else None
+    # Some guardian reviews have thread_source "subagent".
+    is_guardian_review = isinstance(subagent, Mapping) and subagent.get("other") == "guardian"
+    return project, parent_session, forked_from, is_guardian_review
 
 
 def _invoked_skills(record: Mapping[str, object]) -> list[str]:

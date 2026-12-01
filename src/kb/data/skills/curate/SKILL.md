@@ -27,6 +27,8 @@ before it creates the batch. For explicitly requested offline work, use
 `kb curate start --no-sync --max-bytes N`; this creates a local batch that is
 not synchronized.
 
+Harvest skips Codex auto-approval reviewer sessions.
+
 Inspect progress and the next item with:
 
 ```sh

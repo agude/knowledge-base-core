@@ -317,6 +317,29 @@ def test_codex_main_and_subagent_use_measured_session_identity(remote_git_kb: Kb
     assert field(agent, "triage") == "delegated"
 
 
+def test_codex_approval_reviewer_is_skipped(remote_git_kb: Kb) -> None:
+    install(
+        remote_git_kb,
+        "codex",
+        "sessions/2026/10/25/rollout-codex-main.jsonl",
+        "sessions/2026/10/25/rollout-codex-reviewer.jsonl",
+    )
+    config(remote_git_kb)
+
+    result = remote_git_kb("sync")
+
+    assert result.returncode == 0, result.stderr
+    assert "Harvested: 1 session transcript(s)\n" in result.stdout
+    assert pending(remote_git_kb) == [observation_for(remote_git_kb, "codex-main")]
+    assert transcripts(remote_git_kb, "archived") == []
+
+    again = remote_git_kb("sync")
+
+    assert again.returncode == 0, again.stderr
+    assert "Harvested: 0 session transcript(s)" in again.stdout
+    assert transcripts(remote_git_kb, "archived") == []
+
+
 def test_goose_main_and_subagent_sessions_are_harvested_once_from_the_database(
     remote_git_kb: Kb,
 ) -> None:

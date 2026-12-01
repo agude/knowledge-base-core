@@ -163,7 +163,7 @@ def select_candidates(
     """
     if limit < 1:
         raise ValueError("the session limit must be positive")
-    candidates = tuple(candidates)
+    candidates = tuple(candidate for candidate in candidates if not candidate.session.skip_harvest)
     held = _untriaged_messages(candidates)
     limit = min(limit, MAX_SESSIONS)
     now_utc = _utc(now)
