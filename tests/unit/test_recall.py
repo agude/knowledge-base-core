@@ -348,3 +348,29 @@ def test_transcript_text_is_an_excerpt_and_other_text_is_the_title(tmp_path: Pat
     assert transcript_item.text == "The outage ended."
     note_item = evidence.select([note], ["alpha"], None, None, None, 5, reader)[0]
     assert note_item.text == "T" * 69 + "..."
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_recall_marks_a_superseded_record_in_results_and_follow_ups(
+    context: Context, limit: int
+) -> None:
+    replacement = "sources/replacement.md"
+    write_document(
+        context.root,
+        replacement,
+        "---\ntitle: Calibrator\nsynced: 2026-10-26\n---\n\n## Calibrator\n\nCalibrator.\n",
+    )
+    write_document(
+        context.root,
+        "sources/prior.md",
+        f"---\ntitle: Device\nsynced: 2026-10-01\nsuperseded_by: {replacement}\n---\n\n"
+        "## Procedure\n\nThe calibrator needs a replacement spring.\n",
+    )
+
+    text = recall.answer(context, ["calibrator"], limit, "sources", sessions=False)
+
+    assert f"superseded by {replacement}" in text
+    assert ("Also relevant:" in text) is (limit == 1)
+    line = next(line for line in text.splitlines() if line.lstrip().startswith("sources/prior.md#"))
+    assert line.endswith(f" | superseded by {replacement}")
+    assert line.startswith("  ") is (limit == 1)

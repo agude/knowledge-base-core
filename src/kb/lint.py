@@ -148,8 +148,9 @@ def reference_findings(
     documents: dict[str, Document],
     *,
     content: snapshot.Content | None = None,
+    targets: frozenset[str] | None = None,
 ) -> list[Finding]:
-    """Check local links and cited observations, caching each Markdown target."""
+    """Check local links and cited observations, optionally limited to target paths."""
     findings: list[Finding] = []
     allow_dangling_links = source.path.startswith(("sources/", "questions/resolved/"))
     content = snapshot.Worktree(root) if content is None else content
@@ -161,6 +162,8 @@ def reference_findings(
         try:
             relpath = content.resolve(target.path)
         except ValueError:
+            if targets is not None:
+                continue
             message = f"local Markdown link escapes content root: {reference.destination}"
             findings.append(
                 Finding(
@@ -173,6 +176,8 @@ def reference_findings(
             )
             continue
 
+        if targets is not None and relpath not in targets:
+            continue
         if not content.is_file(relpath):
             if allow_dangling_links:
                 continue
@@ -214,7 +219,7 @@ def reference_findings(
                     ("link", reference.destination),
                 )
             )
-    findings.extend(_observation_findings(content, source, documents))
+    findings.extend(_observation_findings(content, source, documents, targets))
     return findings
 
 
@@ -227,7 +232,10 @@ def _target_document(
 
 
 def _observation_findings(
-    content: snapshot.Content, source: Document, documents: dict[str, Document]
+    content: snapshot.Content,
+    source: Document,
+    documents: dict[str, Document],
+    targets: frozenset[str] | None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     for definition in source.footnotes.definitions:
@@ -240,6 +248,8 @@ def _observation_findings(
             else:
                 message = f"unresolved footnote observation: {observation.locator}"
                 relpath = _observation_target(content, locator.path)
+            if targets is not None and relpath not in targets:
+                continue
             if relpath is not None and content.is_file(relpath):
                 if locator.fragment is None:
                     continue

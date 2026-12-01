@@ -58,19 +58,31 @@ kb record supersede sources/2026-10-01-vendor-guide.md \
 kb curate finish
 ```
 
-`record add` writes `title`, `date`, `origin`, and today's `synced` date in
-front matter. It reads the body from `--file PATH`; omit `--file`, pass
-`--file -`, or use a bare `-` to read standard input. The destination is
-`sources/DATE-slug.md` and must not exist. File and stdin text must be UTF-8;
-CRLF becomes LF. The writer scans supplied text for possible secrets.
+`record add` writes `title`, `date`, `origin`, and today's `synced` date.
+Trimmed titles generate NFC slugs with collapsed hyphen runs and a limit
+of 100 UTF-8 bytes. A collision adds `-2`, `-3`, and so on. Use
+`--slug SLUG` for an exact, unused slug. Use dates through tomorrow.
+The writer checks the batch before reading standard input, caps the UTF-8
+body at 2 MB (2,000,000 bytes), normalizes CRLF to LF, and scans supplied
+text before taking the writer lock. Use `--file PATH` to read from a file.
 
 `record supersede OLD NEW` adds `superseded_by: sources/NEW.md` to OLD and
-`supersedes: sources/OLD.md` to NEW. Each argument may be a filename in
-`sources/` or a full content-relative path. NEW must have been added in the
-same batch. A committed record cannot be edited to add `supersedes`; after
-publication the only permitted change to an existing record is adding
-`superseded_by`. Never edit or delete an existing record. The hook enforces
-this rule as V5, and `kb curate finish` validates it before the batch commit.
+`supersedes: sources/OLD.md` to NEW. Use full content-relative paths or
+filenames under `sources/`. NEW must have been added in the same batch
+and have no `superseded_by` field. The hook and finish check V5 against
+the staged snapshot. Existing Markdown records allow only a new
+`superseded_by` field pointing to another regular staged Markdown record
+under `sources/`. Use the literal path without quotes or comments.
+Hand-added Markdown records need closed front matter and all four fields
+written by `record add`. Use YYYY-MM-DD for both dates. A `supersedes`
+backlink must resolve.
+
+To correct a record added in the latest commit, verify that the commit
+has never been pushed and that the index has no unrelated changes. Run
+`git reset --soft HEAD~1` to keep the changes staged and move HEAD to the
+parent. Edit the record, stage the correction, and commit again. V5
+compares the proposed snapshot to HEAD, including during
+`git commit --amend`.
 
 To move a named page, run `kb mv OLD NEW [--title NEW_TITLE]` with paths
 under `knowledge/`. The command updates incoming links in knowledge pages and
@@ -310,11 +322,12 @@ suffixes in article order.
 `finish` validates the publication set, commits it once, then fetches, rebases,
 and pushes. It refuses pending work, interrupted archives, staged changes,
 and files outside the batch. Lint errors in changed articles and newly broken
-references in unchanged articles block publication. Finish lists warnings in
-changed articles and preexisting reference errors. It summarizes the remaining
-findings in unchanged articles. V5 allows only adding `superseded_by` to an
-existing source record and refuses source record deletions or moves. Run
-`kb lint --verbose` to see lint details.
+references in unchanged articles block publication. When the batch touches
+`knowledge/`, finish lists warnings in changed articles and preexisting
+reference errors and summarizes the remaining findings in unchanged
+articles. Source-only changes run V5 and reference checks for vanished
+paths. Moves from an open question path to its resolved path are allowed.
+Run `kb lint --verbose` to see article lint details.
 If publication fails after the local commit,
 resolve the reported cause and run `kb sync` or repeat `kb curate finish RUN`;
 the repeat pushes the existing commit without creating another. Use

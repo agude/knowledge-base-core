@@ -177,7 +177,8 @@ def header(locator: str, heading: str, status: str | None) -> str:
 def article_header(document: Document, locator: str, heading: str, section: Section | None) -> str:
     """Show article or source metadata and the oldest as-of date in the selected prose."""
     article = ArticleMeta.read(document, section)
-    if document.path.startswith("sources/"):
+    is_source = document.path.startswith("sources/")
+    if is_source:
         label, value = "source, synced", article.synced
     else:
         label, value = "updated", article.updated
@@ -188,6 +189,12 @@ def article_header(document: Document, locator: str, heading: str, section: Sect
         status = "updated unknown" if label == "updated" else "unknown"
     else:
         status = "invalid"
+    if is_source:
+        for field in ("date", "origin"):
+            value_text = document.scalar(field)
+            if value_text:
+                status += f" | {field} {value_text}"
+        status += supersession(document)
     if article.conflict == "unresolved":
         status += ", conflict"
     if section is not None or locator.endswith("#top"):
@@ -195,6 +202,13 @@ def article_header(document: Document, locator: str, heading: str, section: Sect
         if oldest is not None:
             status += f" | as of {oldest.isoformat()}"
     return header(locator, heading, status)
+
+
+def supersession(document: Document) -> str:
+    """The header suffix for a superseded source record."""
+    if document.path.startswith("sources/") and (target := document.scalar("superseded_by")):
+        return f" | superseded by {target}"
+    return ""
 
 
 def block(head: str, lines: Sequence[str]) -> str:

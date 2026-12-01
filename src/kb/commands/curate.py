@@ -603,7 +603,27 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         batch_path(root, batch.id).unlink()
         sys.stdout.write(f"Closed batch {batch.id} with nothing to publish.\n")
         return 0
-    verdict = publish.validate(root, changes, baseline=snapshot.read_head(root, WHO))
+    commit = commit_set(
+        root,
+        git_directory,
+        [change.path for change in changes],
+        "publication",
+        lambda staged: _publication_message(root, batch, staged),
+    )
+    if no_push:
+        sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
+        return 0
+    return _publish(root, commit, branch, new_commit=True)
+
+
+def _publication_message(
+    root: Path, batch: curation.Batch, changes: Sequence[publish.Change]
+) -> str:
+    """Validate the exact staged snapshot before preparing the publication commit."""
+    content = snapshot.read_index(root)
+    verdict = publish.validate(
+        root, changes, content=content, baseline=snapshot.read_head(root, WHO)
+    )
     for finding in verdict.warnings:
         sys.stdout.write(f"{finding}\n")
     if verdict.blocking:
@@ -612,17 +632,7 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         raise KbError("\n".join(lines))
     for line in verdict.preexisting_lines():
         sys.stdout.write(f"{line}\n")
-    commit = commit_set(
-        root,
-        git_directory,
-        [change.path for change in changes],
-        "publication",
-        lambda staged: publish.render_message(batch.id, batch, staged, snapshot.read_index(root)),
-    )
-    if no_push:
-        sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
-        return 0
-    return _publish(root, commit, branch, new_commit=True)
+    return publish.render_message(batch.id, batch, changes, content)
 
 
 def _require_completed_members(
@@ -771,7 +781,7 @@ def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Chan
                 in_page_scope = articles.is_page_path(path) and (
                     path in batch.pages or status == "A"
                 )
-                in_source_scope = path.startswith("sources/") and path.endswith(".md")
+                in_source_scope = path.startswith(f"{publish.SOURCES}/")
                 if in_page_scope or in_source_scope or (status == "M" and path in batch.questions):
                     changes.append(publish.Change(status, path))
                 else:

@@ -6,7 +6,7 @@ from importlib import resources
 
 import pytest
 
-from kb import args, registry
+from kb import args, markdown, registry
 
 NAMES = ("knowledge-base", "curate")
 COMMAND = re.compile(r"\bkb\s+([a-z][a-z-]*)\b")
@@ -22,11 +22,34 @@ def skill_text(name: str) -> str:
     )
 
 
+def kb_options(text: str) -> set[str]:
+    """Exclude standalone Git command spans from the kb option check."""
+
+    def keep(match: re.Match[str]) -> str:
+        code = match["code"]
+        return "" if code is not None and code.startswith("git ") else match[0]
+
+    return set(OPTION.findall(re.sub(markdown.INLINE_HIDDEN, keep, text, flags=re.DOTALL)))
+
+
+@pytest.mark.parametrize(
+    ("text", "options"),
+    [
+        ("`git reset --soft HEAD~1`", set()),
+        ("`git commit --amend` and `kb curate finish --no-push`", {"--no-push"}),
+        ("`kb curate finish --typo`", {"--typo"}),
+        ("Use `--no-push`.", {"--no-push"}),
+    ],
+)
+def test_skill_option_check_handles_git_command_examples(text: str, options: set[str]) -> None:
+    assert kb_options(text) == options
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_each_skill_names_only_registered_commands_and_options(name: str) -> None:
     text = skill_text(name)
     commands = set(COMMAND.findall(text))
-    options = set(OPTION.findall(text))
+    options = kb_options(text)
     registered_commands = {command.name for command in registry.COMMANDS}
     registered_options = set(args.HELP_FLAGS)
     for command in registry.COMMANDS:

@@ -5,13 +5,12 @@ import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from kb import publish, snapshot
+from kb import lint, publish, snapshot
 from kb.commands import hook
 from kb.context import Context
 from kb.errors import KbError
@@ -70,31 +69,54 @@ def test_a_commit_without_knowledge_changes_exits_silently(
     assert capsys.readouterr().err == ""
 
 
-def test_a_questions_only_commit_runs_publication_validation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(
+    ("replacement", "expected"),
+    [
+        pytest.param(None, 1, id="unresolved-removal"),
+        pytest.param("questions/resolved/", 0, id="resolve"),
+    ],
+)
+def test_question_removals_use_references_without_running_corpus_lint_or_orphans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str | None, expected: int
+) -> None:
+    question = "questions/open/question.md"
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/a.md": (ARTICLE + f"\n[Question](../{question})\n").encode(),
+            question: b"Question.\n",
+        },
+    )
+    (root / question).unlink()
+    if replacement is not None:
+        (root / replacement).mkdir()
+        (root / replacement / "question.md").write_text("Resolution.\n", encoding="utf-8")
+    git(root, "add", "--all")
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("question-only change ran full validation")
+
+    monkeypatch.setattr(lint, "check_document", unexpected)
+    monkeypatch.setattr(lint, "orphan_findings", unexpected)
+    monkeypatch.setattr(publish, "LinkIndex", unexpected)
+
+    assert hook.pre_commit(root, NOW) == expected
+
+
+def test_adding_a_question_does_not_read_the_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = repo(tmp_path / "content", {"knowledge/a.md": ARTICLE.encode()})
     (root / "questions/open").mkdir(parents=True)
     stage_text(root, "questions/open/question.md", "Question content.\n")
-    seen: list[publish.Change] = []
 
-    def validate(
-        _root: Path,
-        changes: Sequence[publish.Change],
-        *,
-        content: snapshot.Content,
-        baseline: snapshot.Content | None,
-    ) -> publish.Verdict:
-        seen.extend(changes)
-        return publish.Verdict((), (), ())
+    def unexpected(*args: object) -> None:
+        pytest.fail("question addition loaded a snapshot")
 
-    monkeypatch.setattr(publish, "validate", validate)
+    monkeypatch.setattr(snapshot, "read_index", unexpected)
+    monkeypatch.setattr(snapshot, "read_head", unexpected)
 
     assert hook.pre_commit(root, NOW) == 0
-    assert seen == [publish.Change("A", "questions/open/question.md")]
-    assert capsys.readouterr().err == ""
 
 
 def test_a_blocking_finding_rejects_the_commit_and_changes_nothing(
@@ -512,3 +534,27 @@ def test_renaming_a_target_refuses_the_unchanged_incoming_reference(tmp_path: Pa
     assert git(root, "write-tree") == before
     assert (root / "knowledge/renamed.md").read_text(encoding="utf-8") == ARTICLE
     assert (root / "knowledge/a.md").read_text(encoding="utf-8") == source
+
+
+@pytest.mark.parametrize("mode", ["100644", "100755", "160000"])
+def test_hook_checks_actual_index_modes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    original = b"---\ntitle: Source\ndate: 2026-10-01\norigin: Notes\nsynced: 2026-10-26\n---\n"
+    path = "sources/old.md"
+    replacement = "sources/next.md"
+    root = repo(tmp_path / "content", {path: original, replacement: original})
+    head = git(root, "rev-parse", "HEAD").strip()
+    if mode == "160000":
+        git(root, "update-index", "--add", "--cacheinfo", f"{mode},{head},sources/submodule.md")
+    else:
+        updated = original.replace(b"---\n", f"---\nsuperseded_by: {replacement}\n".encode(), 1)
+        stage_text(root, path, updated.decode())
+        if mode == "100755":
+            git(root, "update-index", "--chmod=+x", "--", path)
+
+    assert hook.pre_commit(root, NOW) == int(mode != "100644")
+    if mode == "160000":
+        assert "must be regular files" in capsys.readouterr().err
+    if mode == "100755":
+        assert "allow only adding superseded_by" in capsys.readouterr().err

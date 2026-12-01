@@ -15,7 +15,6 @@ from kb.link_index import LinkIndex
 
 ARTICLES = "knowledge"
 SOURCES = "sources"
-ARCHIVED = "observations/archived"
 PUBLISHED_ROOTS = (f"{ARTICLES}/", f"{SOURCES}/", "questions/")
 
 
@@ -108,18 +107,17 @@ def vanished_paths(changes: Iterable[Change]) -> frozenset[str]:
     return frozenset(found)
 
 
-def topology_change(changes: Iterable[Change]) -> bool:
-    """Whether an existing path under knowledge/ or sources/, or an archive, is removed or moved.
+def needs_validation(changes: Sequence[Change]) -> bool:
+    """Whether a change requires article, source, or removed-target checks."""
+    return bool(vanished_paths(changes)) or _touches(changes, (f"{ARTICLES}/", f"{SOURCES}/"))
 
-    A pending observation that moves to the archive is not a topology change: the archive
-    side is an addition, and the pending side is not one of the protected roots.
-    """
-    for path in vanished_paths(changes):
-        if path.startswith((f"{ARTICLES}/", f"{SOURCES}/")):
-            return True
-        if path.startswith(f"{ARCHIVED}/") and path.endswith(".md"):
-            return True
-    return False
+
+def _touches(changes: Sequence[Change], prefixes: tuple[str, ...]) -> bool:
+    return any(
+        path is not None and path.startswith(prefixes)
+        for change in changes
+        for path in (change.path, change.old_path if change.status == "R" else None)
+    )
 
 
 def classify(
@@ -159,21 +157,38 @@ def validate(
     content: snapshot.Content | None = None,
     baseline: snapshot.Content | None = None,
 ) -> Verdict:
-    """Lint every article against the selected snapshot (the worktree by default).
-
-    Changed articles must decode as UTF-8. References are checked across all articles
-    to find every citation to a removed target.
-    """
-    changed_sources = source_records.changed_paths(
-        [(change.status, change.path, change.old_path) for change in changes]
-    )
-    changed = frozenset(changed_articles(changes))
-    changed_publication = changed | changed_sources
-    vanished = vanished_paths(changes)
+    """Check records, vanished targets, and article lint for changes under knowledge/."""
     content = snapshot.Worktree(root) if content is None else content
+    source_errors = v5_findings(changes, content, baseline)
+    vanished = vanished_paths(changes)
+    resolved = frozenset(
+        path
+        for path in vanished
+        if path.startswith("questions/open/")
+        and (entry := content.entry(path.replace("questions/open/", "questions/resolved/", 1)))
+        is not None
+        and entry[0] in snapshot.REGULAR_MODES
+    )
+    if not _touches(changes, (f"{ARTICLES}/",)):
+        blocking = _vanished_findings(root, content, baseline, vanished - resolved)
+        return Verdict((*source_errors, *blocking), (), ())
+
+    verdict = _article_verdict(root, changes, content, baseline, resolved)
+    return Verdict((*source_errors, *verdict.blocking), verdict.warnings, verdict.preexisting)
+
+
+def _article_verdict(
+    root: Path,
+    changes: Sequence[Change],
+    content: snapshot.Content,
+    baseline: snapshot.Content | None,
+    resolved: frozenset[str],
+) -> Verdict:
+    """Lint the article corpus and compare references and orphans with HEAD."""
+    changed = frozenset(changed_articles(changes))
+    vanished = vanished_paths(changes)
     documents: dict[str, model.Document] = {}
     findings: list[lint.Finding] = []
-    findings.extend(_source_findings(root, changes, content, baseline))
     page_names: list[names.PageName] = []
     for relpath in sorted(set(content.markdown_files()) | changed):
         try:
@@ -194,7 +209,11 @@ def validate(
     findings.extend(lint.name_findings(page_names))
     for relpath in list(documents):
         findings.extend(
-            lint.reference_findings(root, documents[relpath], documents, content=content)
+            finding
+            for finding in lint.reference_findings(
+                root, documents[relpath], documents, content=content
+            )
+            if finding.target not in resolved
         )
     previously_invalid = None
     previous_orphans: set[str] = set()
@@ -204,9 +223,7 @@ def validate(
         previous_orphans = set(
             LinkIndex(root, content=baseline, documents=baseline_documents).orphans()
         )
-    verdict = classify(
-        findings, changed_publication, vanished, previously_invalid=previously_invalid
-    )
+    verdict = classify(findings, changed, vanished, previously_invalid=previously_invalid)
     if baseline is None and not changed and not any(is_article(path) for path in vanished):
         return verdict
     warnings = list(verdict.warnings)
@@ -219,77 +236,91 @@ def validate(
     return Verdict(verdict.blocking, tuple(warnings), tuple(preexisting))
 
 
-def _source_findings(
-    root: Path,
-    changes: Sequence[Change],
-    content: snapshot.Content,
-    baseline: snapshot.Content | None,
-) -> list[lint.Finding]:
-    """Apply V5 to every existing source path affected by the publication."""
-    findings: list[lint.Finding] = []
+def _source_changes(changes: Sequence[Change]) -> Iterable[tuple[str, str]]:
+    """Select new sources and changes to existing Markdown records."""
     for change in changes:
-        if change.status == "R" and change.old_path is not None:
-            path = change.old_path
-            status = "D"
-        elif change.path.startswith(f"{SOURCES}/") and change.status in {"M", "D", "T"}:
-            path = change.path
-            status = change.status
+        if change.status == "R" and change.old_path and source_records.is_record(change.old_path):
+            yield "D", change.old_path
+        if change.status in {"A", "C", "R"} and change.path.startswith(f"{SOURCES}/"):
+            yield "A", change.path
+        if change.status in {"M", "D", "T"} and source_records.is_record(change.path):
+            yield change.status, change.path
+
+
+def v5_findings(
+    changes: Sequence[Change], index: snapshot.Content, baseline: snapshot.Content | None
+) -> list[lint.Finding]:
+    """Check source modes, new record metadata, and immutable records against HEAD."""
+    findings: list[lint.Finding] = []
+    for status, path in _source_changes(changes):
+        if status == "A":
+            entry = index.entry(path)
+            if entry is None or entry[0] not in snapshot.REGULAR_MODES:
+                problems = ["new source entries must be regular files"]
+            elif source_records.is_record(path):
+                problems = source_records.added_problems(path, entry[1], index)
+            else:
+                problems = []
         else:
-            continue
-        if not path.startswith(f"{SOURCES}/"):
-            continue
-        if baseline is None:
-            findings.append(
-                lint.Finding(path, 1, "error", "V5: cannot verify a source record without HEAD")
-            )
-            continue
-        if not _source_exists(root, baseline, path):
-            continue
-        previous = _source_bytes(root, baseline, path)
-        current = _source_bytes(root, content, path)
-        message: str | None
-        if previous is None:
-            message = (
-                "V5: existing source records cannot be deleted"
-                if status == "D"
-                else "V5: existing source records allow only adding superseded_by"
-            )
-        else:
-            message = source_records.immutable_change(status, previous, current)
-        if message is not None:
-            findings.append(lint.Finding(path, 1, "error", message))
+            problem = _existing_source_problem(status, path, index, baseline)
+            problems = [problem] if problem is not None else []
+        findings.extend(lint.Finding(path, 1, "error", f"V5: {problem}") for problem in problems)
     return findings
 
 
-def _source_bytes(root: Path, content: snapshot.Content, path: str) -> bytes | None:
-    """Read a regular source file from a snapshot without following source symlinks."""
-    if isinstance(content, snapshot.GitFiles):
-        entry = content.files.get(path)
-        if entry is None or entry[0] not in {"100644", "100755"}:
-            return None
-        return entry[1]
-    target = root / path
-    current = root
-    for part in path.split("/"):
-        current = current / part
-        if current.is_symlink():
-            return None
-    if not target.is_file():
+def _existing_source_problem(
+    status: str, path: str, index: snapshot.Content, baseline: snapshot.Content | None
+) -> str | None:
+    if baseline is None:
+        return "cannot verify a source record without HEAD"
+    previous = baseline.entry(path)
+    if previous is None:
         return None
-    return target.read_bytes()
+    if status == "D":
+        return "existing source records cannot be deleted"
+    current = index.entry(path)
+    if (
+        current is None
+        or previous[0] not in snapshot.REGULAR_MODES
+        or current[0] != previous[0]
+        or not source_records.only_adds_superseded_by(previous[1], current[1])
+    ):
+        return "existing source records allow only adding superseded_by"
+    _, text = corpus.split_bom(current[1].decode("utf-8"))
+    document = model.parse_front_matter(path, text)
+    if not source_records.link_resolves(document, "superseded_by", index):
+        return "superseded_by must name another regular Markdown record under sources/"
+    return None
 
 
-def _source_exists(root: Path, content: snapshot.Content, path: str) -> bool:
-    """Whether a source path existed in the snapshot, including a symlink entry."""
-    if isinstance(content, snapshot.GitFiles):
-        return path in content.files
-    target = root / path
-    current = root
-    for part in path.split("/"):
-        current = current / part
-        if current.is_symlink():
-            return False
-    return target.exists()
+def _vanished_findings(
+    root: Path,
+    content: snapshot.Content,
+    baseline: snapshot.Content | None,
+    vanished: frozenset[str],
+) -> tuple[lint.Finding, ...]:
+    if not vanished:
+        return ()
+    documents = _read_documents(content)
+    findings = [
+        finding
+        for document in list(documents.values())
+        for finding in lint.reference_findings(
+            root, document, documents, content=content, targets=vanished
+        )
+    ]
+    if baseline is None or not findings:
+        return tuple(findings)
+    previous_targets = set(vanished)
+    for path in vanished:
+        try:
+            previous_targets.add(baseline.resolve(path))
+        except ValueError:
+            continue
+    previous = _invalid_references(
+        root, baseline, _read_documents(baseline), targets=frozenset(previous_targets)
+    )
+    return classify(findings, frozenset(), vanished, previously_invalid=previous).blocking
 
 
 def _read_documents(content: snapshot.Content) -> dict[str, model.Document]:
@@ -304,12 +335,18 @@ def _read_documents(content: snapshot.Content) -> dict[str, model.Document]:
 
 
 def _invalid_references(
-    root: Path, content: snapshot.Content, documents: dict[str, model.Document]
+    root: Path,
+    content: snapshot.Content,
+    documents: dict[str, model.Document],
+    *,
+    targets: frozenset[str] | None = None,
 ) -> frozenset[tuple[str, str, str]]:
     """Identify invalid baseline references independently of line numbers or error wording."""
     invalid: set[tuple[str, str, str]] = set()
     for path in list(documents):
-        for finding in lint.reference_findings(root, documents[path], documents, content=content):
+        for finding in lint.reference_findings(
+            root, documents[path], documents, content=content, targets=targets
+        ):
             if finding.reference is not None:
                 kind, destination = finding.reference
                 invalid.add((finding.path, kind, destination))
@@ -344,7 +381,7 @@ def render_message(
         lines.append("Articles changed:")
         lines.extend(f"- {change.path} ({_change_word(change)})" for change in articles)
         lines.append("")
-    sources = [change for change in listed if change.path.startswith(f"{SOURCES}/")]
+    sources = [change for change in listed if source_records.is_record(change.path)]
     if sources:
         lines.append("Source records changed:")
         lines.extend(f"- {change.path} ({_change_word(change)})" for change in sources)

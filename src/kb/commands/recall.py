@@ -146,6 +146,7 @@ def answer(
         tail.append(ALSO_HEADING)
         tail.extend(
             f"  {document.path}#{candidate.fragment} | {candidate.heading}"
+            f"{locators.supersession(document)}"
             for document, candidate in chosen.follow
         )
     if chosen.uncurated:

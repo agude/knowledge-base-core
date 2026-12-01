@@ -46,8 +46,9 @@ Knowledge page fragments can use heading anchors, such as `#open-items`.
 Name matching ignores case and treats runs of whitespace as one space.
 An existing path takes precedence. If there is no exact match, `read` exits
 with an error and lists up to five similar titles or aliases with their paths.
-Curated headers in `kb read` and `kb recall` show the article's
-`updated` date or the `synced` date for a file under `sources/`.
+Curated headers in `kb read` and `kb recall` show an article's `updated`
+date. Source record headers show the `synced` date, date of the source,
+origin, and replacement when present.
 An article without an `updated` date shows a header such as
 `knowledge/infra/nas.md#2 | Power loss | updated unknown`.
 When the displayed text contains dated facts, the header also shows the
@@ -236,21 +237,33 @@ kb curate finish
 ```
 
 `record add` writes `sources/DATE-slug.md` with `title`, `date`, `origin`, and
-`synced` front matter. `synced` is today's date, as shown by `kb read` and
-`kb recall`. The body comes from `--file PATH`; omit `--file`, use `--file -`,
-or pass a bare `-` to read standard input. File and stdin text must be UTF-8;
-CRLF is normalized to LF. The command refuses an existing destination and
-scans supplied text for possible secrets.
+today's `synced` date. It trims the title and accepts dates through tomorrow.
+The generated slug uses NFC Unicode, collapses runs of hyphens, and fits in
+100 UTF-8 bytes. If the path is occupied, the command tries `-2`, `-3`, and
+so on. Pass `--slug SLUG` to select an exact, unused slug in the same format.
+
+Omit `--file`, use `--file -`, or pass a bare `-` to read standard input
+after the batch check. The file or standard input must be UTF-8 and at most
+2 MB (2,000,000 bytes). CRLF is normalized to LF. The command scans the
+supplied text before taking the writer lock and reports secret findings in
+the body by body line number.
 
 `record supersede OLD NEW` adds `superseded_by: sources/NEW.md` to OLD and
-`supersedes: sources/OLD.md` to NEW. OLD and NEW may be full `sources/` paths
-or filenames in that directory. NEW must be a record added in the same open
-batch. A committed record cannot receive `supersedes` because existing
-records are immutable after publication. The command changes the worktree;
-`kb curate finish` validates and commits the batch. Add records to an open
-observation batch when they belong to that work. Otherwise, start a page batch
-for the knowledge page associated with the research. Source records changed
-in a page batch are listed in the finish commit.
+`supersedes: sources/OLD.md` to NEW. Use full paths under `sources/` or
+filenames in that directory. NEW must be added in the same batch and have
+no `superseded_by` field. `kb read` shows the record's date, origin, and any
+replacement in the header. `kb recall` marks records with a replacement.
+
+Add records to an open observation batch when they belong to that work.
+Otherwise, start a page batch for the associated knowledge page. `kb curate
+finish` validates and commits the records with the batch.
+
+To fix a record added in your latest commit, first verify that the commit
+has never been pushed and that the index has no unrelated changes. Run
+`git reset --soft HEAD~1` to move HEAD to the parent while keeping the
+commit's changes staged. Edit the record, stage the correction, and commit
+again. The hook compares the index to HEAD, so `git commit --amend` checks
+the correction as an edit to an existing record.
 
 #### `kb lint`
 
@@ -747,13 +760,14 @@ Anything else is listed, up to eight paths and then a count, and finish
 refuses. A pending observation that arrived after `start` is never swept in;
 the next batch that selects it handles it.
 
-Finish validates the publication set before it stages anything. A changed
-article must pass lint and decode as UTF-8. Finish checks local Markdown links
-across articles. It prints warnings in changed articles and refuses publication on
-errors in those articles or newly broken references in unchanged articles.
-Preexisting reference errors in unchanged articles print individually. Finish
-summarizes all other preexisting findings in one line; pass `--verbose` to
-`kb lint` for their details.
+Finish stages the publication set and validates that snapshot before
+committing. If validation fails, finish clears its staging. Changes under
+`knowledge/` run full article lint. Changed articles must decode as UTF-8
+and pass lint. Errors in changed articles and newly broken references in
+unchanged articles block publication. Finish prints relevant warnings and
+preexisting reference errors and summarizes other preexisting findings.
+Run `kb lint --verbose` for details. Source-only changes run V5 and check
+references to removed paths.
 
 Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
@@ -846,24 +860,29 @@ converts Git paths before validating staged articles. `kb setup` installs a
 three-line script that calls this command by its absolute path. See
 [`kb setup`](#kb-setup).
 
-- A commit that stages no article, and no removal or move under `knowledge/`,
-  `sources/`, or an archive, and no change under `sources/` or `questions/`,
-  exits at once without output.
-- Existing records under `sources/` are immutable. A commit may add only
-  `superseded_by` to an existing record's front matter. Body edits, other
-  metadata changes, deletions, and moves fail V5. New source records may be
-  added in a curation batch.
+- Changes under `knowledge/` run full validation. Source-only changes run V5
+  and check references to removed paths. Question-only changes check
+  references to removed paths and allow an open question to move to its
+  resolved path. A question addition or edit exits without loading the
+  corpus.
+- New source entries must be regular files. New Markdown records under
+  `sources/` need closed front matter with `title`, `date`, `origin`, and
+  `synced`. Use YYYY-MM-DD for both dates. A `supersedes` or `superseded_by` value must name another
+  regular Markdown record in the staged snapshot.
+- V5 permits one change to an existing Markdown record. Add a
+  `superseded_by` field with a literal, unquoted `sources/*.md` path.
+  Changes to body, mode, and other metadata, as well as deletions and
+  moves, fail validation.
 - An article staged with unstaged worktree changes refuses the commit. Stage or
   discard the other changes first.
-- The hook validates the effective Git index, including a temporary index for
-  a path-limited commit. Untracked targets and anchors present only in unstaged
-  edits cannot satisfy references. `kb curate finish` validates the worktree
-  before staging. The hook prints warnings and rejects the commit on errors in
-  staged articles before it modifies any files.
+- The hook validates the effective Git index, including a temporary index
+  for a path-limited commit. `kb curate finish` also validates its staged
+  publication set. References must resolve against that snapshot. The hook
+  reports errors before stamping article dates.
 - A reference error in an unchanged article blocks publication when the
   reference was valid in HEAD and becomes invalid in the proposed snapshot,
   including after section removal or a target rename. References that were
-  already invalid are listed individually. The hook and `kb curate finish`
+  already invalid are listed individually during full validation. The hook and `kb curate finish`
   summarize the remaining findings in unchanged articles in one line. Run
   `kb lint --verbose` for each finding.
 - After validation, `updated` is set to today's UTC date on each staged article

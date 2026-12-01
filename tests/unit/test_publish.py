@@ -49,7 +49,7 @@ def test_vanished_paths_are_deleted_files_and_rename_sources() -> None:
 
 
 @pytest.mark.parametrize(
-    ("change", "topology"),
+    ("change", "validate"),
     [
         (publish.Change("D", "knowledge/a.md"), True),
         (publish.Change("R", "knowledge/b.md", "knowledge/a.md"), True),
@@ -57,25 +57,18 @@ def test_vanished_paths_are_deleted_files_and_rename_sources() -> None:
         (publish.Change("R", "sources/new.md", "sources/old.md"), True),
         (publish.Change("D", "observations/archived/20261001T120000-abcdef12.md"), True),
         (publish.Change("R", "observations/archived/n.md", "observations/archived/o.md"), True),
-        (publish.Change("D", "observations/pending/20261001T120000-abcdef12.md"), False),
+        (publish.Change("D", "observations/pending/20261001T120000-abcdef12.md"), True),
         (publish.Change("A", "observations/archived/20261001T120000-abcdef12.md"), False),
-        (publish.Change("M", "knowledge/a.md"), False),
-        (publish.Change("D", "questions/open/20261001T120000-abcdef12.md"), False),
+        (publish.Change("M", "knowledge/a.md"), True),
+        (publish.Change("D", "questions/open/20261001T120000-abcdef12.md"), True),
+        (publish.Change("A", "questions/open/question.md"), False),
+        (publish.Change("A", "sources/tool.md"), True),
     ],
 )
-def test_topology_change_is_a_removed_or_moved_protected_path(
-    change: publish.Change, topology: bool
+def test_validation_is_needed_for_published_content_or_vanished_paths(
+    change: publish.Change, validate: bool
 ) -> None:
-    assert publish.topology_change([change]) is topology
-
-
-def test_pending_to_archived_move_is_not_a_topology_change() -> None:
-    changes = [
-        publish.Change("D", "observations/pending/x.md"),
-        publish.Change("A", "observations/archived/x.md"),
-    ]
-
-    assert publish.topology_change(changes) is False
+    assert publish.needs_validation([change]) is validate
 
 
 def test_classification_blocks_changed_articles_and_removed_targets_only() -> None:
@@ -183,7 +176,8 @@ def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> 
                 "sources/record.md": (
                     "100644",
                     model.edit_front_matter(previous, "superseded_by", "sources/new.md").encode(),
-                )
+                ),
+                "sources/new.md": ("100644", previous.encode()),
             },
             None,
             id="superseded-by-only",
@@ -202,7 +196,7 @@ def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> 
         ),
         pytest.param(
             publish.Change("A", "sources/new.md"),
-            lambda _previous: {"sources/new.md": ("100644", b"new record\n")},
+            lambda previous: {"sources/new.md": ("100644", previous.encode())},
             None,
             id="add",
         ),
@@ -214,7 +208,10 @@ def test_validate_enforces_v5_for_source_only_publications(
     current_files: Callable[[str], dict[str, tuple[str, bytes]]],
     message: str | None,
 ) -> None:
-    previous_text = "---\ntitle: Record\nsynced: 2026-10-01\n---\n\nOriginal body.\n"
+    previous_text = (
+        "---\ntitle: Record\ndate: 2026-10-01\norigin: Notes\nsynced: 2026-10-01\n"
+        "---\n\nOriginal body.\n"
+    )
     previous = previous_text.encode()
     baseline = snapshot.GitFiles(tmp_path, {"sources/record.md": ("100644", previous)})
     current = snapshot.GitFiles(tmp_path, current_files(previous_text))
@@ -386,3 +383,59 @@ def test_the_message_names_renamed_articles_and_questions_resolved_by_a_move(
 
     assert "- knowledge/now.md (renamed from knowledge/was.md)\n" in message
     assert "Questions resolved:\n- questions/resolved/q.md\n" in message
+
+
+@pytest.mark.parametrize(
+    ("prose", "blocked"),
+    [
+        ("[Removed](../sources/old.txt)", True),
+        ("- Outer\n  - [Removed](../sources/old.txt)", True),
+        ("| Source |\n| --- |\n| [Removed](../sources/old.txt) |", True),
+        ("Dr. Smith cited [Removed](../sources/old.txt), e.g. in notes.\r\n", True),
+        ("\x60\x60\x60md\n[Example](../sources/old.txt)\n\x60\x60\x60", False),
+        ("[Already missing](../sources/absent.txt)", False),
+    ],
+)
+def test_source_only_publication_checks_vanished_references_without_full_lint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prose: str, blocked: bool
+) -> None:
+    path = "sources/old.txt"
+    article = {"knowledge/a.md": ("100644", (ARTICLE + "\n" + prose + "\n").encode())}
+    baseline = snapshot.GitFiles(tmp_path, {**article, path: ("100644", b"evidence")})
+    index = snapshot.GitFiles(tmp_path, article)
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("source-only change ran full validation")
+
+    monkeypatch.setattr(lint, "check_document", unexpected)
+    monkeypatch.setattr(lint, "orphan_findings", unexpected)
+    monkeypatch.setattr(publish, "LinkIndex", unexpected)
+
+    verdict = publish.validate(
+        tmp_path, [publish.Change("D", path)], content=index, baseline=baseline
+    )
+
+    assert bool(verdict.blocking) is blocked
+    assert verdict.warnings == verdict.preexisting == ()
+    if blocked:
+        assert verdict.blocking[0].target == path
+
+
+@pytest.mark.parametrize(("fragment", "blocked"), [("valid", True), ("preexisting", False)])
+def test_source_only_publication_compares_references_to_a_removed_alias(
+    tmp_path: Path, fragment: str, blocked: bool
+) -> None:
+    alias = "sources/alias.md"
+    files = {
+        "knowledge/a.md": ("100644", (ARTICLE + f"\n[Alias](../{alias}#{fragment})\n").encode()),
+        "sources/target.md": ("100644", b"## Valid\n"),
+    }
+    index = snapshot.GitFiles(tmp_path, files)
+    baseline = snapshot.GitFiles(tmp_path, {**files, alias: ("120000", b"target.md")})
+
+    verdict = publish.validate(
+        tmp_path, [publish.Change("D", alias)], content=index, baseline=baseline
+    )
+
+    references = [finding for finding in verdict.blocking if finding.reference is not None]
+    assert bool(references) is blocked

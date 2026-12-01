@@ -37,9 +37,11 @@ def _install_hook(kb: Kb) -> Path:
     return hook
 
 
-def _commit(kb: Kb, message: str, *paths: str) -> CompletedProcess[str]:
+def _commit(kb: Kb, message: str, *paths: str, amend: bool = False) -> CompletedProcess[str]:
     """Run git commit with the isolated environment, so the hook sees the fixed clock."""
     command = ["git", "commit", "-q", "-m", message]
+    if amend:
+        command.append("--amend")
     if paths:
         command.extend(["--", *paths])
     return subprocess.run(
@@ -96,7 +98,13 @@ def test_v5_allows_adding_only_superseded_by_to_an_existing_record(git_kb: Kb) -
     original = _committed(git_kb, relpath)
     updated = model.edit_front_matter(original, "superseded_by", "sources/new-record.md")
     _write(git_kb, relpath, updated)
-    run_git(git_kb.content, "add", "--", relpath)
+    replacement = "sources/new-record.md"
+    _write(
+        git_kb,
+        replacement,
+        "---\ntitle: New\ndate: 2026-10-14\norigin: Notes\nsynced: 2026-10-26\n---\nBody.\n",
+    )
+    run_git(git_kb.content, "add", "--", relpath, replacement)
 
     result = _commit(git_kb, "Supersede an existing source record")
 
@@ -529,3 +537,55 @@ def test_hand_commit_reports_an_orphan_created_elsewhere_using_the_index(git_kb:
     assert f"{orphan}:1: warning: V3:" in result.stderr
     assert f"{nested_index}:1: warning: V3:" not in result.stderr
     assert f"{area_index}:1: warning: V3:" not in result.stderr
+
+
+@pytest.mark.parametrize("answer", ["Solved.", "Details. " * 150])
+def test_resolve_can_move_a_question_linked_from_an_article(git_kb: Kb, answer: str) -> None:
+    question = "questions/open/20261001T090000-bbbb2222.md"
+    page = "knowledge/infra/backups.md"
+    _write(git_kb, page, _committed(git_kb, page) + f"\n[Question](../../{question})\n")
+    git_kb.git("add", "--", page)
+    git_kb.git("commit", "-qm", "Link to an open question")
+    _install_hook(git_kb)
+
+    result = git_kb("resolve", question, "--answer", answer, "--obsolete")
+
+    assert result.returncode == 0, result.stderr
+    assert not (git_kb.content / question).exists()
+    assert (git_kb.content / question.replace("/open/", "/resolved/")).is_file()
+
+
+@pytest.mark.parametrize("missing", ["title", "date", "origin", "synced"])
+def test_the_hook_blocks_hand_added_records_with_missing_metadata(git_kb: Kb, missing: str) -> None:
+    _install_hook(git_kb)
+    path = "sources/incomplete.md"
+    fields = {"title": "New", "date": "2026-10-01", "origin": "Notes", "synced": "2026-10-26"}
+    text = "".join(f"{name}: {value}\n" for name, value in fields.items() if name != missing)
+    _write(git_kb, path, f"---\n{text}---\n\nBody.\n")
+    git_kb.git("add", "--", path)
+
+    result = _commit(git_kb, "Add an incomplete record")
+
+    assert result.returncode == 1
+    assert f"V5: source record requires {missing}" in result.stderr
+
+
+def test_soft_reset_lets_a_local_record_addition_be_corrected(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    path = "sources/local.md"
+    text = "---\ntitle: Record\ndate: 2026-10-01\norigin: Notes\nsynced: 2026-10-26\n---\n\nOriginal.\n"
+    parent = git_kb.git("rev-parse", "HEAD")
+    _write(git_kb, path, text)
+    git_kb.git("add", "--", path)
+    assert _commit(git_kb, "Add a local record").returncode == 0
+    _write(git_kb, path, text.replace("Original.", "Corrected."))
+    git_kb.git("add", "--", path)
+
+    amend = _commit(git_kb, "Correct the record", amend=True)
+
+    assert amend.returncode == 1
+    assert "allow only adding superseded_by" in amend.stderr
+    git_kb.git("reset", "--soft", "HEAD~1")
+    assert git_kb.git("rev-parse", "HEAD") == parent
+    assert _commit(git_kb, "Add the corrected record").returncode == 0
+    assert _committed(git_kb, path).endswith("Corrected.\n")

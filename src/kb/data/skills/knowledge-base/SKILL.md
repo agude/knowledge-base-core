@@ -39,6 +39,9 @@ ignores case and treats runs of whitespace as one space. An existing path
 takes precedence. If the name has no exact match, the command lists up to
 five similar titles or aliases with their paths and exits with an error.
 
+`kb read` shows a source record's date, origin, and replacement when present.
+`kb recall` marks source records that have a replacement.
+
 `kb read` and `kb recall` append cited footnote definitions to each displayed
 section. They also show the oldest `as of YYYY-MM-DD` date
 in the displayed section when it has one. Use the dates beside individual

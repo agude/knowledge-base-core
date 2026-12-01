@@ -1,12 +1,16 @@
 """Read publication files from the worktree or the effective Git index."""
 
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from kb import commit, corpus, git, git_paths
+from kb.content_paths import fixed_directory
 from kb.errors import KbError
+
+REGULAR_MODES = frozenset({"100644", "100755"})
 
 
 class Content(Protocol):
@@ -16,11 +20,12 @@ class Content(Protocol):
     def resolve(self, path: str) -> str: ...
     def is_file(self, path: str) -> bool: ...
     def read_bytes(self, path: str) -> bytes: ...
+    def entry(self, path: str) -> tuple[str, bytes] | None: ...
 
 
 @dataclass(frozen=True)
 class Worktree:
-    """The pre-staging content used by curation finish."""
+    """A live worktree view used when no Git snapshot is supplied."""
 
     root: Path
 
@@ -35,6 +40,21 @@ class Worktree:
 
     def read_bytes(self, path: str) -> bytes:
         return (self.root / self.resolve(path)).read_bytes()
+
+    def entry(self, path: str) -> tuple[str, bytes] | None:
+        """Read the mode and bytes without following links."""
+        try:
+            fixed_directory(self.root, path.rsplit("/", 1)[0], command="snapshot", create=False)
+        except KbError:
+            return None
+        target = self.root / path
+        try:
+            mode = target.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(mode):
+            return ("120000" if stat.S_ISLNK(mode) else "nonregular"), b""
+        return ("100755" if mode & stat.S_IXUSR else "100644"), target.read_bytes()
 
 
 @dataclass(frozen=True)
@@ -86,8 +106,12 @@ class GitFiles:
             pending = list(PurePosixPath(target).parts) + pending
         return "/".join(resolved)
 
+    def entry(self, path: str) -> tuple[str, bytes] | None:
+        return self.files.get(path)
+
     def is_file(self, path: str) -> bool:
-        return self.resolve(path) in self.files
+        entry = self.entry(self.resolve(path))
+        return entry is not None and entry[0] in REGULAR_MODES
 
     def read_bytes(self, path: str) -> bytes:
         resolved = self.resolve(path)
@@ -110,8 +134,6 @@ def read_index(root: Path) -> GitFiles:
         raw_mode, object_id, stage = metadata.split()
         if stage != b"0":
             raise KbError("hook: cannot validate an unmerged index")
-        if raw_mode == b"160000":
-            continue
         path = git_paths.to_content_path(name.decode("utf-8"), prefix)
         entries.append((path, raw_mode.decode("ascii"), object_id))
     return _read_blobs(root, entries, "hook")
@@ -144,7 +166,7 @@ def read_head(root: Path, command: str) -> GitFiles:
             continue
         metadata, name = record.split(b"\t", 1)
         mode, kind, object_id = metadata.split()
-        if kind == b"blob":
+        if kind in {b"blob", b"commit"}:
             path = git_paths.to_content_path(name.decode("utf-8"), prefix)
             entries.append((path, mode.decode("ascii"), object_id))
     return _read_blobs(root, entries, command)
@@ -156,13 +178,18 @@ def _read_blobs(root: Path, entries: list[tuple[str, str, bytes]], command: str)
         root,
         "cat-file",
         "--batch",
-        input_bytes=b"".join(object_id + b"\n" for _, _, object_id in entries),
+        input_bytes=b"".join(
+            object_id + b"\n" for _, mode, object_id in entries if mode != "160000"
+        ),
     )
     if result.returncode:
         raise KbError(f"{command}: cannot read snapshot blobs")
     files: dict[str, tuple[str, bytes]] = {}
     offset = 0
     for path, mode, object_id in entries:
+        if mode == "160000":
+            files[path] = mode, b""
+            continue
         end = result.stdout.find(b"\n", offset)
         fields = result.stdout[offset:end].split()
         if len(fields) != 3 or fields[0] != object_id or fields[1] != b"blob":

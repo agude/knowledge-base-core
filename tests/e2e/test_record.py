@@ -5,7 +5,7 @@ import pytest
 from kb import model
 
 from .harness import Kb
-from .test_hook import _install_hook
+from .test_hook import _commit, _install_hook
 
 
 def _start(kb: Kb) -> str:
@@ -60,9 +60,7 @@ def test_add_reads_a_file_writes_synced_and_stays_in_the_batch(git_kb: Kb) -> No
 
 
 @pytest.mark.parametrize("stdin_option", [(), ("-",), ("--file", "-")])
-def test_add_reads_stdin_and_refuses_existing_destination(
-    git_kb: Kb, stdin_option: tuple[str, ...]
-) -> None:
+def test_add_reads_stdin_and_numbers_a_collision(git_kb: Kb, stdin_option: tuple[str, ...]) -> None:
     _start(git_kb)
     output = _ok(
         git_kb,
@@ -92,8 +90,8 @@ def test_add_reads_stdin_and_refuses_existing_destination(
         "Test source",
         stdin="Other body.",
     )
-    assert duplicate.returncode == 1
-    assert "path already exists" in duplicate.stderr
+    assert duplicate.returncode == 0, duplicate.stderr
+    assert duplicate.stdout == "Added: sources/2026-10-20-research-note-2.md\n"
 
 
 def test_supersede_commits_old_record_metadata_and_new_record_backlink(git_kb: Kb) -> None:
@@ -225,3 +223,73 @@ def test_record_scans_supplied_text_before_writing(git_kb: Kb) -> None:
     assert result.returncode == 1
     assert "possible secret" in result.stderr
     assert not (git_kb.content / "sources/2026-10-27-research.md").exists()
+
+
+@pytest.mark.parametrize("publish_with", ["hook", "finish"])
+@pytest.mark.parametrize("renamed", [False, True])
+def test_publication_rejects_nonregular_added_and_renamed_sources(
+    git_kb: Kb, publish_with: str, renamed: bool
+) -> None:
+    sources = git_kb.content / "sources"
+    destination = sources / "alias.md"
+    if renamed:
+        original = sources / ".gitkeep"
+        original.symlink_to("../knowledge/infra/backups.md")
+        git_kb.git("add", "--", "sources/.gitkeep")
+        git_kb.git("commit", "-qm", "Seed a legacy symlink")
+    if publish_with == "finish":
+        _start(git_kb)
+    if renamed:
+        original.rename(destination)
+    else:
+        destination.symlink_to("../knowledge/infra/backups.md")
+    head = git_kb.git("rev-parse", "HEAD")
+
+    if publish_with == "finish":
+        result = git_kb("curate", "finish", "--no-push")
+        assert git_kb.git("diff", "--cached", "--name-only") == ""
+    else:
+        _install_hook(git_kb)
+        git_kb.git("add", "--all", "--", "sources")
+        result = _commit(git_kb, "Add a nonregular source")
+
+    assert result.returncode == 1
+    assert "new source entries must be regular files" in result.stderr
+    assert git_kb.git("rev-parse", "HEAD") == head
+    assert destination.is_symlink()
+
+
+@pytest.mark.parametrize("fragment", ["", "#top", "#1"])
+def test_read_reports_record_date_origin_and_replacement(git_kb: Kb, fragment: str) -> None:
+    path = "sources/marked.md"
+    (git_kb.content / path).write_text(
+        "---\ntitle: Marked\ndate: 2026-10-23\norigin: Vendor notes\nsynced: 2026-10-26\n"
+        "superseded_by: sources/replacement.md\n---\n\nTop.\n\n## Details\n\nBody.\n",
+        encoding="utf-8",
+    )
+
+    output = _ok(git_kb, "read", path + fragment)
+
+    assert output.splitlines()[0].endswith(
+        " | source, synced 2026-10-26 | date 2026-10-23 | origin Vendor notes"
+        " | superseded by sources/replacement.md"
+    )
+
+
+@pytest.mark.parametrize("publish_with", ["hook", "finish"])
+def test_a_regular_gitkeep_can_be_removed_from_sources(git_kb: Kb, publish_with: str) -> None:
+    path = "sources/.gitkeep"
+    (git_kb.content / path).write_bytes(b"")
+    git_kb.git("add", "--", path)
+    git_kb.git("commit", "-qm", "Seed a source directory placeholder")
+    if publish_with == "finish":
+        _start(git_kb)
+        (git_kb.content / path).unlink()
+        result = git_kb("curate", "finish", "--no-push")
+    else:
+        _install_hook(git_kb)
+        git_kb.git("rm", "--", path)
+        result = _commit(git_kb, "Remove the source directory placeholder")
+
+    assert result.returncode == 0, result.stderr
+    assert git_kb.git("diff", "--name-only", "HEAD~1", "HEAD", "--", path) == f"{path}\n"

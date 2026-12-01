@@ -17,12 +17,12 @@ class InvalidArgument(ValueError):
     """A title or body that the contract refuses. The command reports it as a usage error."""
 
 
-def check_title(title: str) -> None:
+def check_title(title: str, *, name: str = "title") -> None:
     """Raise InvalidArgument unless the title is one line and has some text in it."""
     if "\n" in title or "\r" in title:
-        raise InvalidArgument("the title must be one line")
+        raise InvalidArgument(f"the {name} must be one line")
     if not title.strip():
-        raise InvalidArgument("the title must not be blank")
+        raise InvalidArgument(f"the {name} must not be blank")
 
 
 def read_text(data: bytes) -> str:

@@ -243,7 +243,8 @@ def test_preexisting_warnings_are_summarized_before_the_commit(
 ) -> None:
     root = make_content()
     (root / "knowledge" / "old.md").write_text(
-        ARTICLE.replace("title: Workflow", "title: Old workflow") + "\n[Broken](missing.md)\n",
+        ARTICLE.replace("title: Workflow", "title: Old workflow")
+        + "\n[Broken](missing.md)\n[Workflow](workflow.md)\n",
         encoding="utf-8",
     )
     for index in range(6):
@@ -256,6 +257,7 @@ def test_preexisting_warnings_are_summarized_before_the_commit(
     git(root, "add", "--all")
     git(root, "commit", "-q", "-m", "Add a preexisting problem")
     run = _settled(root, capsys)
+    (root / "knowledge" / "workflow.md").write_text(ARTICLE + "\nMore detail.\n", encoding="utf-8")
 
     code, out, err = _run(capsys, "curate", "finish", run, "--no-push")
 
@@ -263,7 +265,7 @@ def test_preexisting_warnings_are_summarized_before_the_commit(
     assert "  knowledge/old.md:" in out
     assert "Preexisting (not blocking)" not in out
     assert (
-        "Preexisting warnings in unchanged articles: 21 (run kb lint --verbose for details)" in out
+        "Preexisting warnings in unchanged articles: 20 (run kb lint --verbose for details)" in out
     )
     assert "V3:" not in out
     assert len(out.splitlines()) == 4

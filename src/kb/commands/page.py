@@ -2,7 +2,7 @@
 
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from importlib.resources import files
 from pathlib import Path
 
@@ -14,18 +14,15 @@ from kb import (
     dates,
     git,
     lint,
-    lock,
     model,
     names,
     page_move,
     page_structure,
-    scratch,
     secrets,
     sections,
 )
 from kb.args import Spec
-from kb.commands import curate
-from kb.context import load
+from kb.commands import curate, writer
 from kb.errors import KbError
 from kb.link_index import LinkIndex
 from kb.locators import parse_locator
@@ -83,7 +80,7 @@ def run_new(words: Sequence[str]) -> int:
         raise KbError("new: --template must be page or project")
     path = parsed.words[0]
     aliases = tuple(parsed.repeated.get("--alias", ()))
-    return _locked(
+    return writer.run_locked(
         NEW_SPEC,
         "new",
         lambda root, directory: _create(root, directory, path, template, title, aliases),
@@ -112,7 +109,7 @@ def run_meta(words: Sequence[str]) -> int:
     else:
         raise KbError(f"edit: unsupported front-matter field: {key}")
 
-    return _locked(
+    return writer.run_locked(
         META_SPEC,
         "edit",
         lambda root, directory: _edit_meta(root, directory, article, key, tuple(values), operation),
@@ -144,7 +141,7 @@ def run_mv(words: Sequence[str]) -> int:
         report = f"Moved: {old} -> {new}"
         return f"{report}\n{note}" if note else report
 
-    return _locked(MV_SPEC, "mv", move)
+    return writer.run_locked(MV_SPEC, "mv", move)
 
 
 def run_rm(words: Sequence[str]) -> int:
@@ -182,7 +179,7 @@ def run_rm(words: Sequence[str]) -> int:
         target.unlink()
         return f"Removed: {path}"
 
-    return _locked(RM_SPEC, "rm", remove)
+    return writer.run_locked(RM_SPEC, "rm", remove)
 
 
 def run_restructure(action: str, words: Sequence[str]) -> int:
@@ -196,7 +193,7 @@ def run_restructure(action: str, words: Sequence[str]) -> int:
         destination = parsed.values.get("--to")
         if len(parsed.words) != 1 or destination is None:
             raise spec.usage_error()
-        return _locked(
+        return writer.run_locked(
             spec,
             "edit",
             lambda root, directory: _extract(
@@ -210,7 +207,7 @@ def run_restructure(action: str, words: Sequence[str]) -> int:
     if len(parsed.words) != 2:
         raise spec.usage_error()
     source, target = parsed.words
-    return _locked(
+    return writer.run_locked(
         spec,
         "edit",
         lambda root, directory: _merge(
@@ -339,30 +336,6 @@ def _structure_edits(
     return changes
 
 
-def _locked(spec: Spec, who: str, action: Callable[[Path, Path], str]) -> int:
-    try:
-        wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
-    except lock.InvalidWait:
-        raise spec.usage_error() from None
-    try:
-        root = load(os.environ, sys.platform, Path.home()).root
-        directory = lock.git_dir(root, who)
-        with lock.write_lock(directory, wait, lock.default_backend(sys.platform)):
-            report = action(root, directory)
-    except lock.LockBusy as busy:
-        raise KbError(
-            f"{who}: content repository is busy (waited {busy.waited}s for the lock)"
-        ) from None
-    except KbError as error:
-        if str(error).startswith(f"{who}:"):
-            raise
-        raise KbError(f"{who}: {error}") from error
-    except (OSError, RuntimeError, ValueError) as error:
-        raise KbError(f"{who}: {error}") from error
-    sys.stdout.write(report + "\n")
-    return 0
-
-
 def _create(
     root: Path, directory: Path, path: str, template: str, title: str, aliases: tuple[str, ...]
 ) -> str:
@@ -488,7 +461,7 @@ def _validate_names(names: tuple[str, ...]) -> None:
 
 
 def _scan(directory: Path, who: str, values: tuple[str, ...]) -> None:
-    found = secrets.findings(scratch.shared_directory(directory, who), "\n".join(values))
+    found = secrets.supplied_findings(directory, who, "\n".join(values))
     if found:
         kinds = ", ".join(sorted({kind for kind, _ in found}))
         raise KbError(f"{who}: possible secret in page metadata ({kinds})")

@@ -20,21 +20,21 @@ class Article:
     text: str
 
 
-def is_page_path(path: str) -> bool:
-    """Whether path is a visible, content-relative Markdown path under knowledge/."""
+def is_page_path(path: str, directory: str = "knowledge") -> bool:
+    """Whether path is a visible, content-relative Markdown path under the selected root."""
     parts = path.split("/")
     return (
-        path.startswith("knowledge/")
+        path.startswith(f"{directory}/")
         and path.endswith(".md")
         and not any(character in path for character in "\\:#\r\n\0")
         and all(part and not part.startswith(".") for part in parts)
     )
 
 
-def page_path(root: Path, path: str, who: str) -> Path:
+def page_path(root: Path, path: str, who: str, directory: str = "knowledge") -> Path:
     """Validate a page path without following symlinks."""
-    if not is_page_path(path):
-        raise KbError(f"{who}: expected a Markdown path under knowledge/: {path}")
+    if not is_page_path(path, directory):
+        raise KbError(f"{who}: expected a Markdown path under {directory}/: {path}")
     target = root / path
     fixed_directory(root, path.rsplit("/", 1)[0], command=who, create=False, optional=True)
     if target.is_symlink():
@@ -42,12 +42,20 @@ def page_path(root: Path, path: str, who: str) -> Path:
     return target
 
 
-def create(root: Path, git_directory: Path, relpath: str, text: str, who: str) -> None:
+def create(
+    root: Path,
+    git_directory: Path,
+    relpath: str,
+    text: str,
+    who: str,
+    *,
+    directory: str = "knowledge",
+) -> None:
     """Publish a new page atomically without replacing an existing file."""
-    target = page_path(root, relpath, who)
+    target = page_path(root, relpath, who, directory)
     temporary = scratch.create_file(
         scratch.shared_directory(git_directory, who),
-        "page-",
+        f"{who}-",
         ".md",
         text.encode("utf-8"),
         mode=0o666,

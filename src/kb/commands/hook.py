@@ -22,7 +22,7 @@ WHO = "hook"
 SPEC = Spec(
     usage="hook pre-commit",
     summary=(
-        "Validate staged knowledge articles, stamp updated, and refuse unvalidated staging. "
+        "Validate staged articles and source records, check references, and stamp updated. "
         "Git may run it from the repository root; a configured content root in that worktree is used."
     ),
 )
@@ -54,16 +54,7 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
     """Validate and stamp the staged change set for the commit Git is about to make."""
     changes = _staged_changes(root)
     articles = publish.changed_articles(changes)
-    if (
-        not articles
-        and not publish.topology_change(changes)
-        and not any(
-            publish.is_published(path)
-            for change in changes
-            for path in (change.path, change.old_path)
-            if path is not None
-        )
-    ):
+    if not publish.needs_validation(changes):
         return 0
     content = snapshot.read_index(root)
     unstaged = _unstaged_articles(root, articles, content)
@@ -83,6 +74,8 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
         return 1
     for line in verdict.preexisting_lines():
         _say(line)
+    if not articles:
+        return 0
     today = dates.now(environ).date().isoformat()
     edits, kept = _stamp_edits(root, articles, today, partial=_is_partial(root, environ))
     for relpath, current in kept:
