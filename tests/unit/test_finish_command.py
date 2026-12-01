@@ -17,7 +17,7 @@ from subprocess import CompletedProcess
 import pytest
 
 from kb import curation, lock, remote, secrets
-from kb.commands import curate
+from kb.commands import curate, page
 from kb.errors import KbError
 
 from . import git_fakes
@@ -261,8 +261,83 @@ def test_preexisting_warnings_are_summarized_before_the_commit(
 
     assert code == 0, err
     assert "Preexisting (not blocking): 1\n  knowledge/old.md:" in out
-    assert "Preexisting warnings in unchanged articles: 6 (run kb lint for details)" in out
+    assert "Preexisting warnings in unchanged articles: 14 (run kb lint for details)" in out
+    assert "V3:" not in out
     assert len(out.splitlines()) == 5
+
+
+@pytest.mark.parametrize("action", ["extract", "merge"])
+def test_restructure_rolls_back_page_batch(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    root = make_content(origin=False)
+    source = root / "knowledge/workflow.md"
+    target = root / "knowledge/nested/target.md"
+    linking = root / "knowledge/index.md"
+    question = root / "questions/open/context.md"
+    linking.write_text(
+        "---\ntitle: Index\nupdated: 2026-10-20\n---\n# Index\n\n[Fact](workflow.md#1-fact)\n",
+        encoding="utf-8",
+    )
+    question.write_text(
+        "---\ntitle: Context\ncontext: knowledge/workflow.md\n---\n# Context\n",
+        encoding="utf-8",
+    )
+    scope = ["knowledge/workflow.md"]
+    originals = [source, linking, question]
+    if action == "merge":
+        target.parent.mkdir()
+        target.write_text(ARTICLE.replace("Workflow", "Target"), encoding="utf-8")
+        scope.append("knowledge/nested/target.md")
+        originals.append(target)
+        arguments = [*scope]
+    else:
+        arguments = ["knowledge/workflow.md#1", "--to", "knowledge/nested/target.md"]
+    git(root, "add", "--all")
+    git(root, "commit", "-qm", "Prepare structural edit")
+    code, output, error = _run(capsys, "curate", "start", "--pages", *scope)
+    assert code == 0, error
+    run = RUN_RE.search(output)
+    assert run is not None
+    manifest = curate.batch_path(root, run.group(1))
+    before = {path: path.read_bytes() for path in (*originals, manifest)}
+    status = git(root, "status", "--porcelain")
+
+    replace = Path.replace
+    unlink = Path.unlink
+
+    def refuse_manifest(path: Path, target_path: Path) -> Path:
+        if target_path == manifest:
+            assert target.is_file()
+            assert source.read_bytes() != before[source]
+            assert linking.read_bytes() != before[linking]
+            raise PermissionError("cannot update manifest")
+        return replace(path, target_path)
+
+    def refuse_source(path: Path, missing_ok: bool = False) -> None:
+        if path == source:
+            assert target.read_bytes() != before[target]
+            assert linking.read_bytes() != before[linking]
+            assert question.read_bytes() != before[question]
+            assert manifest.read_bytes() != before[manifest]
+            raise PermissionError("cannot remove source")
+        unlink(path, missing_ok=missing_ok)
+
+    if action == "extract":
+        monkeypatch.setattr(Path, "replace", refuse_manifest)
+    else:
+        monkeypatch.setattr(Path, "unlink", refuse_source)
+
+    with pytest.raises(KbError, match="could not apply page edits: cannot"):
+        page.run_restructure(action, arguments)
+
+    assert {path: path.read_bytes() for path in before} == before
+    assert git(root, "status", "--porcelain") == status
+    if action == "extract":
+        assert not target.parent.exists()
 
 
 def test_a_rejecting_hook_is_reported_and_its_staging_is_undone(
@@ -505,7 +580,7 @@ def test_curation_preserves_a_commit_when_its_result_is_lost(
     else:
         code, out, err = _run(capsys, "curate", "finish", run, "--no-push")
         assert code == 0, err
-        assert out.startswith("Commit: ")
+        assert any(line.startswith("Commit: ") for line in out.splitlines())
         assert out.endswith("Committed locally; not published\n")
         assert (
             "curate: warning: committed, but Git reported an error: commit result interrupted"

@@ -249,9 +249,12 @@ in commands such as `kb read` and `kb edit`. Links in `sources/` and
 Root-escape and footnote observation checks still apply when validating these files.
 
 V3 warns about pages with no inbound Markdown links from another page under
-`knowledge/`. Every lint run that checks a page scans the whole corpus for
-orphans. The check exempts `knowledge/index.md` and
-`knowledge/AREA/index.md`. The content hook uses the staged snapshot.
+`knowledge/`. It scans links across the corpus and reports orphans within the
+paths selected for lint. Links in footnote definitions count. The check exempts
+`knowledge/index.md` and `knowledge/AREA/index.md`. The content hook and
+`kb curate finish` report newly orphaned pages and orphaned pages changed in the
+publication. They count other orphans in the preexisting warning summary. The
+content hook uses the staged snapshot.
 
 V4 reports an error when a selected page shares a front matter title or
 alias with another page under `knowledge/`. The check uses the same name
@@ -360,23 +363,33 @@ kb edit merge FROM INTO [--under HEADING]
 
 Start a page batch with `kb curate start --pages PATH...`. Include the
 existing source page for extract, or both pages for merge. The commands add
-rewritten knowledge pages and open questions to the batch. Run `kb lint` and
-`kb curate finish` to validate and commit the result.
+rewritten knowledge pages to the batch. Merge adds open questions whose contexts
+it updates. Run `kb lint` and `kb curate finish` to validate and commit the result.
+
+Before extracting or merging, convert legacy `sources` in front matter or
+section markers that supply provenance for the moved content to footnotes.
 
 Extract takes a section number, heading, or heading slug. It creates an
 unused Markdown path under `knowledge/` from the `page` template and moves
-the section, its subsections, and their footnotes into it. The original
-heading stays with a summary and a link to the new page. `--title` defaults
-to the section heading. Omitting `--summary` leaves a one-line placeholder
-that lint reports as a warning. Links to the extracted heading go to the
-new page, and links to its descendants retain their anchors.
+the section's prose into the lead. Its subsections keep their nesting under the
+new H1, and its cited footnotes move with the content. The original heading
+stays with a summary and a link to the new page.
+`--title` defaults to the section heading. Omitting `--summary` leaves a one-line
+placeholder that lint reports as a warning. Links to the extracted heading go
+to the new page. Links from within the extracted content to that heading use
+the new page's H1 anchor. Reference-style links in the moved prose and footnotes
+become inline links. Extract lists open questions whose context is the source
+page for the curator to review.
 
 Merge moves FROM's lead and sections into INTO and removes FROM. Sections
 go before INTO's final Related section if present. Use `--under HEADING`
-to nest them under an existing section. FROM's title and aliases become
-aliases on INTO. Inbound knowledge links and open question contexts point
-to INTO. Links to surviving headings use their new anchors. Footnotes with
-colliding labels get distinct labels and retain their citations.
+to nest the content under an existing section. When FROM's H1 becomes the
+heading of its lead, its sections nest under that heading and whole-page links
+to FROM point to that anchor. Merge refuses nesting below H6. FROM's title and
+aliases become aliases on INTO. Open question contexts point to INTO. Links to
+surviving headings use their new anchors, and missing anchors stay in the
+links for lint to check. Footnotes with colliding labels get distinct labels
+and retain their citations.
 
 #### `kb edit`
 

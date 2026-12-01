@@ -46,6 +46,7 @@ class Restructure:
     source: model.Document
     layouts: dict[str, _Layout]
     extracted_root: int | None = None
+    merged_lead: int | None = None
 
     def edits(self, root: Path) -> list[tuple[str, str]]:
         """Return changed page texts, including all rewritten inbound links."""
@@ -64,7 +65,12 @@ class Restructure:
             if path == self.source.path and path not in self.layouts:
                 continue
             if layout := self.layouts.get(path):
-                text = _rewrite(content, path, layout, moved_targets)
+                extracted_anchor = None
+                if self.extracted_root is not None and path != self.source.path:
+                    document = model.parse(path, layout.text())
+                    anchors = locators.heading_anchors(document)
+                    extracted_anchor = anchors.get(document.h1_positions[0], "")
+                text = _rewrite(content, path, layout, moved_targets, extracted_anchor)
                 result.append((path, text))
             else:
                 original = corpus.decode_text(content.read_bytes(path))
@@ -89,17 +95,35 @@ class Restructure:
                 mapped = targets.setdefault(old_path, {})
                 original_anchors = locators.heading_anchors(original)
                 for fragment, line in _heading_names(original).items():
+                    if old_path == self.source.path and line == self.extracted_root:
+                        continue
                     if line not in placements:
                         continue
                     anchor = anchors.get(placements[line])
-                    if old_path == self.source.path and line == self.extracted_root:
-                        anchor = None
                     if new_path == old_path and anchor == original_anchors.get(line):
                         continue
                     mapped[fragment] = locators.Locator(new_path, anchor)
+        if self.extracted_root is not None:
+            extracted = next(path for path in self.layouts if path != self.source.path)
+            mapped = targets.setdefault(self.source.path, {})
+            for fragment, line in _heading_names(self.source).items():
+                if line == self.extracted_root:
+                    mapped[fragment] = locators.Locator(extracted, None)
         if self.source.path not in self.layouts:
-            into = next(iter(self.layouts))
-            targets.setdefault(self.source.path, {})[None] = locators.Locator(into, None)
+            into, layout = next(iter(self.layouts.items()))
+            placements = layout.placements(self.source.path)
+            anchors = locators.heading_anchors(model.parse(into, layout.text()))
+            lead_anchor = None
+            if self.merged_lead is not None:
+                lead_anchor = anchors.get(placements[self.merged_lead])
+            page = locators.Locator(into, lead_anchor)
+            mapped = targets.setdefault(self.source.path, {})
+            mapped[None] = page
+            for fragment in _heading_names(self.source):
+                mapped.setdefault(fragment, page)
+            for fragment in ("top", "title"):
+                if locators.select(self.source, fragment) is not None:
+                    mapped.setdefault(fragment, page)
         return targets
 
 
@@ -117,20 +141,24 @@ def extract(
     summary: str,
 ) -> Restructure:
     """Split a section and its cited notes into a template and leave a linked summary."""
-    text = links.inline_reference_links(source, text)
-    prepared = model.parse(source.path, text)
+    _require_footnote_sources(source, section)
+    ending = _line_ending(text)
     original = model.split_raw_lines(text)
     end = section.end
-    notes = prepared.footnotes
-    remaining = _prose_block(prepared, original, 0, section.start)
-    later = _prose_block(prepared, original, end, len(original))
+    notes = source.footnotes
+    remaining = _prose_block(source, original, 0, section.start + 1)
+    later = _prose_block(source, original, end, len(original))
     link = _relative(locators.Locator(template.path, None), source.path)
-    replacement = _literal(
-        prepared, f"\n{source.lines[section.start]}\n\n{summary}\n\n[Read more]({link})\n\n"
-    )
-    remaining_prose = _Layout((remaining, replacement, later)).text()
+    replacement = _literal(source, f"{summary}\n\n[Read more]({link})\n")
+    definitions = [
+        _prose_block(source, original, span.start, span.end)
+        for span in links.reference_definition_spans(source)
+        if section.start <= span.start < end
+    ]
+    kept = (remaining, replacement, *definitions, later)
+    remaining_prose = _join(ending, *kept).text()
     summary_notes = model.parse(source.path, remaining_prose).footnotes
-    kept_labels = _used_labels(prepared, remaining_prose, summary_notes)
+    kept_labels = _used_labels(source, remaining_prose, summary_notes)
     previously_used = notes.used_labels(source.body_start, len(source.lines))
     kept_labels.update(
         note.label for note in notes.definitions if note.label not in previously_used
@@ -138,10 +166,9 @@ def extract(
 
     kept_labels.difference_update(note.label for note in summary_notes.definitions)
 
-    moved_raw = _rename_notes(prepared, template, original)
-    moved_document = model.parse(source.path, "".join(moved_raw))
-    moved = _prose_block(moved_document, moved_raw, section.start, end, shift=2 - section.level)
-    moved_notes = moved_document.footnotes.used_labels(section.start, end)
+    moved_document, moved_raw = _prepare_extracted(source, text, section, template)
+    moved = _prose_block(moved_document, moved_raw, section.start + 1, end, shift=1 - section.level)
+    moved_notes = moved_document.footnotes.used_labels(section.start + 1, end)
     template_lines = [f"{line}\n" for line in template.lines]
     related = template.sections[-1]
     lead = _Block(template, _raw_lines(template_lines, 0, related.start))
@@ -149,10 +176,44 @@ def extract(
     if section.heading == "Related":
         footer = _Block(template, [])
     layouts = {
-        source.path: _join(remaining, replacement, later, _notes(prepared, original, kept_labels)),
-        template.path: _join(lead, moved, footer, _notes(moved_document, moved_raw, moved_notes)),
+        source.path: _join(ending, *kept, _notes(source, original, kept_labels)),
+        template.path: _join(
+            ending, lead, moved, footer, _notes(moved_document, moved_raw, moved_notes)
+        ),
     }
     return Restructure(source, layouts, extracted_root=section.start)
+
+
+def _prepare_extracted(
+    source: model.Document, text: str, section: model.Section, template: model.Document
+) -> tuple[model.Document, list[str]]:
+    notes = source.footnotes
+    moved_lines = set(range(section.start + 1, section.end)) - notes.definition_lines
+    cited = notes.used_labels(section.start + 1, section.end)
+    for note in notes.definitions:
+        if note.label in cited:
+            moved_lines.update(range(note.start, note.end))
+    text = links.inline_reference_links(source, text, moved_lines=moved_lines)
+    prepared = model.parse(source.path, text)
+    raw = _rename_notes(prepared, template, model.split_raw_lines(text))
+    return model.parse(source.path, "".join(raw)), raw
+
+
+def _require_footnote_sources(
+    document: model.Document, section: model.Section | None = None
+) -> None:
+    source_markers = (
+        comment for comment in document.metadata_comments if "sources" in comment.fields
+    )
+    if (
+        "sources" in document.front
+        or document.items("sources", section)
+        or any(
+            section is None or section.start <= comment.span.start < section.end
+            for comment in source_markers
+        )
+    ):
+        raise KbError(f"{document.path}: convert legacy sources to footnotes first")
 
 
 def merge(
@@ -163,6 +224,7 @@ def merge(
     under: model.Section | None,
 ) -> Restructure:
     """Insert source prose and footnotes while retaining the target's title."""
+    _require_footnote_sources(source)
     last_h2 = next((item for item in reversed(target.sections) if item.level == 2), None)
     insertion = len(target.lines)
     if under is not None:
@@ -182,8 +244,18 @@ def merge(
     # The source H1 becomes the heading of its lead if the lead has prose.
     if not any(line.text.strip() and line.origin not in source.h1_positions for line in lead.lines):
         lead = _Block(source, [])
-    moved = _prose_block(renamed_source, source_raw, source.top_end, len(source_raw), shift=shift)
+    lead_heading = next(
+        (line.origin for line in lead.lines if line.origin in source.h1_positions), None
+    )
+    moved = _prose_block(
+        renamed_source,
+        source_raw,
+        source.top_end,
+        len(source_raw),
+        shift=shift + (lead_heading is not None),
+    )
     layout = _join(
+        _line_ending(target_text),
         _prose_block(target, target_raw, 0, insertion),
         lead,
         moved,
@@ -191,7 +263,7 @@ def merge(
         _notes(target, target_raw),
         _notes(renamed_source, source_raw),
     )
-    return Restructure(source, {target.path: layout})
+    return Restructure(source, {target.path: layout}, merged_lead=lead_heading)
 
 
 def merge_aliases(text: str, source: model.Document, target: model.Document) -> str:
@@ -239,7 +311,11 @@ def _literal(document: model.Document, text: str) -> _Block:
     return _Block(document, [_Line(line) for line in model.split_raw_lines(text)])
 
 
-def _join(*blocks: _Block) -> _Layout:
+def _line_ending(text: str) -> str:
+    return "\r\n" if text.partition("\n")[0].endswith("\r") else "\n"
+
+
+def _join(ending: str, *blocks: _Block) -> _Layout:
     """Join prose and definition blocks with a blank line between them."""
     result: list[_Block] = []
     for block in blocks:
@@ -249,10 +325,10 @@ def _join(*blocks: _Block) -> _Layout:
         first = next((i for i, line in enumerate(lines) if line.text.strip()), len(lines))
         if not lines:
             continue
-        lines = lines[first:]
-        ending = "\r\n" if lines[-1].text.endswith("\r\n") else "\n"
-        if not lines[-1].text.endswith("\n"):
-            lines[-1] = _Line(lines[-1].text + ending, lines[-1].origin)
+        lines = [
+            _Line(line.text.removesuffix("\n").removesuffix("\r") + ending, line.origin)
+            for line in lines[first:]
+        ]
         if result:
             lines.insert(0, _Line(ending))
         result.append(_Block(block.document, lines))
@@ -322,6 +398,7 @@ def _rewrite(
     path: str,
     layout: _Layout,
     targets: dict[str, dict[str | None, locators.Locator]],
+    extracted_anchor: str | None = None,
 ) -> str:
     changes: dict[int, dict[tuple[int, int], str]] = defaultdict(dict)
     lines = model.split_raw_lines(layout.text())
@@ -331,7 +408,7 @@ def _rewrite(
             span = reference.span
             if reference.line - 1 not in placements or span.line not in placements:
                 continue
-            replacement = _destination(content, origin, path, reference, targets)
+            replacement = _destination(content, origin, path, reference, targets, extracted_anchor)
             if replacement is not None:
                 index = placements[span.line]
                 original = origin.lines[span.line]
@@ -353,6 +430,7 @@ def _destination(
     path: str,
     reference: links.Reference,
     targets: dict[str, dict[str | None, locators.Locator]],
+    extracted_anchor: str | None,
 ) -> str | None:
     local = reference.local_target(decode_percent_escapes=True)
     if local is None:
@@ -363,17 +441,23 @@ def _destination(
         return None
     fragments = targets.get(resolved, {})
     fragment = local.fragment
-    if fragment and locators.NUMBERED.fullmatch(fragment):
-        fragment = locators.parse_locator(f"#{fragment}").fragment
     mapped = fragments.get(fragment)
     if mapped is None and fragment is not None:
-        mapped = fragments.get(locators.lower_heading(fragment)) or fragments.get(None)
+        if locators.NUMBERED.fullmatch(fragment):
+            fragment = locators.parse_locator(f"#{fragment}").fragment or fragment
+        mapped = fragments.get(locators.lower_heading(fragment))
     span = reference.span
     destination_path, suffix = links.split_destination(
         origin.lines[span.line][span.start : span.end]
     )
     query = suffix.partition("#")[0]
+    if mapped is None and (page := fragments.get(None)) is not None:
+        if page.path == path and suffix:
+            return suffix
+        return _relative(locators.Locator(page.path, None), path) + suffix
     if mapped is not None and (mapped.path != resolved or mapped.fragment != local.fragment):
+        if mapped.path == path and mapped.fragment is None and extracted_anchor is not None:
+            return query + "#" + quote(extracted_anchor, safe="")
         return _relative(mapped, path, query)
     if path != origin.path and (
         Path(path).parent != Path(origin.path).parent or not destination_path

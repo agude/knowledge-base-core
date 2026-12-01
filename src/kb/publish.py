@@ -192,16 +192,28 @@ def validate(
         findings.extend(
             lint.reference_findings(root, documents[relpath], documents, content=content)
         )
-    previously_invalid = None if baseline is None else _invalid_references(root, baseline)
+    previously_invalid = None
+    previous_orphans: set[str] = set()
+    if baseline is not None:
+        baseline_documents = _read_documents(baseline)
+        previously_invalid = _invalid_references(root, baseline, baseline_documents)
+        previous_orphans = set(
+            LinkIndex(root, content=baseline, documents=baseline_documents).orphans()
+        )
     verdict = classify(findings, changed, vanished, previously_invalid=previously_invalid)
-    if changed or any(is_article(path) for path in vanished):
-        orphans = lint.orphan_findings(LinkIndex(root, content=content, documents=documents))
-        verdict = Verdict(verdict.blocking, (*verdict.warnings, *orphans), verdict.preexisting)
-    return verdict
+    if baseline is None and not changed and not any(is_article(path) for path in vanished):
+        return verdict
+    warnings = list(verdict.warnings)
+    preexisting = list(verdict.preexisting)
+    for finding in lint.orphan_findings(LinkIndex(root, content=content, documents=documents)):
+        if finding.path in previous_orphans and finding.path not in changed:
+            preexisting.append(finding)
+        else:
+            warnings.append(finding)
+    return Verdict(verdict.blocking, tuple(warnings), tuple(preexisting))
 
 
-def _invalid_references(root: Path, content: snapshot.Content) -> frozenset[tuple[str, str, str]]:
-    """Identify invalid baseline references independently of line numbers or error wording."""
+def _read_documents(content: snapshot.Content) -> dict[str, model.Document]:
     documents: dict[str, model.Document] = {}
     for path in content.markdown_files():
         try:
@@ -209,6 +221,13 @@ def _invalid_references(root: Path, content: snapshot.Content) -> frozenset[tupl
         except (ValueError, OSError):
             continue
         documents[path] = model.parse(path, corpus.decode_text(raw))
+    return documents
+
+
+def _invalid_references(
+    root: Path, content: snapshot.Content, documents: dict[str, model.Document]
+) -> frozenset[tuple[str, str, str]]:
+    """Identify invalid baseline references independently of line numbers or error wording."""
     invalid: set[tuple[str, str, str]] = set()
     for path in list(documents):
         for finding in lint.reference_findings(root, documents[path], documents, content=content):

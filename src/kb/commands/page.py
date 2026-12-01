@@ -163,7 +163,7 @@ def run_rm(words: Sequence[str]) -> int:
         linking = sorted(
             {link.source.locator.path for link in LinkIndex(root).inbound(path)} - {path}
         )
-        questions = page_move.questions_with_context(root, path)
+        questions = page_move.questions_with_context(root, path, "rm")
         blockers = []
         if linking:
             blockers.extend([f"rm: pages link to {path}:", *(f"  {p}" for p in linking)])
@@ -248,6 +248,7 @@ def _extract(
         document, source.text, section, model.parse(destination, template), summary
     )
     edits = _structure_edits(root, plan, created=destination)
+    questions = page_move.questions_with_context(root, source.relpath, "edit")
     page_move.apply_batch(
         root,
         directory,
@@ -257,7 +258,16 @@ def _extract(
         "edit",
         created=destination,
     )
-    return f"Extracted: {source.relpath}#{section.key} -> {destination}"
+    report = [f"Extracted: {source.relpath}#{section.key} -> {destination}"]
+    if questions:
+        report.extend(
+            [
+                f"Open questions with context {source.relpath}:",
+                *(f"  {question}" for question in questions),
+                "Review their contexts after extraction.",
+            ]
+        )
+    return "\n".join(report)
 
 
 def _merge(

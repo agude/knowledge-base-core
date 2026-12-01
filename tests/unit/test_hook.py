@@ -216,9 +216,11 @@ def test_preexisting_warnings_are_summarized_and_reference_errors_are_listed(
     assert "knowledge/old.md:" in err and "link target: missing.md" in err
     assert "second H1" not in err
     assert "knowledge/a.md:4: warning: deprecated: front matter ttl" in err
-    assert "Preexisting findings in unchanged articles: 7 (run kb lint for details)" in err
-    assert sum(": warning: V3:" in line for line in err.splitlines()) == 8
-    assert len(err.splitlines()) == 13
+    assert "Preexisting findings in unchanged articles: 14 (run kb lint for details)" in err
+    assert [line for line in err.splitlines() if ": warning: V3:" in line] == [
+        "hook: knowledge/a.md:1: warning: V3: orphan page has no inbound links from other knowledge pages"
+    ]
+    assert len(err.splitlines()) == 6
 
 
 def test_unclosed_marker_and_broken_link_are_both_reported(

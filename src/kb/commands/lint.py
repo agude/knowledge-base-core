@@ -62,7 +62,14 @@ def run(words: Sequence[str]) -> int:
             for path in dict.fromkeys(corpus.markdown_files(context.root, "knowledge")):
                 if path.startswith("knowledge/") and path not in document_cache:
                     document_cache[path] = corpus.read_document(context.root, path)
-            findings.extend(lint.orphan_findings(LinkIndex(context.root, documents=document_cache)))
+            selected = set(paths)
+            findings.extend(
+                finding
+                for finding in lint.orphan_findings(
+                    LinkIndex(context.root, documents=document_cache)
+                )
+                if finding.path in selected
+            )
         for document in documents:
             findings.extend(lint.check_document(document))
         for document in documents:

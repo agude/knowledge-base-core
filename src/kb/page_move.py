@@ -175,10 +175,10 @@ def _rename(text: str, document: model.Document, title: str) -> tuple[str, str |
     return model.edit_front_matter(text, "title", title, quoted=True), note
 
 
-def questions_with_context(root: Path, page: str) -> list[str]:
+def questions_with_context(root: Path, page: str, who: str) -> list[str]:
     """List open questions whose stored context resolves to the page."""
     matching = []
-    for path, raw in _open_questions(root, "rm"):
+    for path, raw in _open_questions(root, who):
         document = model.parse_front_matter(path, corpus.decode_text(raw))
         if areas.canonical_area(root, document.scalar("context")) == page:
             matching.append(path)

@@ -49,22 +49,29 @@ the contexts of listed open questions or resolve them before retrying. Links
 in `sources/` and resolved questions are exempt from the deletion check. Run lint
 on the affected pages and finish the batch.
 
+Convert legacy `sources` in front matter or section markers that supply
+provenance for the moved content to footnotes before extracting or merging.
+
 To split out a section, run `kb edit extract ARTICLE#SECTION --to PATH
 [--title T] [--summary TEXT]`. Include ARTICLE in the page batch and use
-an unused path under `knowledge/` for PATH. The command moves subsections
-and cited footnotes, leaves a linked summary, and rewrites inbound links
-to the moved headings. Supply a summary or replace the placeholder before
-finishing.
+an unused path under `knowledge/` for PATH. The command places the section's
+prose in the new page's lead, moves subsections and cited footnotes, leaves a
+linked summary, and rewrites inbound links to the moved headings. Supply a
+summary or replace the placeholder before finishing. Review the contexts of
+any open questions that extract lists.
 
 To combine duplicate pages, include both pages in `start --pages` and run
 `kb edit merge FROM INTO [--under HEADING]`. The command moves content
 into INTO, keeps FROM's title and aliases as aliases, and rewrites inbound
-links and open question contexts. It renames colliding footnote labels and
+links and open question contexts. If FROM's lead becomes a heading, its
+sections nest under it and whole-page links to FROM point to that anchor.
+Merge refuses nesting below H6. It renames colliding footnote labels and
 removes FROM. Both commands add the affected files to the page batch.
 
-Run lint on the affected pages. V3 checks inbound links across all
-knowledge pages, including pages outside the batch. Review newly orphaned
-pages, then run `kb curate finish`.
+Run lint on the affected pages. V3 checks inbound links across all knowledge
+pages and reports orphans within the selected paths. Review newly orphaned
+pages and changed pages that are still orphans in the `kb curate finish`
+output.
 
 ## Start or resume a batch
 

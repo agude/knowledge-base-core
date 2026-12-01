@@ -114,14 +114,35 @@ def references(document: Document) -> list[Reference]:
     ]
 
 
-def inline_reference_links(document: Document, text: str) -> str:
+def _reference_definitions(
+    document: Document,
+) -> tuple[dict[str, _Definition], list[_Definition]]:
+    environment: dict[str, object] = {}
+    markdown.block_tokens(document.lines[document.body_start :], environment)
+    return (
+        cast(dict[str, _Definition], environment.get("references", {})),
+        cast(list[_Definition], environment.get("duplicate_refs", [])),
+    )
+
+
+def reference_definition_spans(document: Document) -> list[model.LineSpan]:
+    """Return the source ranges of reference-style link definitions."""
+    definitions, duplicates = _reference_definitions(document)
+    spans = []
+    for definition in (*definitions.values(), *duplicates):
+        start, end = definition["map"]
+        spans.append(model.LineSpan(document.body_start + start, document.body_start + end))
+    return sorted(spans, key=lambda span: span.start)
+
+
+def inline_reference_links(
+    document: Document, text: str, *, moved_lines: set[int] | None = None
+) -> str:
     """Make reference links self-contained before their article is split or merged.
 
     Keep source line numbers stable for heading and footnote placement.
     """
-    environment: dict[str, object] = {}
-    markdown.block_tokens(document.lines[document.body_start :], environment)
-    definitions = cast(dict[str, _Definition], environment.get("references", {}))
+    definitions, duplicates = _reference_definitions(document)
     if not definitions:
         return text
     by_label = {_label(label): definition for label, definition in definitions.items()}
@@ -135,6 +156,8 @@ def inline_reference_links(document: Document, text: str) -> str:
         suffix = f' "{title}"' if title else ""
         first_line, start = use.start
         last_line, end = use.end
+        if moved_lines is not None and not moved_lines.issuperset(range(first_line, last_line + 1)):
+            continue
         replacement = f"(<{definition['href']}>{suffix})"
         if first_line == last_line:
             lines[first_line] = lines[first_line][:start] + replacement + lines[first_line][end:]
@@ -146,14 +169,12 @@ def inline_reference_links(document: Document, text: str) -> str:
 
     # Definitions from the moved file must not change the meaning of labels in
     # the destination, including labels that were previously undefined.
-    all_definitions = [
-        *definitions.values(),
-        *cast(list[_Definition], environment.get("duplicate_refs", [])),
-    ]
-    for definition in all_definitions:
+    for definition in (*definitions.values(), *duplicates):
         start_line, end_line = definition["map"]
         for index in range(document.body_start + start_line, document.body_start + end_line):
             lines[index] = _ending(lines[index])
+    if lines and not lines[-1]:
+        lines[-1] = "\n"
     return "".join(lines)
 
 

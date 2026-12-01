@@ -100,7 +100,10 @@ def test_run_parses_each_path_once_and_does_not_write_or_use_external_services(
     assert sorted(parsed) == sorted(
         path.relative_to(content).as_posix() for path in (content / "knowledge").rglob("*.md")
     )
-    assert capsys.readouterr().out.startswith("knowledge/infra/backups.md:1: warning: V3:")
+    assert capsys.readouterr().out == (
+        "knowledge/rules/backups.md:1: warning: V3: orphan page has no inbound links from other knowledge pages\n"
+        "Lint: 0 errors, 1 warning in 1 file(s)\n"
+    )
     assert _tree_bytes(content) == before
 
 

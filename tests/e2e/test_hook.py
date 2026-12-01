@@ -407,17 +407,25 @@ def test_hand_commit_reports_an_orphan_created_elsewhere_using_the_index(git_kb:
     index = "knowledge/index.md"
     area_index = "knowledge/area/index.md"
     orphan = "knowledge/area/guide.md"
+    nested_index = "knowledge/area/sub/index.md"
+    cited = "knowledge/area/cited.md"
     _write(kb, index, ARTICLE.replace("Backups", "Wiki") + "\n[Guide](area/guide.md)\n")
-    _write(kb, area_index, ARTICLE.replace("Backups", "Area"))
+    _write(kb, area_index, ARTICLE.replace("Backups", "Area") + "\n[^source]: [Cited](cited.md)\n")
     _write(kb, orphan, ARTICLE.replace("Backups", "Guide") + "\n[Self](#1-schedule)\n")
-    kb.git("add", "--", index, area_index, orphan)
+    _write(kb, nested_index, ARTICLE.replace("Backups", "Nested"))
+    _write(kb, cited, ARTICLE.replace("Backups", "Cited"))
+    kb.git("add", "--", index, area_index, orphan, nested_index, cited)
     kb.git("commit", "-qm", "Link the guide from the index")
     _install_hook(kb)
 
     _write(kb, index, ARTICLE.replace("Backups", "Wiki"))
-    linted = kb("lint", index, "--strict")
+    scoped = kb("lint", index, "--strict")
+    assert "V3:" not in scoped.stdout
+    linted = kb("lint")
     assert f"{orphan}:1: warning: V3:" in linted.stdout
+    assert f"{nested_index}:1: warning: V3:" in linted.stdout
     assert f"{area_index}:1: warning: V3:" not in linted.stdout
+    assert f"{cited}:1: warning: V3:" not in linted.stdout
     kb.git("add", "--", index)
 
     # A worktree-only link on another page cannot give the guide an inbound staged link.
@@ -425,4 +433,5 @@ def test_hand_commit_reports_an_orphan_created_elsewhere_using_the_index(git_kb:
     result = _commit(kb, "Remove the last staged link to the guide")
     assert result.returncode == 0, result.stderr
     assert f"{orphan}:1: warning: V3:" in result.stderr
+    assert f"{nested_index}:1: warning: V3:" not in result.stderr
     assert f"{area_index}:1: warning: V3:" not in result.stderr
