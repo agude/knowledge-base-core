@@ -21,7 +21,7 @@ kb read LOCATOR...    # print the text that each locator names
 kb map [PATH]         # list the articles under PATH, with their sections
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
-kb lint [PATH...] [--require-ttl]  # check articles before publication
+kb lint [PATH...] [--require-ttl] [--strict]  # check articles before publication
 kb edit {replace,append,insert,move,remove,ttl} ...  # place section text from stdin
 kb verify ARTICLE [--ttl TTL]      # record an explicit verification
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
@@ -195,7 +195,7 @@ which is a non-negative number of seconds and defaults to 30.
 #### `kb lint`
 
 ```sh
-kb lint [PATH...] [--require-ttl]
+kb lint [PATH...] [--require-ttl] [--strict]
 ```
 
 With no path, `kb lint` checks every Markdown article under `knowledge/`. A
@@ -216,8 +216,9 @@ article has no `ttl`.
 Each finding is printed as `PATH:LINE: error|warning: MESSAGE`, followed by a
 summary such as `Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints
 `Lint: 0 errors, 0 warnings in N file(s)`. The command exits 1 when it finds
-an error or cannot read its input; warnings alone exit 0. Usage errors print
-the usage line.
+an error or cannot read its input. Warnings alone exit 0. Deprecation warnings
+have a `deprecated:` prefix. With `--strict`, lint reports and counts them as
+errors. Usage errors print the usage line.
 
 #### `kb verify`
 
@@ -507,9 +508,10 @@ the next batch that selects it handles it.
 Finish validates the publication set before it stages anything. A changed
 article must lint with a required `ttl` and decode as UTF-8. Every article's
 references are checked, so a change that removes a target breaks each citation
-to it. Blocking findings refuse finish and are printed. Findings that already
-existed in unchanged articles print under `Preexisting (not blocking):` with
-their count and do not stop publication.
+to it. Finish prints warnings in changed articles and refuses publication on
+errors in those articles or newly broken references in unchanged articles.
+Preexisting findings in unchanged articles print under
+`Preexisting (not blocking):` with their count.
 
 Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
@@ -604,10 +606,12 @@ three-line script that calls this command by its absolute path. See
 - The hook validates the effective Git index, including a temporary index for
   a path-limited commit. Untracked targets and anchors present only in unstaged
   edits cannot satisfy references. `kb curate finish` validates the worktree
-  before staging. Blocking findings reject the commit and modify nothing.
-- An unchanged article's reference blocks publication when it was valid in HEAD
-  and becomes invalid in the proposed snapshot, including after section removal
-  or a target rename. References that were already invalid remain preexisting.
+  before staging. The hook prints warnings and rejects the commit on errors in
+  staged articles before it modifies any files.
+- A reference error in an unchanged article blocks publication when the
+  reference was valid in HEAD and becomes invalid in the proposed snapshot,
+  including after section removal or a target rename. References that were
+  already invalid remain preexisting.
 - After validation, `updated` is set to today's UTC date on each staged article
   whose value differs, and the article is staged again. A missing `updated` is
   not added, and `verified` and `ttl` are never changed.

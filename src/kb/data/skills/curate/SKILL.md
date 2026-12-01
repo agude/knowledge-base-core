@@ -149,7 +149,9 @@ kb curate finish RUN
 unique, and names `kb curate amend` for any other changed destination. It
 validates the publication set, commits it once, then fetches, rebases, and
 pushes. It refuses pending work, interrupted archives, staged changes,
-and files outside the batch. If publication fails after the local commit,
+and files outside the batch. Lint errors in changed articles and newly broken
+references in unchanged articles block publication. Warnings are printed and
+publication can proceed. If publication fails after the local commit,
 resolve the reported cause and run `kb sync` or repeat `kb curate finish RUN`;
 the repeat pushes the existing commit without creating another. Use
 `--no-push` only when the user requests a local commit or the machine is

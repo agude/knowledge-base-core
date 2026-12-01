@@ -110,6 +110,30 @@ def test_classification_blocks_changed_articles_and_removed_targets_only() -> No
     assert [finding.line for finding in verdict.preexisting] == [5, 6]
 
 
+@pytest.mark.parametrize(
+    ("severities", "blocking_lines", "warning_lines"),
+    [
+        (["warning"], [], [1]),
+        (["error"], [1], []),
+        (["warning", "error"], [2], [1]),
+    ],
+)
+def test_only_errors_in_changed_articles_block(
+    severities: list[str], blocking_lines: list[int], warning_lines: list[int]
+) -> None:
+    path = "knowledge/changed.md"
+    findings = [
+        lint.Finding(path, line, severity, "test finding")
+        for line, severity in enumerate(severities, start=1)
+    ]
+
+    verdict = publish.classify(findings, frozenset({path}), frozenset())
+
+    assert [finding.line for finding in verdict.blocking] == blocking_lines
+    assert [finding.line for finding in verdict.warnings] == warning_lines
+    assert verdict.preexisting == ()
+
+
 def test_validate_requires_ttl_only_for_changed_articles(tmp_path: Path) -> None:
     no_ttl = "---\ntitle: T\nupdated: 2026-10-20\nverified: 2026-10-20\n---\n# T\n\n## 1. A\n\nX.\n"
     _write(tmp_path, "knowledge/old.md", no_ttl)

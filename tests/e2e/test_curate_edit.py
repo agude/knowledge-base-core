@@ -142,6 +142,31 @@ def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
     ]
 
 
+def test_finish_publishes_an_article_with_lint_warnings_and_reports_them(git_kb: Kb) -> None:
+    run = _batch(git_kb, "front.md")
+    completed = git_kb(
+        "curate",
+        "complete",
+        run,
+        "front.md",
+        "--disposition",
+        "incorporated",
+        "knowledge/workflow.md#1",
+    )
+    assert completed.returncode == 0, completed.stderr
+    article = _article(git_kb)
+    article.write_text(
+        article.read_text(encoding="utf-8") + "\n## Second\n\nAnother fact.\n",
+        encoding="utf-8",
+    )
+
+    finished = git_kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    assert ": warning: duplicate H2 text: Second\n" in finished.stdout
+    assert "Another fact." in run_git(git_kb.content, "show", "HEAD:knowledge/workflow.md")
+
+
 def test_a_removed_destination_heading_names_amend_and_amend_fixes_it(git_kb: Kb) -> None:
     run = _batch(git_kb, "front.md")
     completed = git_kb(

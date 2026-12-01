@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Literal
+from typing import Literal, Self
 
 from kb import corpus, links, locators, meta, model, snapshot
 from kb.dates import parse_date
@@ -37,6 +37,12 @@ class Finding:
     message: str
     target: str | None = None
     reference: tuple[str, str] | None = None
+    is_deprecation: bool = False
+
+    @classmethod
+    def deprecated(cls, path: str, line: int, message: str) -> Self:
+        """Report deprecated syntax as a warning with a stable prefix."""
+        return cls(path, line, "warning", f"deprecated: {message}", is_deprecation=True)
 
 
 @dataclass(frozen=True)

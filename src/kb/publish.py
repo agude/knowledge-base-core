@@ -32,9 +32,10 @@ class Change:
 
 @dataclass(frozen=True)
 class Verdict:
-    """The findings that refuse publication, and those that exist before this change."""
+    """Blocking errors, warnings relevant to the change, and preexisting findings."""
 
     blocking: tuple[lint.Finding, ...]
+    warnings: tuple[lint.Finding, ...]
     preexisting: tuple[lint.Finding, ...]
 
 
@@ -107,23 +108,27 @@ def classify(
     *,
     previously_invalid: frozenset[tuple[str, str, str]] | None = None,
 ) -> Verdict:
-    """Split findings into those that block publication and those that already existed.
+    """Classify findings by severity and relevance to the proposed change.
 
-    A finding in a changed article blocks. With a baseline, an unchanged article's
-    reference blocks only if it was valid before. Without one, removed targets block.
+    Errors in changed articles block. With a baseline, reference errors in unchanged
+    articles block only if the reference was valid before. Without a baseline, reference
+    errors with removed targets block.
     """
     blocking: list[lint.Finding] = []
+    warnings: list[lint.Finding] = []
     preexisting: list[lint.Finding] = []
     for finding in findings:
-        blocks_reference = finding.target is not None and finding.target in vanished
+        broken_reference = finding.target is not None and finding.target in vanished
         if previously_invalid is not None and finding.reference is not None:
             kind, destination = finding.reference
-            blocks_reference = (finding.path, kind, destination) not in previously_invalid
-        if finding.path in changed or blocks_reference:
+            broken_reference = (finding.path, kind, destination) not in previously_invalid
+        if finding.path not in changed and not broken_reference:
+            preexisting.append(finding)
+        elif finding.severity == "error":
             blocking.append(finding)
         else:
-            preexisting.append(finding)
-    return Verdict(tuple(blocking), tuple(preexisting))
+            warnings.append(finding)
+    return Verdict(tuple(blocking), tuple(warnings), tuple(preexisting))
 
 
 def validate(
