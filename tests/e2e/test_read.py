@@ -83,6 +83,26 @@ def test_file_prints_outline_then_top_prose(kb: Kb) -> None:
     assert result.stdout == PLEX_FILE
 
 
+def test_read_and_recall_show_oldest_as_of_date_in_the_printed_section(kb: Kb) -> None:
+    article = "knowledge/lantern.md"
+    (kb.content / article).write_text(
+        "---\ntitle: Lantern\nupdated: 2026-11-30\n---\n# Lantern\n"
+        "Inspected as of 2026-11-29.\n"
+        "## Lantern wiring\nCopper as of 2026-11-01.\n"
+        "### Junction box\nSealed AS OF 2026-10-14.\n",
+        encoding="utf-8",
+    )
+    expected = f"{article}#1 | Lantern wiring | updated 2026-11-30 | as of 2026-10-14"
+
+    for command in (("read", f"{article}#1"), ("recall", "lantern wiring", "--no-sessions")):
+        result = kb(*command)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[0] == expected
+
+    top = kb("read", f"{article}#top")
+    assert top.stdout.splitlines()[0].endswith("| as of 2026-11-29")
+
+
 def test_unique_file_name_resolves_and_prints_the_canonical_path(kb: Kb) -> None:
     result = kb("read", "plex.md")
     assert result.stdout == PLEX_FILE

@@ -14,12 +14,13 @@ from kb.errors import KbError
 WHO = "lint"
 DEFAULT_PATH = "knowledge"
 SPEC = Spec(
-    usage="lint [PATH...] [--strict]",
+    usage="lint [PATH...] [--strict]\n       kb lint --stale [N]",
     summary=(
         "Check article structure and metadata. PATH is under knowledge/ (default: all of "
-        "knowledge/). --strict treats deprecation warnings as errors."
+        "knowledge/). --strict treats deprecation warnings as errors.\n"
+        "--stale lists the oldest dates in Status and Open items (default: 20)."
     ),
-    switches=frozenset({"--strict"}),
+    switches=frozenset({"--strict", "--stale"}),
 )
 
 
@@ -30,10 +31,26 @@ def run(words: Sequence[str]) -> int:
         sys.stdout.write(SPEC.help_text())
         return 0
 
+    stale_limit = None
+    paths_to_check = parsed.words
+    if "--stale" in parsed.switches:
+        if "--strict" in parsed.switches or len(parsed.words) > 1:
+            raise SPEC.usage_error()
+        stale_limit = (
+            args.positive_int(parsed.words[0], "--stale")
+            if parsed.words
+            else lint.DEFAULT_STALE_LIMIT
+        )
+        paths_to_check = []
+
     try:
         context = load(os.environ, sys.platform, Path.home())
-        paths = _article_paths(context.root, parsed.words)
+        paths = _article_paths(context.root, paths_to_check)
         documents = [corpus.read_document(context.root, path) for path in paths]
+        if stale_limit is not None:
+            for entry in lint.stale_dates(documents, stale_limit):
+                sys.stdout.write(f"{entry.locator} | {entry.heading} | as of {entry.date}\n")
+            return 0
         document_cache = {document.path: document for document in documents}
         findings = []
         for document in documents:
