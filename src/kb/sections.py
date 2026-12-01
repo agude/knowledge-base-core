@@ -51,64 +51,101 @@ def edit_with_footnotes(text: str, edit: Callable[[str], Edited]) -> Edited:
     before = model.parse("", text)
     original = before.footnotes
     original_raw = model.split_raw_lines(text)
-    edited = edit(_without_definitions(original_raw, original.definition_lines))
+    removed = _definition_removals(original_raw, original.definitions)
+    edited = edit("".join(_without_definitions(original_raw, removed)))
     after = model.parse("", edited.text)
     supplied = after.footnotes
     if not original.definitions and not supplied.definitions:
         return edited
 
-    existing = {
-        (definition.label, before.lines[definition.start : definition.end])
-        for definition in original.definitions
-    }
+    existing = {definition.label for definition in original.definitions}
+    replacements: dict[str, Definition] = {}
     additions: list[Definition] = []
     for definition in supplied.definitions:
-        key = (definition.label, after.lines[definition.start : definition.end])
-        if key in existing:
-            # A section copied from kb read can include its existing citations.
-            existing.remove(key)
+        if definition.label in existing and definition.label not in replacements:
+            replacements[definition.label] = definition
         else:
             additions.append(definition)
-    combined = replace_fields(supplied, definitions=(*original.definitions, *additions))
+    combined = replace_fields(
+        supplied,
+        definitions=(
+            *(replacements.get(note.label, note) for note in original.definitions),
+            *additions,
+        ),
+    )
     used_before = original.used_labels(before.body_start, len(before.lines))
     used_after = combined.used_labels(after.body_start, len(after.lines))
     dropped = used_before - used_after
-    kept = [
-        original_raw[definition.start : definition.end]
-        for definition in original.definitions
-        if definition.label not in dropped
-    ]
+
     raw = model.split_raw_lines(edited.text)
-    kept.extend(raw[definition.start : definition.end] for definition in additions)
-    return Edited(
-        _write_definitions(raw, supplied.definition_lines, kept),
-        _without_definition_span(edited.written, supplied.definition_lines),
-    )
-
-
-def _without_definitions(raw: Sequence[str], occupied: frozenset[int]) -> str:
-    return "".join(line for index, line in enumerate(raw) if index not in occupied)
-
-
-def _write_definitions(
-    raw: Sequence[str], occupied: frozenset[int], definitions: Sequence[Sequence[str]]
-) -> str:
     ending = _ending(raw)
-    body = model.split_raw_lines(_without_definitions(raw, occupied))
-    while body and not body[-1].strip():
-        body.pop()
-    if body and not body[-1].endswith(("\n", "\r")):
-        body[-1] += ending
-    for definition in definitions:
-        if body:
-            body.append(ending)
-        body.extend(definition)
-        if not body[-1].endswith(("\n", "\r")):
-            body[-1] += ending
-    return "".join(body)
+    footer: list[str] = []
+    previous_end = 0
+    for note in original.definitions:
+        if note.label in dropped:
+            continue
+        if replacement := replacements.get(note.label):
+            body = raw[replacement.start : replacement.end]
+        else:
+            body = original_raw[note.start : note.end]
+        separator = original_raw[previous_end : note.start]
+        _append_definition(footer, body, separator, ending)
+        previous_end = note.end
+    previous_end = 0
+    for note in additions:
+        _append_definition(
+            footer, raw[note.start : note.end], raw[previous_end : note.start], ending
+        )
+        previous_end = note.end
+
+    removed = _definition_removals(raw, supplied.definitions)
+    article = _without_definitions(raw, removed)
+    if footer:
+        if article and article[-1].strip():
+            if not article[-1].endswith(("\n", "\r")):
+                article[-1] += ending
+            article.append(ending)
+        article.extend(footer)
+    return Edited("".join(article), _without_definition_span(edited.written, removed))
 
 
-def _without_definition_span(span: LineSpan | None, occupied: frozenset[int]) -> LineSpan | None:
+def _definition_removals(raw: Sequence[str], definitions: Sequence[Definition]) -> set[int]:
+    """Remove definition runs and one redundant blank at each resulting join."""
+    spans: list[LineSpan] = []
+    for note in definitions:
+        if spans and not any(line.strip() for line in raw[spans[-1].end : note.start]):
+            spans[-1] = LineSpan(spans[-1].start, note.end)
+        else:
+            spans.append(LineSpan(note.start, note.end))
+
+    removed: set[int] = set()
+    for span in spans:
+        end = span.end
+        if (
+            span.start > 0
+            and end < len(raw)
+            and not (raw[span.start - 1].strip() or raw[end].strip())
+        ):
+            end += 1
+        removed.update(range(span.start, end))
+    return removed
+
+
+def _without_definitions(raw: Sequence[str], occupied: set[int]) -> list[str]:
+    return [line for index, line in enumerate(raw) if index not in occupied]
+
+
+def _append_definition(
+    footer: list[str], body: Sequence[str], separator: Sequence[str], ending: str
+) -> None:
+    if footer:
+        footer.extend([ending] if any(line.strip() for line in separator) else separator)
+    footer.extend(body)
+    if not footer[-1].endswith(("\n", "\r")):
+        footer[-1] += ending
+
+
+def _without_definition_span(span: LineSpan | None, occupied: set[int]) -> LineSpan | None:
     if span is None:
         return None
     start = span.start - sum(index < span.start for index in occupied)

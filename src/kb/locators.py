@@ -1,11 +1,10 @@
 """Locators: the names kb prints and accepts.
 
-A locator is PATH, or PATH#FRAGMENT. The fragment is "title" (the front
-    matter title), "top" (the body before the first H2), "N" (the Nth H2 with
-    its H3s), or "N.M" (the Mth H3 under the Nth H2). Observation sections
-    also accept heading slugs. Resolving PATH to a file
-needs the file system, so the corpus module does it. This module parses a
-locator, selects the text it names, and formats the header line.
+A locator is PATH or PATH#FRAGMENT. The fragment is "title" (the front
+matter title), "top" (the body before the first H2), "N" (the Nth H2 with
+its H3s), or "N.M" (the Mth H3 under the Nth H2). Observation sections
+also accept heading slugs. The corpus module resolves PATH on the file
+system. This module parses locators, selects text, and formats headers.
 """
 
 import re

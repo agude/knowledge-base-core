@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from kb.derivations import BASE_FORMS
+from kb.footnotes import strip_reference_labels
 from kb.meta import ArticleMeta
 from kb.model import Document
 from kb.stem import stem
@@ -303,7 +304,7 @@ def article_candidates(document: Document) -> list[Candidate]:
     title = document.title or ""
     aliases = ArticleMeta.read(document).aliases
     candidates: list[Candidate] = []
-    top = document.prose(document.body_start, document.top_end, skip_footnotes=True)
+    top = _search_prose(document, document.body_start, document.top_end)
     if top:
         heading = document.h1 or title or PurePosixPath(document.path).stem
         unit = make_unit(title, aliases, document.top_headings, top)
@@ -316,10 +317,18 @@ def article_candidates(document: Document) -> list[Candidate]:
             title,
             aliases,
             [section.heading, *subheadings],
-            document.prose(section.start, section.end, skip_footnotes=True),
+            _search_prose(document, section.start, section.end),
         )
         candidates.append(Candidate(section.key, section.heading, unit))
     return candidates
+
+
+def _search_prose(document: Document, start: int, end: int) -> list[str]:
+    return [
+        prose
+        for line in document.prose(start, end, skip_footnotes=True)
+        if (prose := strip_reference_labels(line)).strip()
+    ]
 
 
 def rank(

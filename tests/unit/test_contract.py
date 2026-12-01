@@ -59,11 +59,14 @@ def test_every_locator_that_recall_and_map_print_is_read_back(
         assert status == 0, (locator, err)
 
 
-def test_the_package_imports_only_the_standard_library_and_itself() -> None:
+def test_third_party_imports_are_limited_to_the_modules_that_use_them() -> None:
     allowed = set(sys.stdlib_module_names) | {"kb"}
+    third_party = {
+        PACKAGE / "secrets.py": {"detect_secrets"},
+        PACKAGE / "footnotes.py": {"markdown_it", "mdit_py_plugins"},
+    }
     for module in PACKAGE.rglob("*.py"):
-        # detect-secrets is the one exception, and only the secrets check may import it.
-        extra = {"detect_secrets"} if module == PACKAGE / "secrets.py" else set()
+        extra = third_party.get(module, set())
         tree = ast.parse(module.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names: list[str] = []

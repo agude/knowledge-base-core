@@ -97,12 +97,17 @@ Cite Decisions entries, History entries, and facts with an `as of` date.
 Put a named footnote reference beside the claim, for example
 `[^invoice-paid]`. Include its definition in the text you pass to `kb edit`.
 The edit puts definitions after the last section and keeps definitions shared
-by other sections. Use any of these citation forms as the definition body:
+by other sections. Supplying a definition with an existing label updates it
+for every section that cites it. Use any of these citation forms as the
+definition body:
 
 - A Markdown link to a `sources/` record, relative to the article.
 - An inline-code observation locator such as
   `observations/archived/20261014T205754-bd258adc.md#3`, relative to the
-  content root. Use a section number or heading slug when citing a section.
+  content root. Use the archived path before `kb curate complete` moves the
+  file. Lint checks the pending copy until the archived file exists and
+  reports citations that use a pending path as errors. Use a section number
+  or heading slug when citing a section.
 - Plain text `Alex, YYYY-MM-DD` for a fact Alex supplied.
 
 ```markdown

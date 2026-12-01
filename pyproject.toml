@@ -19,6 +19,8 @@ classifiers = [
 ]
 dependencies = [
     "detect-secrets>=1.5.0",
+    "markdown-it-py>=4.3.0",
+    "mdit-py-plugins>=0.7.0",
 ]
 
 [project.scripts]
