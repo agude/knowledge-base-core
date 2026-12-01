@@ -14,7 +14,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +31,7 @@ from kb import (
     skills,
     sync_state,
     token_cache,
+    transcript_cache,
 )
 from kb.args import Spec
 from kb.commands import curate, sync
@@ -249,7 +250,16 @@ def _sync(root: Path, context: Context) -> Check:
 
 def _cache(root: Path) -> Check:
     """The token cache: its path, size, and whether it matches the evidence files on disk."""
-    return diagnosis.cache_check(token_cache.status(root))
+    check = diagnosis.cache_check(token_cache.status(root))
+    legacy_paths = [
+        root / "cache" / name for name in (token_cache.CACHE_FILE, transcript_cache.CACHE_FILE)
+    ]
+    removable = [str(path) for path in legacy_paths if path.is_file()]
+    if removable:
+        return replace(
+            check, message=f"{check.message} (removable legacy files: {', '.join(removable)})"
+        )
+    return check
 
 
 def _scheduler(context: Context) -> Check:

@@ -501,11 +501,9 @@ that needs evidence of a gap the current approach cannot close.
 
 ### Session retrieval — built (2026-11-02)
 
-Evidence ranking reads a token cache at `cache/tokens.pickle` in the
-content root. The content repository's `.gitignore` ignores `/cache/`, and
-kb writes the cache only where git ignores it, so it is never committed or
-synchronized; any stale or unreadable cache is rebuilt, and a fingerprint
-of every `kb` source file invalidates it on any code change. `kb sync`
+Evidence ranking reads `tokens.pickle` from each content worktree's
+subdirectory in the local user cache. A stale or unreadable cache is rebuilt,
+and a fingerprint of every `kb` source file invalidates it on any code change. `kb sync`
 refreshes it, and `kb doctor` reports its state. Transcripts score by their
 best chunk: messages merge until 1,024 characters, and a message longer than
 4,000 characters splits into pieces of about 2,000 at blank lines outside
@@ -531,7 +529,7 @@ Remaining work, each measured on every set before acceptance:
 - Decide keep, trim, or remove for the From sessions block after the usage
   window.
 - If the window yields too few usable recalls, a kb-side recall log in the
-  ignored `cache/` directory replaces transcript parsing for recall counts. It changes
+  local user cache replaces transcript parsing for recall counts. It changes
   the measure-from-raw-sessions decision and needs approval first.
 - The construction-loss audit and a live recovery set (dropped as pre-ship
   steps). The live set is curation-saturated: curated top 3 holds all 20

@@ -48,7 +48,6 @@ def root(tmp_path: Path) -> Path:
     content = tmp_path / "content"
     content.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=content, check=True)
-    (content / ".gitignore").write_text("/cache/\n", encoding="utf-8")
     return content
 
 
@@ -67,7 +66,9 @@ def parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def cache_file(root: Path) -> Path:
-    return root / "cache" / "transcripts.pickle"
+    target = token_cache.cache_file(root, transcript_cache.CACHE_FILE)
+    assert target is not None
+    return target
 
 
 def stored_entries(root: Path) -> dict[str, Any]:
@@ -82,7 +83,7 @@ def write_entries(root: Path, entries: Mapping[str, object]) -> None:
         "fingerprint": token_cache.fingerprint(),
         "entries": entries,
     }
-    cache_file(root).parent.mkdir(exist_ok=True)
+    cache_file(root).parent.mkdir(parents=True, exist_ok=True)
     cache_file(root).write_bytes(pickle.dumps(payload))
 
 
@@ -125,7 +126,7 @@ def test_read_only_scans_leave_the_cache_unwritten(root: Path, environ: dict[str
     result = sync.scan_transcripts(environ, root)
 
     assert len(result.candidates) == 1
-    assert not (root / "cache").exists()
+    assert not cache_file(root).exists()
 
 
 def test_read_only_scans_reuse_a_stored_cache_without_rewriting_it(
@@ -211,7 +212,7 @@ def test_a_cached_session_of_the_wrong_shape_is_replaced(
 def test_an_unreadable_cache_file_is_replaced(
     root: Path, environ: dict[str, str], transcript: Path, parses: list[str]
 ) -> None:
-    cache_file(root).parent.mkdir()
+    cache_file(root).parent.mkdir(parents=True)
     cache_file(root).write_bytes(b"not a pickle")
 
     result = sync.scan_transcripts(environ, root, store=True)
@@ -224,7 +225,7 @@ def test_an_unreadable_cache_file_is_replaced(
 def test_a_cache_of_another_shape_or_from_other_code_is_replaced(
     root: Path, environ: dict[str, str], parses: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cache_file(root).parent.mkdir()
+    cache_file(root).parent.mkdir(parents=True)
     cache_file(root).write_bytes(pickle.dumps(["not", "a", "cache"]))
     sync.scan_transcripts(environ, root, store=True)
     assert parses == ["main"]
@@ -270,21 +271,24 @@ def test_a_transcript_changed_after_the_scan_fails_its_cached_plan(
     ]
 
 
-def test_a_cache_that_git_does_not_ignore_is_not_written(
-    root: Path, environ: dict[str, str]
-) -> None:
-    (root / ".gitignore").unlink()
+def test_a_legacy_transcript_cache_is_left_untouched(root: Path, environ: dict[str, str]) -> None:
+    legacy = root / "cache" / "transcripts.pickle"
+    legacy.parent.mkdir()
+    legacy.write_bytes(b"old cache")
 
     result = sync.scan_transcripts(environ, root, store=True)
 
     assert len(result.candidates) == 1
-    assert not (root / "cache").exists()
+    assert cache_file(root).is_file()
+    assert legacy.read_bytes() == b"old cache"
 
 
 def test_a_cache_that_cannot_be_written_warns_and_the_scan_still_succeeds(
     root: Path, environ: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (root / "cache").write_text("a file, not a directory\n", encoding="utf-8")
+    directory = cache_file(root).parent
+    directory.parent.mkdir(parents=True)
+    directory.write_text("a file, not a directory\n", encoding="utf-8")
 
     result = sync.scan_transcripts(environ, root, store=True)
 
@@ -299,7 +303,7 @@ def test_a_dry_run_triage_plan_leaves_the_cache_unwritten(
         monkeypatch.setenv(name, value)
 
     curate_triage._triage_plan(root, store=False)
-    assert not (root / "cache").exists()
+    assert not cache_file(root).exists()
 
     curate_triage._triage_plan(root, store=True)
     assert cache_file(root).is_file()

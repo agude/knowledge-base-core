@@ -1,4 +1,4 @@
-"""Operating-system specifics: where the config file and Goose's sessions live.
+"""Operating-system specifics for configuration, caches, sessions, and scheduling.
 
 Each function takes the platform name and the environment as arguments, so
 every branch can be tested on any machine.
@@ -17,10 +17,23 @@ def config_file(environ: Mapping[str, str], platform: str, home: Path) -> Path:
     if xdg:
         return Path(xdg) / "kb" / "config.toml"
     if platform == WINDOWS:
-        local = environ.get("LOCALAPPDATA", "")
-        base = Path(local) if local else home / "AppData" / "Local"
-        return base / "kb" / "config.toml"
+        return _local_app_data(environ, home) / "kb" / "config.toml"
     return home / ".config" / "kb" / "config.toml"
+
+
+def cache_directory(environ: Mapping[str, str], platform: str, home: Path) -> Path:
+    """The kb cache directory under absolute XDG_CACHE_HOME or the platform's default."""
+    xdg = environ.get("XDG_CACHE_HOME", "")
+    if _absolute(xdg, platform):
+        return Path(xdg) / "kb"
+    if platform == WINDOWS:
+        return _local_app_data(environ, home) / "kb" / "cache"
+    return home / ".cache" / "kb"
+
+
+def _local_app_data(environ: Mapping[str, str], home: Path) -> Path:
+    local = environ.get("LOCALAPPDATA", "")
+    return Path(local) if local else home / "AppData" / "Local"
 
 
 def goose_sessions(environ: Mapping[str, str], platform: str, home: Path) -> Path:

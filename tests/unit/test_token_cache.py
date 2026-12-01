@@ -81,11 +81,9 @@ def git(root: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
 
-def make_repo(root: Path, ignore_cache: bool = True) -> Path:
+def make_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     git(root, "init", "-q")
-    if ignore_cache:
-        (root / ".gitignore").write_text("/cache/\n", encoding="utf-8")
     return root
 
 
@@ -487,9 +485,8 @@ def test_a_held_lock_means_correct_entries_and_no_write(
         os.close(descriptor)
 
 
-def test_the_cache_lands_in_cache_at_the_top_of_each_worktree(tmp_path: Path) -> None:
+def test_each_worktree_gets_its_own_local_cache(tmp_path: Path) -> None:
     root = make_repo(tmp_path / "content")
-    git(root, "add", ".gitignore")
     git(
         root,
         "-c",
@@ -497,16 +494,32 @@ def test_the_cache_lands_in_cache_at_the_top_of_each_worktree(tmp_path: Path) ->
         "-c",
         "user.email=test@example.com",
         "commit",
+        "--allow-empty",
         "-qm",
         "Start",
     )
-    worktree = tmp_path / "worktree"
+    worktree = tmp_path / "other" / "content"
     git(root, "worktree", "add", "-q", str(worktree))
 
+    assert token_cache.refresh(root).written
+    assert token_cache.refresh(worktree).written
     main = token_cache.cache_file(root)
     other = token_cache.cache_file(worktree)
-    assert main == root.resolve() / "cache" / "tokens.pickle"
-    assert other == worktree.resolve() / "cache" / "tokens.pickle"
+    base = Path(os.environ["XDG_CACHE_HOME"]).resolve() / "kb"
+    assert main is not None and main.parent.parent == base and main.is_file()
+    assert other is not None and other.parent.parent == base and other.is_file()
+    assert main.parent != other.parent
+    assert not (root / "cache").exists()
+    assert not (worktree / "cache").exists()
+
+
+def test_a_symlink_to_the_content_root_uses_the_same_cache(repo: Path, tmp_path: Path) -> None:
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo, target_is_directory=True)
+
+    target = token_cache.cache_file(repo)
+    assert target is not None
+    assert token_cache.cache_file(alias) == target
 
 
 def test_outside_a_git_repository_nothing_is_cached_or_written(tmp_path: Path) -> None:
@@ -530,33 +543,37 @@ def test_a_content_root_inside_another_repository_gets_no_cache(tmp_path: Path) 
     inner = outer / "content"
     write(inner, "observations/pending/20261001T090000-nas.md", observation("NAS", "Restart it."))
     assert token_cache.cache_file(inner) is None
-    assert token_cache.cache_file(outer) == outer.resolve() / "cache" / "tokens.pickle"
+    assert token_cache.cache_file(outer) is not None
     report = token_cache.refresh(inner)
     assert report.written is False
     assert not (inner / "cache").exists()
     assert not (outer / "cache").exists()
 
 
-def test_a_cache_that_git_does_not_ignore_is_never_written(tmp_path: Path) -> None:
-    root = make_repo(tmp_path / "content", ignore_cache=False)
-    write(root, "observations/pending/20261001T090000-nas.md", observation("NAS", "Restart it."))
-    assert token_cache.cache_file(root) is None
+def test_a_cache_directory_inside_the_worktree_is_never_used(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(repo / "cache"))
 
-    entries = token_cache.load(root, token_cache.evidence_paths(root))
-    assert list(entries) == ["observations/pending/20261001T090000-nas.md"]
-    assert token_cache.refresh(root).written is False
-    assert not (root / "cache").exists()
-    state = token_cache.status(root)
-    assert state.state == "unignored"
-    assert state.path == root.resolve() / "cache" / "tokens.pickle"
+    assert token_cache.cache_file(repo) is None
+    assert not token_cache.refresh(repo).written
+    assert not (repo / "cache").exists()
 
 
-def test_a_cache_file_that_is_tracked_is_not_ignored(tmp_path: Path) -> None:
-    root = make_repo(tmp_path / "content")
-    write(root, "cache/tokens.pickle", "tracked by mistake")
-    git(root, "add", "-f", "cache/tokens.pickle")
-    assert token_cache.cache_file(root) is None
-    assert token_cache.status(root).state == "unignored"
+def test_a_valid_legacy_token_cache_is_ignored_and_left_in_place(repo: Path) -> None:
+    assert token_cache.refresh(repo).written
+    target = token_cache.cache_file(repo)
+    assert target is not None
+    legacy = repo / "cache" / "tokens.pickle"
+    legacy.parent.mkdir()
+    target.replace(legacy)
+    original = legacy.read_bytes()
+
+    assert token_cache.status(repo).state == "missing"
+    report = token_cache.refresh(repo)
+    assert report.written and report.refreshed == len(paths(repo))
+    assert legacy.read_bytes() == original
+    assert list(legacy.parent.iterdir()) == [legacy]
 
 
 def test_status_reports_missing_stale_and_current(repo: Path) -> None:

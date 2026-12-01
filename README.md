@@ -910,8 +910,7 @@ kb setup --print {instructions|allow-claude|allow-codex}
   is not an empty directory, and it refuses when `kb` cannot be found; both
   refusals come before anything is created. It writes the layout, with a
   `.gitkeep` in each empty directory, `.gitattributes` with
-  `* text=auto eol=lf`, `.gitignore` with `/cache/` (the token cache), and an
-  `AGENTS.md` policy stub. Then it runs
+  `* text=auto eol=lf`, and an `AGENTS.md` policy stub. Then it runs
   `git init -b main`, installs the hook, and makes one commit,
   `Initialize knowledge base content`. When the hook is refused or the commit
   fails, setup removes what it created, leaves the config unchanged, and exits
@@ -973,12 +972,22 @@ gather its facts reports why, and the other checks still run.
 | `hook` | kb installed it, and its `kb` runs `--version` | | the hook is absent or foreign, or its `kb` is missing |
 | `curation` | no unsettled batch | a batch is unsettled, or committed but not published | |
 | `sync` | the last exchange was within 60 minutes | the last run ended `dirty` or `error`, or the exchange is older | there is no record |
-| `cache` | the token cache in `cache/tokens.pickle` matches the evidence files, or the content root is not the top of its own Git worktree | the cache is missing or stale, or Git does not ignore it (add `/cache/` to `.gitignore`) | |
+| `cache` | the token cache matches the evidence files or caching is disabled | the cache is missing or stale | |
 | `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the Windows task is missing or disabled, or the platform is not checked | |
 | `capture` | `harvest_since` is set, the transcript roots are readable, and no ready transcript is older than 20 days | capture is disabled, a root is unreadable, or old ready transcripts exist | |
 | `instructions` | each host's global file has the canonical block, with or without its content policy line | a block is missing or differs | |
 | `skills` | both packaged skills at both host destinations match the package | a skill is missing, differs, or is unmanaged | |
 | `allow-rules` | each host has every working-agent rule for its available shell tools and no broader `kb` rule | a rule is missing, a broader rule exists, or a Codex rules file is a symbolic link | |
+
+`kb` stores `tokens.pickle` and `transcripts.pickle` under `$XDG_CACHE_HOME/kb/`
+when `XDG_CACHE_HOME` is an absolute path. The default is `~/.cache/kb/` on
+Unix-like systems and `%LOCALAPPDATA%\kb\cache\` on Windows. Each content
+worktree gets a subdirectory keyed by its resolved path. Caching requires a
+standalone Git worktree and a cache directory outside that worktree.
+
+`kb doctor` reports old `cache/tokens.pickle` and `cache/transcripts.pickle`
+files in the content repository as removable. `kb` leaves them in place and
+rebuilds the caches at the new location as needed.
 
 Decoded cache records are checked before reuse. Malformed fields make the cache
 stale and rebuild it from source files, even when its fingerprint and file stats

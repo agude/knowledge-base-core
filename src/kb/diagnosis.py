@@ -150,13 +150,10 @@ def sync_check(state: SyncState | None, problem: str | None, now: datetime) -> C
 def cache_check(cache: token_cache.CacheStatus) -> Check:
     """Where the token cache is, its size, and whether it matches the evidence files on disk."""
     if cache.state == "none":
-        return Check("cache", "pass", "not used: content is not a git worktree of its own")
-    if cache.state == "unignored":
         return Check(
             "cache",
-            "warn",
-            f"not written: git does not ignore {cache.path}",
-            "add the line `/cache/` to .gitignore in the content root and commit it",
+            "pass",
+            "not used: caching requires a standalone Git worktree and an external cache directory",
         )
     if cache.state == "missing":
         return Check("cache", "warn", f"missing: {cache.path}", "run kb sync")

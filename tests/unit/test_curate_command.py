@@ -362,8 +362,7 @@ def test_next_is_read_only_and_does_not_call_git_lock_or_network(
     monkeypatch.setattr(curate, "_read_batch", lambda *_args: batch)
 
     def unexpected_git(_root: Path, words: tuple[str, ...]) -> None:
-        # The token cache locates itself with these two probes, outside curate.
-        if words[:2] == ("rev-parse", "--show-toplevel") or words[:1] == ("check-ignore",):
+        if words == ("rev-parse", "--show-toplevel"):
             return
         unexpected()
 

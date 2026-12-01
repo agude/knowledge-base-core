@@ -38,6 +38,29 @@ def test_windows_without_localappdata_falls_back_under_home() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "xdg"), [("linux", "/xdg-cache"), (platform.WINDOWS, "C:/xdg-cache")]
+)
+def test_an_absolute_xdg_cache_home_takes_precedence(name: str, xdg: str) -> None:
+    environ = {"XDG_CACHE_HOME": xdg, "LOCALAPPDATA": "C:/local"}
+    assert platform.cache_directory(environ, name, HOME) == Path(xdg) / "kb"
+
+
+@pytest.mark.parametrize("xdg", ["", "relative"])
+def test_posix_cache_defaults_to_dot_cache(xdg: str) -> None:
+    assert platform.cache_directory({"XDG_CACHE_HOME": xdg}, "linux", HOME) == (
+        HOME / ".cache" / "kb"
+    )
+
+
+def test_windows_cache_uses_localappdata_or_the_local_home_directory() -> None:
+    environ = {"LOCALAPPDATA": "C:/local"}
+    assert platform.cache_directory(environ, platform.WINDOWS, HOME) == Path("C:/local/kb/cache")
+    assert platform.cache_directory({}, platform.WINDOWS, HOME) == (
+        HOME / "AppData" / "Local" / "kb" / "cache"
+    )
+
+
 @pytest.mark.parametrize("name", ["linux", "darwin", platform.WINDOWS])
 def test_an_absolute_goose_path_root_holds_the_sessions_on_every_platform(name: str) -> None:
     root = "C:/goose" if name == platform.WINDOWS else "/goose"

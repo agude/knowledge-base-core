@@ -8,8 +8,8 @@ A stored session keeps everything that harvest selection reads, and no message t
 Harvest reads the text again from the transcript for each session that it writes, so the secrets
 check sees all of the text before anything is written, and the cache file holds none of it.
 
-The cache is one pickle at cache/transcripts.pickle in the content worktree. It follows the token
-cache's rules: git must ignore it, so it is never committed, and it can be deleted at any time.
+The cache is one pickle, transcripts.pickle, beside the token cache in the local user cache.
+It can be deleted at any time.
 A cache that cannot be read, that was written by other kb code, or that holds an entry of the
 wrong shape is ignored and replaced. A write replaces the file atomically, so a reader never sees
 a partial file. Two runs that write at once can each drop the other's entries, and the next run

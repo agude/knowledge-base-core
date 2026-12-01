@@ -1,12 +1,11 @@
-"""The token cache: each evidence file's search tokens, kept in the content root's cache directory.
+"""The token cache: each evidence file's search tokens, kept in the local user cache.
 
 kb evidence and kb recall rank every evidence file on each query, and tokenizing the
 harvested transcripts takes most of the time. This module keeps the tokens of each file
 and reuses them while the file's bytes are unchanged.
 
-The cache is one pickle of the records in kb.entries. It lives in cache/ at the top of each
-worktree, which the content repository's .gitignore must ignore, so it is never committed or
-synced. It can be deleted at any time. An unreadable or stale cache is rebuilt.
+The cache is one pickle of the records in kb.entries. Each content worktree has its own
+directory in the local user cache. An unreadable or stale cache is rebuilt.
 Pickles must come from trusted local storage: validation after loading does not
 make unpickling untrusted bytes safe.
 """
@@ -14,7 +13,6 @@ make unpickling untrusted bytes safe.
 import hashlib
 import os
 import pickle
-import subprocess
 import sys
 import tempfile
 from collections.abc import Iterable, Iterator, Sequence
@@ -27,9 +25,9 @@ from typing import Literal
 
 from kb import addressing, chunks, corpus, evidence, git, lock, model, search
 from kb.entries import Entry, PartTokens
+from kb.platform import cache_directory
 
 FORMAT = 4
-CACHE_DIRECTORY = "cache"
 CACHE_FILE = "tokens.pickle"
 LOCK_FILE = "tokens.lock"
 EVIDENCE_DIRECTORIES = (
@@ -80,24 +78,22 @@ def refresh(root: Path) -> RefreshReport:
 class CacheStatus:
     """The cache file's state, read without tokenizing anything.
 
-    state is "none" when the content root is not the top of a git worktree of its own,
-    "unignored" when git does not ignore the cache file, "missing" when no cache file exists, "stale" when the file cannot be used or does not list the evidence files
-    as they are on disk, and "current" otherwise. entries and size describe the file.
+    state is "none" when caching is disabled, "missing" when no cache file exists, "stale"
+    when the file cannot be used or differs from the evidence files on disk, and "current"
+    otherwise. entries and size describe the file.
     """
 
     path: Path | None
     entries: int
     size: int
-    state: Literal["none", "unignored", "missing", "stale", "current"]
+    state: Literal["none", "missing", "stale", "current"]
 
 
 def status(root: Path) -> CacheStatus:
     """The state of the cache file. Compares names and stat fields only, never bytes."""
-    target, usable = _location(root, CACHE_FILE)
+    target = cache_file(root)
     if target is None:
         return CacheStatus(None, 0, 0, "none")
-    if not usable:
-        return CacheStatus(target, 0, 0, "unignored")
     try:
         size = target.stat().st_size
     except OSError:
@@ -131,39 +127,25 @@ def evidence_paths(root: Path) -> list[str]:
 
 
 def cache_file(root: Path, name: str = CACHE_FILE) -> Path | None:
-    """The cache file, cache/<name> at the top of root's worktree, when kb may write it.
+    """The local cache file keyed by the resolved content worktree path.
 
-    None when root is not the top of a git worktree of its own, or when git does not ignore
-    the cache file. A content root inside another repository, such as a fixture, gets no
-    cache, and an unignored cache is never written where a commit could pick it up.
+    A root inside another worktree, such as a fixture, gets no cache. A cache directory
+    inside the content worktree would be copied along with it, so kb skips caching there.
     """
-    target, usable = _location(root, name)
-    return target if usable else None
-
-
-def _location(root: Path, name: str) -> tuple[Path | None, bool]:
-    """The cache file's path, and whether git ignores it there.
-
-    The path is None when root is not the top of a git worktree of its own.
-    """
-    toplevel = _git(root, "rev-parse", "--show-toplevel")
-    if toplevel is None or toplevel.returncode != 0:
-        return None, False
-    lines = toplevel.stdout.splitlines()
-    if len(lines) != 1 or Path(lines[0]).resolve() != root.resolve():
-        return None, False
-    relative = f"{CACHE_DIRECTORY}/{name}"
-    ignored = _git(root, "check-ignore", "--quiet", "--", relative)
-    target = root.resolve() / CACHE_DIRECTORY / name
-    return target, ignored is not None and ignored.returncode == 0
-
-
-def _git(root: Path, *words: str) -> subprocess.CompletedProcess[str] | None:
-    """Run one read-only git command in root, or None when git cannot run."""
     try:
-        return git.run(root, *words)
-    except OSError:
+        toplevel = git.run(root, "rev-parse", "--show-toplevel")
+        if toplevel.returncode != 0:
+            return None
+        resolved = root.resolve()
+        lines = toplevel.stdout.splitlines()
+        if len(lines) != 1 or Path(lines[0]).resolve() != resolved:
+            return None
+
+        key = hashlib.sha256(os.fsencode(resolved)).hexdigest()
+        directory = (cache_directory(os.environ, sys.platform, Path.home()) / key).resolve()
+    except (OSError, RuntimeError):
         return None
+    return None if directory.is_relative_to(resolved) else directory / name
 
 
 def fingerprint(package: Traversable | None = None) -> str:
