@@ -154,7 +154,7 @@ def test_has_open_batch_uses_manifest_name_and_git_status(
     assert curate.has_open_batch(root) == expected
 
 
-def test_start_snapshots_selection_and_reports_related_stale_knowledge(
+def test_start_snapshots_selection_and_reports_open_questions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     first = _observation("Special topic", "2026-01-01")
@@ -164,16 +164,9 @@ def test_start_snapshots_selection_and_reports_related_stale_knowledge(
         tmp_path / "content",
         {"first.md": first, "skip.md": skipped, "large.md": oversized},
     )
-    article = root / "knowledge" / "topic.md"
-    article.write_text(
-        "---\ntitle: Special topic\nupdated: 2020-01-01\nverified: 2020-01-01\n"
-        "ttl: 1\n---\n# Special topic\n\nExisting fact.\n",
-        encoding="utf-8",
-        newline="",
-    )
     question = root / "questions" / "open" / "question.md"
     question.write_text("---\ntitle: Open question\ncontext: infra\n---\n\nQuestion.\n", newline="")
-    _commit_repo(root, "knowledge/topic.md", "questions/open/question.md")
+    _commit_repo(root, "questions/open/question.md")
     monkeypatch.setattr(
         dates,
         "now",
@@ -196,7 +189,6 @@ def test_start_snapshots_selection_and_reports_related_stale_knowledge(
     assert "Larger than budget: 1 observation(s)" in output
     assert "created date is invalid" in output
     assert "Open questions: 1" in output
-    assert "Related stale articles: 1" in output
     manifest_paths = list((root / "observations" / "batches").glob("*.json"))
     assert len(manifest_paths) == 1
     manifest = json.loads(manifest_paths[0].read_text(encoding="utf-8"))
@@ -308,25 +300,19 @@ def test_status_command_prints_the_report_returned_by_its_read_only_helpers(
     assert capsys.readouterr().out == "Status output.\n"
 
 
-def test_start_report_bounds_skipped_oversized_and_stale_lists() -> None:
+def test_start_report_bounds_skipped_and_oversized_lists() -> None:
     inputs = tuple(
         curation.PendingInput(f"item-{index}.md", b"x" * (index + 1), None) for index in range(10)
     )
     selected = curation.Selection(inputs[:1], inputs[1:], inputs[1:], inputs[0].size)
     document = model.parse("item.md", "Body.\n")
     entries = tuple(
-        curate.QueueEntry(item, None, ("created date is missing",), document) for item in inputs
+        curate.QueueEntry(item, ("created date is missing",), document) for item in inputs
     )
-    stale = tuple(
-        curate.StaleArticle(f"knowledge/{index}.md", "stale, verified 2020-01-01")
-        for index in range(9)
-    )
-
-    report = curate._start_report(RUN, 10, 10, selected, entries, 2, stale)
+    report = curate._start_report(RUN, 10, 10, selected, entries, 2)
 
     assert "... 1 more skipped(s)" in report
     assert "... 1 more larger-than-budget(s)" in report
-    assert "... 1 more stale article(s)" in report
     assert report.count("Metadata warning:") == 10
 
 
@@ -373,7 +359,7 @@ def test_next_is_read_only_and_does_not_call_git_lock_or_network(
     root = _make_repo(tmp_path / "content", {filename: content})
     article = root / "knowledge" / "context.md"
     article.write_text(
-        "---\ntitle: A focused synthetic title\nverified: 2026-10-20\n---\n"
+        "---\ntitle: A focused synthetic title\n---\n"
         "# A focused synthetic title\n\nA matching fact.\n",
         encoding="utf-8",
         newline="",

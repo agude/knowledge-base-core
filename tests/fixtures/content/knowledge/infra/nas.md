@@ -1,7 +1,6 @@
 ---
 title: "NAS"
-verified: 2026-08-16
-ttl: domain
+updated: 2026-10-15
 aliases:
   - "storage server"
   - "file server"

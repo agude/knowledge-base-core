@@ -89,17 +89,9 @@ counted by hand.
 
 Completion adds the archive locator to each destination's `sources`; do not
 add it yourself. A commit hook sets `updated` to today's UTC date on staged
-articles when needed. Editing does not verify a fact and never changes
-`verified`. When `kb edit` notes that an edited article has no `ttl`, set one
-with `kb edit ttl ARTICLE TTL`, choosing the period that fits how quickly its
-facts change.
-
-Use `kb verify ARTICLE` only after checking the article against current
-evidence. A valid `ttl` is required. If the article has no valid `ttl`, supply
-`--ttl` with `people`, `status`, `process`, `domain`, or a positive day count
-up to 1,000,000. `kb verify` refuses an article with section-level `verified`
-metadata; use `kb edit ttl` there. `kb lint` checks article structure,
-metadata, and local references before the batch is published.
+articles when needed. `kb lint` checks article structure, metadata, and local
+references before publication. Legacy `ttl` and `verified` fields produce
+deprecation warnings.
 
 Settle each item with exactly one outcome:
 
@@ -131,14 +123,12 @@ Resolve an open question with `kb resolve QUESTION --answer TEXT
 when the question no longer applies. `kb curate finish` commits question
 moves made during the open batch. The resolve output names the run to finish.
 Outside an open batch, `kb resolve` commits the move itself and requires any
-destination article to exist in HEAD with no uncommitted changes. Do not mark
-an article verified just because it was edited or because the observation says
-it is true.
+destination article to exist in HEAD with no uncommitted changes.
 
 ## Finish and publish
 
 After every selected item is completed, deferred, or dropped, review `status`,
-run `kb lint --require-ttl` on changed articles, and finish the batch:
+run `kb lint` on changed articles, and finish the batch:
 
 ```sh
 kb curate status RUN

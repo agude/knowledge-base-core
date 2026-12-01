@@ -1,7 +1,6 @@
 ---
 title: "Operations"
-verified: 2026-10-01
-ttl: domain
+updated: 2026-10-01
 ---
 
 # Operations

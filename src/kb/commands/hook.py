@@ -1,8 +1,8 @@
 """kb hook: the Git hook entry point for the content repository.
 
 The pre-commit hook validates the staged articles, refuses staging that the hook cannot
-validate, and stamps `updated` after validation passes. It never changes `verified` or
-`ttl`. It takes no writer lock: every command that commits already holds it.
+validate, and stamps `updated` after validation passes. Commands that commit already
+hold the writer lock.
 """
 
 import os

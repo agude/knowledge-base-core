@@ -1,7 +1,6 @@
 ---
 title: "Shelf counts"
-verified: 2026-10-21
-ttl: status
+updated: 2026-10-21
 ---
 
 # Shelf counts

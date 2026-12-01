@@ -5,7 +5,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from kb import args, corpus, freshness, locators
+from kb import args, corpus, locators
 from kb.args import Spec
 from kb.context import Context, load
 from kb.errors import KbError
@@ -17,7 +17,7 @@ SPEC = Spec(
     usage="read LOCATOR... [--sources]",
     summary=(
         "Print the text each LOCATOR names, with a header line for each: locator, heading,\n"
-        "freshness, and sources. PATH alone prints the file's outline and its top prose.\n"
+        "updated or synced date, and sources. PATH alone prints the file's outline and its top prose.\n"
         "--sources prints the sources of each locator instead."
     ),
     switches=frozenset({"--sources"}),
@@ -48,7 +48,7 @@ def render(context: Context, word: str, sources_only: bool) -> str:
     relpath = _file(context, locator.path)
     document = corpus.read_document(context.root, relpath)
     if locator.fragment is None:
-        return _whole_file(context, document, relpath, sources_only)
+        return _whole_file(document, relpath, sources_only)
     selection = locators.select(document, locator.fragment)
     if selection is None:
         raise KbError(_missing(document, relpath, locator.fragment))
@@ -56,7 +56,7 @@ def render(context: Context, word: str, sources_only: bool) -> str:
         return _lines(ArticleMeta.read(document, selection.section).sources)
     name = f"{relpath}#{locator.fragment}"
     heading = selection.heading or locators.display_title(document)
-    head = _header(context, document, name, heading, selection.section)
+    head = _header(document, name, heading, selection.section)
     return locators.block(head, selection.lines)
 
 
@@ -69,10 +69,10 @@ def _file(context: Context, path: str) -> str:
     return relpath
 
 
-def _whole_file(context: Context, document: Document, relpath: str, sources_only: bool) -> str:
+def _whole_file(document: Document, relpath: str, sources_only: bool) -> str:
     if sources_only:
         return _lines(ArticleMeta.read(document).sources)
-    head = _header(context, document, relpath, locators.display_title(document), None)
+    head = _header(document, relpath, locators.display_title(document), None)
     body = locators.outline(document)
     top = document.top_lines()
     if body and top:
@@ -82,7 +82,6 @@ def _whole_file(context: Context, document: Document, relpath: str, sources_only
 
 
 def _header(
-    context: Context,
     document: Document,
     name: str,
     heading: str,
@@ -90,9 +89,7 @@ def _header(
 ) -> str:
     if not corpus.is_curated(document.path):
         return locators.header(name, heading, None, None)
-    status = freshness.status(document, section, context.today)
-    sources = ArticleMeta.read(document, section).sources
-    return locators.header(name, heading, status, len(sources))
+    return locators.article_header(document, name, heading, section)
 
 
 def _lines(items: Sequence[str]) -> str:

@@ -70,8 +70,7 @@ def test_block_lists_hold_plain_double_and_single_quoted_items() -> None:
 
 def test_quoted_scalars_are_read_as_their_values() -> None:
     document = load("knowledge/rules/frontmatter-block-lists.md")
-    assert document.scalar("verified") == "2026-10-20"
-    assert document.scalar("ttl") == "people"
+    assert document.scalar("updated") == "2026-10-20"
 
 
 def test_inline_brackets_are_a_plain_scalar_not_a_list() -> None:
@@ -238,20 +237,20 @@ def test_metadata_is_read_at_each_position_in_the_corpus() -> None:
     document = load("knowledge/rules/section-metadata.md")
     expected = {
         "1": {
-            "verified": "2026-08-01",
-            "ttl": "process",
+            "effective": "2026-08-01",
+            "status": "current",
             "sources": (
                 "observations/archived/20260412T101500-a1b2c3d4.md, "
                 "observations/archived/20260903T120000-c3d4e5f6.md"
             ),
         },
-        "1.1": {"ttl": "people"},
-        "2": {"verified": "2026-07-01"},
-        "3": {"verified": "2026-05-05", "ttl": "status"},
+        "1.1": {"status": "current"},
+        "2": {"effective": "2026-07-01"},
+        "3": {"effective": "2026-05-05", "status": "current"},
         "4": {},
         "5": {},
         "6": {},
-        "7": {"verified": "2026-04-04", "ttl": "process"},
+        "7": {"effective": "2026-04-04", "status": "current"},
     }
     for key, meta in expected.items():
         section = document.section(key)
@@ -262,16 +261,14 @@ def test_metadata_is_read_at_each_position_in_the_corpus() -> None:
 def test_an_h3_inherits_from_its_h2_and_a_section_inherits_from_the_article() -> None:
     document = load("knowledge/rules/section-metadata.md")
     sub = document.section("1.1")
-    assert document.scalar("verified", sub) == "2026-08-01"
-    assert document.scalar("ttl", sub) == "people"
+    assert document.scalar("effective", sub) == "2026-08-01"
+    assert document.scalar("status", sub) == "current"
     assert document.items("sources", document.section("1")) == (
         "observations/archived/20260412T101500-a1b2c3d4.md",
         "observations/archived/20260903T120000-c3d4e5f6.md",
     )
     plain = document.section("4")
-    assert document.scalar("verified", plain) == "2026-09-01"
-    assert document.scalar("ttl", plain) == "domain"
-    assert document.scalar("conflict") == "unresolved"
+    assert document.scalar("conflict", plain) == "unresolved"
     assert document.items("sources", plain) == ()
 
 
@@ -283,71 +280,75 @@ def test_a_section_sources_override_the_article_with_an_empty_list() -> None:
 
 
 def test_a_comment_after_a_blank_line_and_with_leading_spaces_is_valid() -> None:
-    section = parse("## A\n\n   <!-- kb-section: ttl=people -->\n").section("1")
+    section = parse("## A\n\n   <!-- kb-section: status=current -->\n").section("1")
     assert section is not None
-    assert dict(section.meta) == {"ttl": "people"}
+    assert dict(section.meta) == {"status": "current"}
 
 
 def test_the_first_occurrence_of_a_metadata_key_wins() -> None:
-    section = parse("## A\n<!-- kb-section: ttl=people; ttl=domain -->\n").section("1")
+    section = parse("## A\n<!-- kb-section: status=current; status=superseded -->\n").section("1")
     assert section is not None
-    assert dict(section.meta) == {"ttl": "people"}
+    assert dict(section.meta) == {"status": "current"}
 
 
 def test_a_comment_before_the_first_h2_is_ignored() -> None:
-    section = parse("# Title\n<!-- kb-section: ttl=people -->\n## A\n").section("1")
+    section = parse("# Title\n<!-- kb-section: status=current -->\n## A\n").section("1")
     assert section is not None
     assert dict(section.meta) == {}
 
 
 def test_a_comment_after_body_text_or_a_level_four_heading_is_ignored() -> None:
-    assert dict(parse("## A\n#### x\n<!-- kb-section: ttl=people -->\n").section("1").meta) == {}  # type: ignore[union-attr]
-    assert dict(parse("## A\nText.\n<!-- kb-section: ttl=people -->\n").section("1").meta) == {}  # type: ignore[union-attr]
+    for intervening_line in ("#### x", "Text."):
+        section = parse(f"## A\n{intervening_line}\n<!-- kb-section: status=current -->\n").section(
+            "1"
+        )
+        assert section is not None
+        assert dict(section.meta) == {}
 
 
 def test_an_unclosed_comment_is_ignored() -> None:
-    section = parse("## A\n<!-- kb-section: verified=2026-01-01\nText\n").section("1")
+    section = parse("## A\n<!-- kb-section: effective=2026-01-01\nText\n").section("1")
     assert section is not None
     assert dict(section.meta) == {}
 
 
 def test_a_comment_with_text_after_its_close_is_ignored() -> None:
-    section = parse("## A\n<!-- kb-section: ttl=people --> trailing\n").section("1")
+    section = parse("## A\n<!-- kb-section: status=current --> trailing\n").section("1")
     assert section is not None
     assert dict(section.meta) == {}
 
 
 def test_a_comment_after_an_h3_applies_to_the_h3_only() -> None:
-    document = parse("## A\n### B\n<!-- kb-section: ttl=people -->\n")
-    assert dict(document.section("1.1").meta) == {"ttl": "people"}  # type: ignore[union-attr]
+    document = parse("## A\n### B\n<!-- kb-section: status=current -->\n")
+    assert dict(document.section("1.1").meta) == {"status": "current"}  # type: ignore[union-attr]
     assert dict(document.section("1").meta) == {}  # type: ignore[union-attr]
 
 
 def test_a_comment_inside_a_fence_is_not_metadata() -> None:
-    section = parse("## A\n```\n<!-- kb-section: ttl=people -->\n```\n").section("1")
+    section = parse("## A\n```\n<!-- kb-section: status=current -->\n```\n").section("1")
     assert section is not None
     assert dict(section.meta) == {}
 
 
 def test_a_fence_right_after_a_heading_blocks_the_comment_search() -> None:
-    section = parse("## A\n```\n```\n<!-- kb-section: ttl=people -->\n").section("1")
+    section = parse("## A\n```\n```\n<!-- kb-section: status=current -->\n").section("1")
     assert section is not None
     assert dict(section.meta) == {}
 
 
 def test_a_comment_after_a_heading_without_blank_lines_is_read() -> None:
-    section = parse("## A\n<!-- kb-section: ttl=people;\n     verified=2026-01-01 -->\n").section(
-        "1"
-    )
+    section = parse(
+        "## A\n<!-- kb-section: status=current;\n     effective=2026-01-01 -->\n"
+    ).section("1")
     assert section is not None
-    assert dict(section.meta) == {"ttl": "people", "verified": "2026-01-01"}
+    assert dict(section.meta) == {"status": "current", "effective": "2026-01-01"}
 
 
 def test_unknown_keys_and_entries_without_equals_are_ignored() -> None:
     document = load("knowledge/rules/section-metadata.md")
     section = document.section("7")
     assert section is not None
-    assert dict(section.meta) == {"verified": "2026-04-04", "ttl": "process"}
+    assert dict(section.meta) == {"effective": "2026-04-04", "status": "current"}
 
 
 def test_a_section_at_the_end_of_the_file_runs_to_its_last_line() -> None:
@@ -375,7 +376,7 @@ def test_scalar_ignores_a_list_value() -> None:
 
 def test_a_missing_field_is_none_or_empty() -> None:
     document = parse("## A\n")
-    assert document.scalar("verified") is None
+    assert document.scalar("effective") is None
     assert document.items("aliases") == ()
     assert document.items("sources", document.section("1")) == ()
 
@@ -391,7 +392,7 @@ def test_prose_leaves_out_headings_and_valid_metadata_comments() -> None:
     prose = [line for line in document.prose(section.start, section.end) if line]
     assert prose == [
         "Text after the valid comment.",
-        "This H3 takes verified from its H2 and ttl from its own comment.",
+        "This H3 takes sources from its H2 and status from its own comment.",
     ]
 
 
@@ -400,12 +401,12 @@ def test_invalid_metadata_comments_stay_as_prose() -> None:
     section = document.section("5")
     assert section is not None
     assert document.prose(section.start, section.end) == (
-        "<!-- kb-section: verified=2026-06-01 --> trailing prose",
+        "<!-- kb-section: effective=2026-06-01 --> trailing prose",
     )
 
 
 def test_heading_and_comment_line_sets_are_recorded() -> None:
-    document = parse("## A\n<!-- kb-section: ttl=people;\n   verified=2026-01-01 -->\nText\n")
+    document = parse("## A\n<!-- kb-section: status=current;\n   effective=2026-01-01 -->\nText\n")
     assert document.heading_lines == frozenset({0})
     assert document.comment_lines == frozenset({1, 2})
 
@@ -458,40 +459,40 @@ def test_unclosed_fence_records_its_opening_line() -> None:
 def test_metadata_comments_keep_spans_entries_and_syntax_diagnostics() -> None:
     document = parse(
         "# Title\n"
-        "<!-- kb-section: ttl=people -->\n"
+        "<!-- kb-section: status=current -->\n"
         "\n"
         "## Section\n"
-        "  <!-- kb-section: verified=2026-01-01; ttl=bad; "
-        "verified=2026-02-01; colour=blue; malformed -->\n"
+        "  <!-- kb-section: effective=2026-01-01; status=bad; "
+        "effective=2026-02-01; colour=blue; malformed -->\n"
     )
 
     section = document.section("1")
     assert section is not None
-    assert dict(section.meta) == {"verified": "2026-01-01", "ttl": "bad"}
+    assert dict(section.meta) == {"effective": "2026-01-01", "status": "bad"}
     assert section.metadata_comment is document.metadata_comments[1]
     assert section.metadata_comment.span == LineSpan(4, 5)
     assert section.metadata_comment.section_key == "1"
     assert [entry.name for entry in section.metadata_comment.entries] == [
-        "verified",
-        "ttl",
-        "verified",
+        "effective",
+        "status",
+        "effective",
         "colour",
     ]
     messages = [diagnostic.message for diagnostic in document.metadata_diagnostics]
     assert messages == [
         "section metadata appears before the first section",
-        "conflicting values for field 'verified'",
+        "conflicting values for field 'effective'",
         "unknown field 'colour'",
         "malformed field 'malformed'",
     ]
 
 
 def test_multiline_metadata_diagnostics_point_to_the_entry_line() -> None:
-    document = parse("## Section\n<!-- kb-section: verified=2026-01-01;\n    ttl: bad -->\n")
+    document = parse("## Section\n<!-- kb-section: effective=2026-01-01;\n    status: bad -->\n")
 
     assert [
         (diagnostic.line_index, diagnostic.message) for diagnostic in document.metadata_diagnostics
-    ] == [(2, "malformed field 'ttl: bad'")]
+    ] == [(2, "malformed field 'status: bad'")]
 
 
 def test_misplaced_trailing_and_unclosed_metadata_are_diagnosed() -> None:
@@ -499,11 +500,11 @@ def test_misplaced_trailing_and_unclosed_metadata_are_diagnosed() -> None:
         "# Title\n"
         "## One\n"
         "Body text.\n"
-        "<!-- kb-section: ttl=people -->\n"
+        "<!-- kb-section: status=current -->\n"
         "## Two\n"
-        "<!-- kb-section: ttl=people --> trailing\n"
+        "<!-- kb-section: status=current --> trailing\n"
         "## Three\n"
-        "<!-- kb-section: verified=2026-01-01\n"
+        "<!-- kb-section: effective=2026-01-01\n"
     )
 
     messages = [diagnostic.message for diagnostic in document.metadata_diagnostics]
@@ -515,7 +516,7 @@ def test_misplaced_trailing_and_unclosed_metadata_are_diagnosed() -> None:
 
 
 def test_metadata_examples_inside_fences_are_not_diagnosed() -> None:
-    document = parse("## Example\n```markdown\n<!-- kb-section: ttl=people -->\n```\n")
+    document = parse("## Example\n```markdown\n<!-- kb-section: status=current -->\n```\n")
 
     assert document.metadata_comments == ()
     assert document.metadata_diagnostics == ()
@@ -523,15 +524,15 @@ def test_metadata_examples_inside_fences_are_not_diagnosed() -> None:
 
 def test_unclosed_comment_does_not_hide_later_section_metadata() -> None:
     document = parse(
-        "---\nverified: 2026-10-27\nttl: people\n---\n# Example\n"
-        "<!-- kb-section: ttl=domain\n"
-        "## Section\n<!-- kb-section: verified=2026-01-01 -->\nClaim.\n"
+        "---\neffective: 2026-10-27\nstatus: people\n---\n# Example\n"
+        "<!-- kb-section: status=superseded\n"
+        "## Section\n<!-- kb-section: effective=2026-01-01 -->\nClaim.\n"
     )
 
     section = document.section("1")
     assert section is not None
-    assert section.meta == {"verified": "2026-01-01"}
-    assert document.scalar("verified", section) == "2026-01-01"
+    assert section.meta == {"effective": "2026-01-01"}
+    assert document.scalar("effective", section) == "2026-01-01"
     assert any(
         diagnostic.message == "section metadata appears before the first section"
         for diagnostic in document.metadata_diagnostics

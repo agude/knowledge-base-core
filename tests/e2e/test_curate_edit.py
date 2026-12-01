@@ -8,10 +8,10 @@ from .harness import Kb, run_git
 
 RUN_RE = re.compile(r"Created batch: ([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\n")
 ARTICLE = (
-    "---\ntitle: Workflow\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n"
+    "---\ntitle: Workflow\nupdated: 2026-10-20\n"
     "sources:\n  - observations/archived/older.md\n---\n\n# Workflow\n\n"
     "## First\n\nFirst fact.\n\n## Second\n\n"
-    "<!-- kb-section: verified=2026-10-01; sources=observations/archived/older.md -->\n\n"
+    "<!-- kb-section: sources=observations/archived/older.md -->\n\n"
     "Second fact.\n"
 )
 
@@ -81,7 +81,7 @@ def test_complete_cites_the_archive_in_front_matter_or_section_sources(git_kb: K
         text
     )
     assert "sources=observations/archived/older.md, observations/archived/section.md -->" in text
-    linted = git_kb("lint", "--require-ttl", "knowledge/workflow.md")
+    linted = git_kb("lint", "knowledge/workflow.md")
     assert linted.returncode == 0, linted.stdout + linted.stderr
 
 

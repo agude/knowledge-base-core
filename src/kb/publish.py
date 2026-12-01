@@ -140,8 +140,8 @@ def validate(
 ) -> Verdict:
     """Lint every article against the selected snapshot (the worktree by default).
 
-    Changed articles are linted with a required TTL and must decode as UTF-8. Every
-    article's references are checked, so a removed target is found wherever it is cited.
+    Changed articles must decode as UTF-8. References are checked across all articles
+    to find every citation to a removed target.
     """
     changed = frozenset(changed_articles(changes))
     vanished = vanished_paths(changes)
@@ -160,7 +160,7 @@ def validate(
                 raw.decode("utf-8")
             except UnicodeDecodeError:
                 findings.append(lint.Finding(relpath, 1, "error", "article is not valid UTF-8"))
-        findings.extend(lint.check_document(documents[relpath], require_ttl=relpath in changed))
+        findings.extend(lint.check_document(documents[relpath]))
     for relpath in list(documents):
         findings.extend(
             lint.reference_findings(root, documents[relpath], documents, content=content)
@@ -190,7 +190,7 @@ def _invalid_references(root: Path, content: snapshot.Content) -> frozenset[tupl
 def render_message(run_id: str, batch: curation.Batch, changes: Iterable[Change]) -> str:
     """The finishing commit's message, rendered from the manifest and the publication set.
 
-    Lists are complete. Verified dates are neither stamped nor summarized here.
+    Lists are complete.
     """
     listed = sorted(changes, key=lambda change: change.path)
     complete = [member for member in batch.members if member.status == "complete"]

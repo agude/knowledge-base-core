@@ -35,7 +35,7 @@ def test_depth_three_adds_h3_sections_indented_under_their_h2(kb: Kb) -> None:
     assert result.stdout == (
         "knowledge/rules/section-metadata.md | Section Metadata\n"
         "  knowledge/rules/section-metadata.md#1 | Valid override\n"
-        "    knowledge/rules/section-metadata.md#1.1 | Inherits the parent's verified date\n"
+        "    knowledge/rules/section-metadata.md#1.1 | Inherits the parent's sources\n"
         "  knowledge/rules/section-metadata.md#2 | Blank lines before the comment\n"
         "  knowledge/rules/section-metadata.md#3 | Multi-line comment\n"
         "  knowledge/rules/section-metadata.md#4 | Comment after body text\n"

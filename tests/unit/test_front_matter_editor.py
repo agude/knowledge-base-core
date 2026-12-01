@@ -9,8 +9,7 @@ def test_replacing_a_scalar_changes_only_its_line_and_reparses() -> None:
     original = (
         "---\n"
         'title: "Quoted \\"title\\""\n'
-        "updated: 2026-10-19\n"
-        'verified: "2026-10-01"\n'
+        'updated: "2026-10-01"\n'
         "aliases:\n"
         "  - first\n"
         "  - second\n"
@@ -18,28 +17,30 @@ def test_replacing_a_scalar_changes_only_its_line_and_reparses() -> None:
         "# Title\n"
     )
 
-    result = edit_front_matter(original, "verified", "2026-10-20")
+    result = edit_front_matter(original, "updated", "2026-10-20")
 
-    assert result == original.replace('verified: "2026-10-01"', "verified: 2026-10-20")
-    assert parse("test.md", result).scalar("verified") == "2026-10-20"
+    assert result == original.replace('updated: "2026-10-01"', "updated: 2026-10-20")
+    assert parse("test.md", result).scalar("updated") == "2026-10-20"
 
 
 def test_inserting_after_a_named_field_adds_one_line() -> None:
-    original = "---\ntitle: Example\nverified: 2026-10-20\n---\n# Example\n"
+    original = "---\ntitle: Example\nupdated: 2026-10-20\n---\n# Example\n"
 
-    result = edit_front_matter(original, "ttl", "domain", after="verified")
+    result = edit_front_matter(original, "conflict", "unresolved", after="updated")
 
-    assert result == "---\ntitle: Example\nverified: 2026-10-20\nttl: domain\n---\n# Example\n"
-    assert parse("test.md", result).scalar("ttl") == "domain"
+    assert (
+        result == "---\ntitle: Example\nupdated: 2026-10-20\nconflict: unresolved\n---\n# Example\n"
+    )
+    assert parse("test.md", result).scalar("conflict") == "unresolved"
 
 
 def test_inserting_at_the_end_goes_before_the_closing_delimiter() -> None:
     original = "---\ntitle: Example\n\n---\n# Example"
 
-    result = edit_front_matter(original, "verified", "2026-10-20")
+    result = edit_front_matter(original, "updated", "2026-10-20")
 
-    assert result == "---\ntitle: Example\n\nverified: 2026-10-20\n---\n# Example"
-    assert parse("test.md", result).scalar("verified") == "2026-10-20"
+    assert result == "---\ntitle: Example\n\nupdated: 2026-10-20\n---\n# Example"
+    assert parse("test.md", result).scalar("updated") == "2026-10-20"
 
 
 def test_replacement_quotes_a_scalar_without_changing_its_value() -> None:
@@ -60,53 +61,53 @@ def test_replacement_quotes_a_scalar_without_changing_its_value() -> None:
 
 def test_crlf_and_quoted_values_are_preserved_when_inserting() -> None:
     original = (
-        '---\r\ntitle: "Quoted title"\r\nverified: 2026-10-20\r\n'
+        '---\r\ntitle: "Quoted title"\r\nupdated: 2026-10-20\r\n'
         'aliases:\r\n  - "quoted alias"\r\n---\r\n# Title\r\n'
     )
 
-    result = edit_front_matter(original, "ttl", "people", after="verified")
+    result = edit_front_matter(original, "conflict", "unresolved", after="updated")
 
     assert result == (
-        '---\r\ntitle: "Quoted title"\r\nverified: 2026-10-20\r\n'
-        'ttl: people\r\naliases:\r\n  - "quoted alias"\r\n---\r\n# Title\r\n'
+        '---\r\ntitle: "Quoted title"\r\nupdated: 2026-10-20\r\n'
+        'conflict: unresolved\r\naliases:\r\n  - "quoted alias"\r\n---\r\n# Title\r\n'
     )
     document = parse("test.md", result)
-    assert document.scalar("ttl") == "people"
+    assert document.scalar("conflict") == "unresolved"
     assert all("\r" not in line for line in document.lines)
 
 
 @pytest.mark.parametrize(
     ("text", "name", "after", "message"),
     [
-        ("# Title\n", "verified", None, "front matter is missing"),
-        ("---\ntitle: Example\n", "verified", None, "front matter is unclosed"),
+        ("# Title\n", "updated", None, "front matter is missing"),
+        ("---\ntitle: Example\n", "updated", None, "front matter is unclosed"),
         (
-            "---\nttl: domain\nttl: status\n---\n",
-            "ttl",
+            "---\nconflict: unresolved\nconflict: resolved\n---\n",
+            "conflict",
             None,
-            "front matter field is duplicated: ttl",
+            "front matter field is duplicated: conflict",
         ),
         (
-            "---\nttl:\n  - domain\n---\n",
-            "ttl",
+            "---\nconflict:\n  - unresolved\n---\n",
+            "conflict",
             None,
-            "front matter field is a block list: ttl",
+            "front matter field is a block list: conflict",
         ),
         (
             "---\ntitle: Example\ntitle: Second\n---\n",
-            "verified",
+            "updated",
             "title",
             "insertion anchor is duplicated: title",
         ),
         (
             "---\ntitle: Example\n---\n",
-            "verified",
+            "updated",
             "missing",
             "insertion anchor is missing: missing",
         ),
         (
             "---\naliases:\n  - one\n---\n",
-            "verified",
+            "updated",
             "aliases",
             "insertion anchor is a block list: aliases",
         ),
@@ -125,4 +126,4 @@ def test_a_field_name_or_value_cannot_inject_another_line() -> None:
     with pytest.raises(FrontMatterEditError, match="invalid field name"):
         edit_front_matter(text, "bad name", "value")
     with pytest.raises(FrontMatterEditError, match="must be a single line"):
-        edit_front_matter(text, "verified", "2026-10-20\nextra: field")
+        edit_front_matter(text, "updated", "2026-10-20\nextra: field")

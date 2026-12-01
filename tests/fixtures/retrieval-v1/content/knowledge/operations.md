@@ -1,7 +1,6 @@
 ---
 title: "Synthetic Operations Runbook"
-verified: 2026-09-01
-ttl: process
+updated: 2026-09-01
 ---
 
 # Synthetic Operations Runbook

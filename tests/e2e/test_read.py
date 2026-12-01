@@ -17,19 +17,19 @@ ADDRESSABLE_SOURCE = (
 )
 
 POWER_LOSS = (
-    "knowledge/infra/nas.md#2 | Power loss | fresh, verified 2026-08-16 | 1 source\n"
+    "knowledge/infra/nas.md#2 | Power loss | updated 2026-10-15 | 1 source\n"
     "## Power loss\n"
     "\n"
     "After a power loss, check the disks before starting Plex.\n"
 )
 TRANSCODING = (
-    "knowledge/infra/plex.md#2 | Transcoding | fresh, verified 2026-10-01 | 1 source\n"
+    "knowledge/infra/plex.md#2 | Transcoding | updated 2026-10-01 | 1 source\n"
     "## Transcoding\n"
     "\n"
     "Transcoding uses a cache under /var/cache/plex.\n"
 )
 PLEX_FILE = (
-    "knowledge/infra/plex.md | Plex | fresh, verified 2026-10-01 | 1 source\n"
+    "knowledge/infra/plex.md | Plex | updated 2026-10-01 | 1 source\n"
     "knowledge/infra/plex.md#title | Plex\n"
     "knowledge/infra/plex.md#1 | Library paths\n"
     "knowledge/infra/plex.md#2 | Transcoding\n"
@@ -39,7 +39,7 @@ PLEX_FILE = (
     "Plex serves the media library from the NAS.\n"
 )
 SECTIONS_FILE = (
-    "knowledge/rules/sections-structure.md | Section Structure | fresh, verified 2026-10-20 "
+    "knowledge/rules/sections-structure.md | Section Structure | updated 2026-10-20 "
     "| 0 sources\n"
     "knowledge/rules/sections-structure.md#title | Section Structure\n"
     "knowledge/rules/sections-structure.md#1 | First section\n"
@@ -54,39 +54,18 @@ SECTIONS_FILE = (
     "\n"
     "This H3 belongs to the top prose, so it has no number.\n"
 )
-SECTION_STATUS = [
-    ("#1", "Valid override", "stale, verified 2026-08-01 (ttl 60), conflict", "2 sources"),
-    (
-        "#1.1",
-        "Inherits the parent's verified date",
-        "stale, verified 2026-08-01 (ttl 14), conflict",
-        "2 sources",
-    ),
-    ("#2", "Blank lines before the comment", "fresh, verified 2026-07-01, conflict", "0 sources"),
-    ("#3", "Multi-line comment", "stale, verified 2026-05-05 (ttl 14), conflict", "0 sources"),
-    ("#4", "Comment after body text", "fresh, verified 2026-09-01, conflict", "0 sources"),
-    ("#5", "Comment with trailing text", "fresh, verified 2026-09-01, conflict", "0 sources"),
-    ("#6", "Comment inside a fence", "fresh, verified 2026-09-01, conflict", "0 sources"),
-    (
-        "#7",
-        "Unknown keys and bad pairs",
-        "stale, verified 2026-04-04 (ttl 60), conflict",
-        "0 sources",
-    ),
-]
-TTL_FORMS = [
-    ("ttl-people.md", "TTL people", "stale, verified 2026-10-01 (ttl 14)"),
-    ("ttl-status.md", "TTL status", "fresh, verified 2026-10-20"),
-    ("ttl-process.md", "TTL process", "stale, verified 2026-08-01 (ttl 60)"),
-    ("ttl-domain.md", "TTL domain", "fresh, verified 2026-08-01"),
-    ("ttl-number.md", "TTL number", "stale, verified 2026-09-01 (ttl 30)"),
-    ("ttl-quoted-number.md", "TTL quoted number", "fresh, verified 2026-09-01"),
-    ("ttl-unknown.md", "TTL unknown name", "fresh, verified 2026-09-01"),
-    ("ttl-oversized.md", "TTL oversized", "invalid"),
-    ("ttl-missing.md", "TTL missing", "stale, verified 2026-08-20 (ttl 60)"),
-    ("invalid-date.md", "Invalid date", "invalid"),
-    ("no-date.md", "No date", "unknown"),
-]
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "status"),
+    [("invalid-date.md", "Invalid date", "invalid"), ("no-date.md", "No date", "unknown")],
+)
+def test_missing_or_invalid_updated_date(kb: Kb, name: str, title: str, status: str) -> None:
+    result = kb("read", f"knowledge/rules/{name}")
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[0] == (
+        f"knowledge/rules/{name} | {title} | {status} | 0 sources"
+    )
 
 
 def test_section_prints_header_and_body(kb: Kb) -> None:
@@ -96,12 +75,21 @@ def test_section_prints_header_and_body(kb: Kb) -> None:
     assert result.stdout == POWER_LOSS
 
 
-def test_stale_section_uses_its_own_verified_date_and_ttl(kb: Kb) -> None:
-    result = kb("read", "knowledge/infra/plex.md#1")
-    assert result.returncode == 0
-    assert result.stdout.splitlines()[0] == (
-        "knowledge/infra/plex.md#1 | Library paths | stale, verified 2026-05-01 (ttl 60) | 1 source"
+def test_read_and_recall_show_article_updated_date_with_conflict(kb: Kb) -> None:
+    article = "knowledge/legacy.md"
+    (kb.content / article).write_text(
+        "---\ntitle: Legacy\nupdated: 2026-11-30\nverified: 2020-01-01\nttl: domain\n"
+        "conflict: unresolved\n---\n# Legacy\n\n"
+        "## Lantern wiring\n<!-- kb-section: verified=2021-01-01; ttl=1 -->\n\n"
+        "The lantern wiring uses copper.\n",
+        encoding="utf-8",
     )
+    expected = f"{article}#1 | Lantern wiring | updated 2026-11-30, conflict | 0 sources"
+
+    for command in (("read", f"{article}#1"), ("recall", "lantern wiring", "--no-sessions")):
+        result = kb(*command)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[0] == expected
 
 
 def test_file_prints_outline_then_top_prose(kb: Kb) -> None:
@@ -128,14 +116,14 @@ def test_several_locators_are_separated_by_a_blank_line(kb: Kb) -> None:
 def test_title_locator_prints_the_title(kb: Kb) -> None:
     result = kb("read", "knowledge/infra/nas.md#title")
     assert result.stdout == (
-        "knowledge/infra/nas.md#title | NAS | fresh, verified 2026-08-16 | 1 source\nNAS\n"
+        "knowledge/infra/nas.md#title | NAS | updated 2026-10-15 | 1 source\nNAS\n"
     )
 
 
 def test_top_locator_prints_prose_before_the_first_h2(kb: Kb) -> None:
     result = kb("read", "knowledge/infra/nas.md#top")
     assert result.stdout == (
-        "knowledge/infra/nas.md#top | NAS | fresh, verified 2026-08-16 | 1 source\n"
+        "knowledge/infra/nas.md#top | NAS | updated 2026-10-15 | 1 source\n"
         "# NAS\n"
         "\n"
         "The NAS runs Traefik, Syncthing, and Plex. Its disks are in one pool.\n"
@@ -146,8 +134,7 @@ def test_h2_section_includes_its_h3_sections(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/sections-structure.md#1")
     lines = result.stdout.splitlines()
     assert lines[0] == (
-        "knowledge/rules/sections-structure.md#1 | First section | fresh, verified 2026-10-20 "
-        "| 0 sources"
+        "knowledge/rules/sections-structure.md#1 | First section | updated 2026-10-20 | 0 sources"
     )
     assert "### First sub" in lines
     assert "### Second sub" in lines
@@ -164,7 +151,7 @@ def test_h3_section_runs_to_the_next_h3_and_keeps_fences_and_h4(kb: Kb) -> None:
 def test_h3_section_prints_its_header_and_body(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/sections-structure.md#1.2")
     assert result.stdout == (
-        "knowledge/rules/sections-structure.md#1.2 | Second sub | fresh, verified 2026-10-20 "
+        "knowledge/rules/sections-structure.md#1.2 | Second sub | updated 2026-10-20 "
         "| 0 sources\n"
         "### Second sub\n"
         "\n"
@@ -176,8 +163,7 @@ def test_closing_hashes_are_dropped_from_the_heading(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/sections-structure.md#2")
     lines = result.stdout.splitlines()
     assert lines[0] == (
-        "knowledge/rules/sections-structure.md#2 | Second section | fresh, verified 2026-10-20 "
-        "| 0 sources"
+        "knowledge/rules/sections-structure.md#2 | Second section | updated 2026-10-20 | 0 sources"
     )
     assert "## ##" in lines
 
@@ -185,26 +171,6 @@ def test_closing_hashes_are_dropped_from_the_heading(kb: Kb) -> None:
 def test_outline_lists_h3_under_its_h2_and_keeps_early_h3_in_top(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/sections-structure.md")
     assert result.stdout == SECTIONS_FILE
-
-
-@pytest.mark.parametrize(("locator", "heading", "status", "sources"), SECTION_STATUS)
-def test_section_metadata_overrides_and_invalid_positions(
-    kb: Kb, locator: str, heading: str, status: str, sources: str
-) -> None:
-    result = kb("read", f"knowledge/rules/section-metadata.md{locator}")
-    assert result.returncode == 0
-    assert result.stdout.splitlines()[0] == (
-        f"knowledge/rules/section-metadata.md{locator} | {heading} | {status} | {sources}"
-    )
-
-
-@pytest.mark.parametrize(("name", "title", "status"), TTL_FORMS)
-def test_freshness_for_each_ttl_form(kb: Kb, name: str, title: str, status: str) -> None:
-    result = kb("read", f"knowledge/rules/{name}")
-    assert result.returncode == 0
-    assert result.stdout.splitlines()[0] == (
-        f"knowledge/rules/{name} | {title} | {status} | 0 sources"
-    )
 
 
 def test_quoted_title_unescapes_quotes_and_backslashes(kb: Kb) -> None:
@@ -246,7 +212,7 @@ def test_crlf_article_prints_lf_lines(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/crlf-line-endings.md#1")
     assert "\r" not in result.stdout
     assert result.stdout == (
-        "knowledge/rules/crlf-line-endings.md#1 | CRLF section | fresh, verified 2026-10-20 "
+        "knowledge/rules/crlf-line-endings.md#1 | CRLF section | updated 2026-10-20 "
         "| 0 sources\n"
         "## CRLF section\n"
         "\n"

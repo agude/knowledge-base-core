@@ -112,7 +112,7 @@ def test_any_other_wait_is_refused(value: str) -> None:
 
 def test_git_dir_is_the_git_directory_of_the_repository(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
-    assert lock.git_dir(repo, "verify") == (repo / ".git").resolve()
+    assert lock.git_dir(repo, "edit") == (repo / ".git").resolve()
 
 
 def test_git_dir_refuses_a_directory_outside_any_repository(tmp_path: Path) -> None:

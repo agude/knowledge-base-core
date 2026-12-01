@@ -1,8 +1,6 @@
 ---
 title: 'Single ''quoted'' title'
-updated: 2026-10-20
-verified: "2026-10-20"
-ttl: "people"
+updated: "2026-10-20"
 aliases:
   - plain alias
   - "quoted alias"

@@ -1,8 +1,6 @@
 ---
 title: Heading warnings
 updated: 2026-10-20
-verified: 2026-10-20
-ttl: domain
 ---
 
 # Heading warnings

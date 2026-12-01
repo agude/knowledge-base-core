@@ -7,7 +7,7 @@ from .harness import Kb, run_git
 WROTE = re.compile(r"Wrote: observations/pending/([0-9]{8}T[0-9]{6}-[0-9a-f]{8}\.md)\n")
 RUN = re.compile(r"Created batch: ([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\n")
 ARTICLE = (
-    "---\ntitle: Cycle\nupdated: 2026-10-26\nverified: 2026-10-26\nttl: domain\n---\n"
+    "---\ntitle: Cycle\nupdated: 2026-10-26\n---\n"
     "# Cycle\n\n## 1. Durable fact\n\nThe cycle keeps one durable fact.\n"
 )
 

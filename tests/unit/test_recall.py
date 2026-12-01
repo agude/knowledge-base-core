@@ -39,7 +39,7 @@ def test_no_match_is_one_line(context: Context) -> None:
 
 def test_results_are_printed_in_full_up_to_the_limit(context: Context) -> None:
     text = recall.answer(context, ["nas", "restart", "order"], 1, None)
-    assert text.startswith("knowledge/infra/nas.md#1 | Restart order | fresh, verified 2026-08-16")
+    assert text.startswith("knowledge/infra/nas.md#1 | Restart order | updated 2026-10-15")
     assert "knowledge/infra/syncthing.md#2" not in text.split("Also relevant:")[0]
     assert text.endswith(
         "Also relevant:\n  knowledge/infra/syncthing.md#2 | Restart order\n"
@@ -109,7 +109,7 @@ def test_curated_evidence_uses_one_combined_five_row_cap(context: Context) -> No
 def test_a_top_result_prints_the_top_lines_with_its_article_status(context: Context) -> None:
     text = recall.answer(context, ["nas", "runs", "traefik"], 3, None)
     assert text.splitlines()[0] == (
-        "knowledge/infra/nas.md#top | NAS | fresh, verified 2026-08-16 | 1 source"
+        "knowledge/infra/nas.md#top | NAS | updated 2026-10-15 | 1 source"
     )
     assert "# NAS" in text.splitlines()
 

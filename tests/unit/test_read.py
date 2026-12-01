@@ -23,7 +23,7 @@ def context(tmp_path: Path) -> Context:
 
 def test_a_section_renders_its_header_and_lines(context: Context) -> None:
     assert read.render(context, "knowledge/infra/nas.md#1", False) == (
-        "knowledge/infra/nas.md#1 | Restart order | fresh, verified 2026-08-16 | 1 source\n"
+        "knowledge/infra/nas.md#1 | Restart order | updated 2026-10-15 | 1 source\n"
         "## Restart order\n"
         "\n"
         "Traefik first, then Syncthing, then Plex.\n"
@@ -32,9 +32,7 @@ def test_a_section_renders_its_header_and_lines(context: Context) -> None:
 
 def test_a_file_renders_outline_then_top(context: Context) -> None:
     text = read.render(context, "knowledge/infra/nas.md", False)
-    assert text.splitlines()[0] == (
-        "knowledge/infra/nas.md | NAS | fresh, verified 2026-08-16 | 1 source"
-    )
+    assert text.splitlines()[0] == ("knowledge/infra/nas.md | NAS | updated 2026-10-15 | 1 source")
     assert "knowledge/infra/nas.md#2 | Power loss" in text.splitlines()
     assert text.endswith(
         "# NAS\n\nThe NAS runs Traefik, Syncthing, and Plex. Its disks are in one pool.\n"
@@ -65,10 +63,7 @@ def test_a_file_without_outline_but_with_top_has_no_leading_blank_line(context: 
 def test_title_and_top_fragments_render_their_text(context: Context) -> None:
     assert read.render(context, "knowledge/infra/nas.md#title", False).splitlines()[-1] == "NAS"
     top = read.render(context, "knowledge/infra/nas.md#top", False)
-    assert (
-        top.splitlines()[0]
-        == "knowledge/infra/nas.md#top | NAS | fresh, verified 2026-08-16 | 1 source"
-    )
+    assert top.splitlines()[0] == "knowledge/infra/nas.md#top | NAS | updated 2026-10-15 | 1 source"
 
 
 def test_a_file_without_a_title_uses_its_h1_as_the_heading(context: Context) -> None:

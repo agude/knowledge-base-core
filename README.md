@@ -5,7 +5,7 @@ articles and source documents, and the observations and questions behind them.
 `recall`, `read`, `map`, `questions`, and `evidence` are read-only. `kb observe`
 records an observation, `kb gap` records an open question, and `kb sync` can
 record finished Claude Code, Codex, and Goose transcripts. `kb lint`,
-`kb edit`, `kb verify`, and `kb resolve` provide curator checks and explicit
+`kb edit`, and `kb resolve` provide curator checks and explicit
 updates.
 `kb curate` runs resumable batches: `start` synchronizes with `origin`, and
 `finish` validates a batch, commits it once, and pushes it. The content
@@ -21,9 +21,8 @@ kb read LOCATOR...    # print the text that each locator names
 kb map [PATH]         # list the articles under PATH, with their sections
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
-kb lint [PATH...] [--require-ttl] [--strict]  # check articles before publication
-kb edit {replace,append,insert,move,remove,ttl} ...  # place section text from stdin
-kb verify ARTICLE [--ttl TTL]      # record an explicit verification
+kb lint [PATH...] [--strict]  # check articles before publication
+kb edit {replace,append,insert,move,remove} ...  # place section text from stdin
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
 kb curate {start,status,next,complete,amend,defer,drop,finish} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
@@ -35,6 +34,8 @@ kb --help             # every command
 Locators look like `knowledge/infra/nas.md#2` (an H2 section), `#1.1` (an H3
 section), `#top` (the prose before the first H2), `#title`, or a bare path. Every
 locator that `recall` and `map` print is accepted by `read` unchanged.
+Curated headers in `kb read` and `kb recall` show the article's
+`updated` date or the `synced` date for a file under `sources/`.
 
 The content repository comes from the `KB_CONTENT` environment variable, or
 from `content = "PATH"` in `config.toml`. That file is
@@ -187,15 +188,15 @@ publication.
 ### Curation commands
 
 `kb lint` is read-only and works without locks, Git, or network access.
-`kb edit` and `kb verify` leave their edits in the worktree. `kb resolve`
-commits the question move outside an open curation batch. The three writing
-commands use the shared writer lock. They wait according to `KB_LOCK_WAIT`,
+`kb edit` leaves its edits in the worktree. `kb resolve` commits the question
+move outside an open curation batch. Both use the shared writer lock and wait
+according to `KB_LOCK_WAIT`,
 which is a non-negative number of seconds and defaults to 30.
 
 #### `kb lint`
 
 ```sh
-kb lint [PATH...] [--require-ttl] [--strict]
+kb lint [PATH...] [--strict]
 ```
 
 With no path, `kb lint` checks every Markdown article under `knowledge/`. A
@@ -207,11 +208,8 @@ unresolved fragments. It warns when an H2 is longer than 50 lines or repeats
 another H2 in the same article. External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
 
-`updated` and `verified` must be valid `YYYY-MM-DD` dates. A present `ttl` must
-be `people`, `status`, `process`, `domain`, or a positive day count no greater
-than 1,000,000. Without `--require-ttl`, `ttl` may be absent; with the option,
-every checked article must have one. Freshness uses a 60-day default when an
-article has no `ttl`.
+`updated` must be a valid `YYYY-MM-DD` date. Lint warns about legacy
+`ttl` and `verified` fields in front matter and section metadata.
 
 Each finding is printed as `PATH:LINE: error|warning: MESSAGE`, followed by a
 summary such as `Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints
@@ -219,30 +217,6 @@ summary such as `Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints
 an error or cannot read its input. Warnings alone exit 0. Deprecation warnings
 have a `deprecated:` prefix. With `--strict`, lint reports and counts them as
 errors. Usage errors print the usage line.
-
-#### `kb verify`
-
-```sh
-kb verify ARTICLE [--ttl TTL]
-```
-
-`ARTICLE` must resolve to one file under `knowledge/` and must not include a
-fragment. The command sets `verified` to today's date. Supply `--ttl` when the
-article has no valid TTL; a supplied value replaces or adds `ttl`. Values are
-the named TTLs `people`, `status`, `process`, and `domain`, or a positive day
-count up to 1,000,000.
-
-Before writing, `kb verify` builds the proposed article in memory and checks it
-with `kb lint --require-ttl`, including local references. It refuses an
-unrelated lint error, `conflict: unresolved`, section-level `verified`
-metadata, unsafe front matter, or a possible secret in the TTL. A missing or
-invalid `verified` date is repaired. When the date and TTL already match, the
-command succeeds without rewriting the article. Otherwise it replaces the
-article atomically. It leaves the change uncommitted.
-
-Success prints `Verified: PATH (ttl TTL)`. Failures print nothing to stdout,
-use the `verify:` prefix on stderr, and exit 1. A usage error prints the usage
-line.
 
 #### `kb edit`
 
@@ -254,7 +228,6 @@ kb edit insert ARTICLE --before FRAGMENT < SECTIONS
 kb edit move LOCATOR --after FRAGMENT
 kb edit move LOCATOR --before FRAGMENT
 kb edit remove LOCATOR
-kb edit ttl ARTICLE TTL
 ```
 
 The writer supplies the text; `kb edit` decides where it lands. `LOCATOR` is an
@@ -267,9 +240,9 @@ section number, or `top` with `--after` for a new first H2.
   start with a heading of the same level. Several sections split one. To edit
   one entry or add a bullet mid-section, rewrite the section and replace it.
   A rewritten section that has no metadata comment keeps the comment of the
-  replaced section with the same level and heading, so `verified` and
-  `sources` survive a rewrite. With `#top`, the prose on stdin replaces the
-  lead and the H1 stays; the text must not contain an H2 or H3.
+  replaced section with the same level and heading, preserving its `sources`.
+  With `#top`, the prose on stdin replaces the lead and the H1 stays. The text
+  must not contain an H2 or H3.
 - `append` adds paragraphs to the end of the section's own text, before any
   H3 it holds, or to the end of the lead with `#top`. The text must not
   contain an H2 or H3.
@@ -278,9 +251,6 @@ section number, or `top` with `--after` for a new first H2.
   H3.
 - `move` takes a whole section to a new place under the same rules.
 - `remove` deletes a whole section.
-- `ttl` sets `ttl` without changing `verified`. Use it when an edited article
-  has no `ttl`, which `kb curate finish` requires. Use `kb verify` to record a
-  verification.
 
 Text on stdin is scanned for possible secrets before anything is written. It
 must not start with `---`, contain an H1, or leave a code fence open. CRLF
@@ -291,9 +261,9 @@ shared writer lock and left uncommitted.
 
 Success prints `Edited: PATH`, then the locator and heading of each section the
 edit wrote, one `Renumbered: PATH#OLD -> #NEW | HEADING` line for each section
-whose number changed, any lint warning the edit added, and a note when the
-article has no `ttl`. A missing section lists the article's sections. Failures
-use the `edit:` prefix on stderr and exit 1.
+whose number changed, and any lint warning the edit added. A missing section
+lists the article's sections. Failures use the `edit:` prefix on stderr and
+exit 1.
 
 #### `kb resolve`
 
@@ -417,8 +387,6 @@ Selected bytes: 456
 Eligible pending observations: 2
 Input budget: 65536 bytes
 Open questions: 1
-Related stale articles: 0
-Related stale knowledge: none
 
 $ kb curate status 20261026T120000-8664e45f
 $ kb curate next 20261026T120000-8664e45f
@@ -455,8 +423,7 @@ when that section, or its H2, has one. Each addition prints
 `Cited: ARCHIVE in LOCATOR`; one already present is left alone. Completion
 checks that every citation applies before it archives anything, and an
 interrupted completion repeats them. After completion, run
-`kb lint --require-ttl` on changed articles and use `kb verify` only when the
-archived evidence supports the claim. Resolve questions with `kb resolve` when
+`kb lint` on changed articles. Resolve questions with `kb resolve` when
 evidence supports an answer.
 
 `incorporated` accepts a whole knowledge article or a readable section.
@@ -506,8 +473,8 @@ refuses. A pending observation that arrived after `start` is never swept in;
 the next batch that selects it handles it.
 
 Finish validates the publication set before it stages anything. A changed
-article must lint with a required `ttl` and decode as UTF-8. Every article's
-references are checked, so a change that removes a target breaks each citation
+article must pass lint and decode as UTF-8. Finish checks every article's
+references, so a change that removes a target breaks each citation
 to it. Finish prints warnings in changed articles and refuses publication on
 errors in those articles or newly broken references in unchanged articles.
 Preexisting findings in unchanged articles print under
@@ -613,8 +580,8 @@ three-line script that calls this command by its absolute path. See
   including after section removal or a target rename. References that were
   already invalid remain preexisting.
 - After validation, `updated` is set to today's UTC date on each staged article
-  whose value differs, and the article is staged again. A missing `updated` is
-  not added, and `verified` and `ttl` are never changed.
+  whose date differs, and the article is staged again. Lint requires an
+  existing `updated` field.
 - A commit made through a temporary index, as `git commit -- PATH` does, is
   validated but not stamped. The hook reports each article that keeps its older
   value.

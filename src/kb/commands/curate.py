@@ -24,7 +24,6 @@ from kb import (
     curation_view,
     dates,
     evidence,
-    freshness,
     git,
     git_paths,
     git_status,
@@ -129,17 +128,8 @@ class QueueEntry:
     """One eligible pending observation, its parsed document, and its metadata warnings."""
 
     snapshot: curation.PendingInput
-    title: str | None
     warnings: tuple[str, ...]
     document: model.Document
-
-
-@dataclass(frozen=True)
-class StaleArticle:
-    """A stale knowledge article surfaced by the selected observations."""
-
-    path: str
-    status: str
 
 
 def run(words: Sequence[str]) -> int:
@@ -417,9 +407,6 @@ def _start(
         max_bytes,
         explicit_names if explicit_names else None,
     )
-    entry_by_name = {entry.snapshot.filename: entry for entry in entries}
-    selected_entries = [entry_by_name[item.filename] for item in selection.selected]
-    stale_articles = _related_stale(root, context, selected_entries)
     open_question_count = len(corpus.markdown_files(root, "questions/open"))
 
     if not selection.selected:
@@ -431,7 +418,6 @@ def _start(
                 selection,
                 entries,
                 open_question_count,
-                stale_articles,
             )
         )
         if not entries:
@@ -468,7 +454,6 @@ def _start(
             selection,
             entries,
             open_question_count,
-            stale_articles,
         )
     )
     return 0
@@ -1687,7 +1672,6 @@ def _render_next(
         f"  {duplicate} LOCATOR...\n"
         f"  {ephemeral} --reason TEXT\n"
         f"  {defer} --reason TEXT\n"
-        "Check related stale claims with kb verify only when evidence supports verification.\n"
         "Close supported gaps with kb resolve; leave unanswered questions open.\n"
     )
     return output
@@ -1720,9 +1704,8 @@ def _start_report(
     selection: curation.Selection,
     entries: Sequence[QueueEntry],
     open_question_count: int,
-    stale_articles: Sequence[StaleArticle],
 ) -> str:
-    """Render the bounded queue, selection, and related verification report."""
+    """Render the bounded queue and selection report."""
     lines = []
     if run_id is not None:
         lines.append(f"Created batch: {run_id}")
@@ -1733,7 +1716,6 @@ def _start_report(
             f"Eligible pending observations: {eligible_count}",
             f"Input budget: {max_bytes} bytes",
             f"Open questions: {open_question_count}",
-            f"Related stale articles: {len(stale_articles)}",
         ]
     )
     if selection.skipped:
@@ -1762,18 +1744,12 @@ def _start_report(
         for warning in entry.warnings
     ]
     lines.extend(warnings)
-    if stale_articles:
-        lines.append("Related stale knowledge:")
-        lines.extend(f"  {article.path} | {article.status}" for article in stale_articles[:8])
-        _omitted_line(lines, len(stale_articles), "stale article", limit=8)
-    else:
-        lines.append("Related stale knowledge: none")
     return "\n".join(lines) + "\n"
 
 
-def _omitted_line(lines: list[str], count: int, label: str, limit: int = MAX_REPORT_ITEMS) -> None:
+def _omitted_line(lines: list[str], count: int, label: str) -> None:
     """Append a deterministic omitted count after a bounded list."""
-    omitted = count - limit
+    omitted = count - MAX_REPORT_ITEMS
     if omitted > 0:
         lines.append(f"  ... {omitted} more {label}(s)")
 
@@ -1807,11 +1783,10 @@ def pending_entries(root: Path) -> list[QueueEntry]:
             detail = "missing" if raw_created is None else "invalid"
             warnings.append(f"created date is {detail}; observation sorts after dated items")
         if document.title is None:
-            warnings.append("title is missing; related stale search is unavailable")
+            warnings.append("title is missing")
         entries.append(
             QueueEntry(
                 curation.PendingInput(path.name, content, created),
-                document.title,
                 tuple(warnings),
                 document,
             )
@@ -1828,30 +1803,6 @@ def _with_shown_bytes(entries: Sequence[QueueEntry]) -> list[QueueEntry]:
         snapshot = dataclasses.replace(entry.snapshot, shown_bytes=len(view.encode("utf-8")))
         shown.append(dataclasses.replace(entry, snapshot=snapshot))
     return shown
-
-
-def _related_stale(
-    root: Path, context: Context, selected: Sequence[QueueEntry]
-) -> list[StaleArticle]:
-    """Find deduplicated stale articles among the top three recall results per title."""
-    found: dict[str, str] = {}
-    documents: dict[str, model.Document] = {}
-    titles = [entry.title for entry in selected if entry.title]
-    ranked_results = recall_command.ranked_locators_for_queries(
-        root, [[title] for title in titles], limit=3
-    )
-    for ranked_locators in ranked_results:
-        for locator in ranked_locators:
-            path, _separator, fragment = locator.partition("#")
-            document = documents.get(path)
-            if document is None:
-                document = corpus.read_document(root, path)
-                documents[path] = document
-            section = None if fragment in {"", "title", "top"} else document.section(fragment)
-            status = freshness.status(document, section, context.today)
-            if status.startswith("stale"):
-                found.setdefault(path, status)
-    return [StaleArticle(path, status) for path, status in found.items()]
 
 
 def require_clean_tree(root: Path) -> None:

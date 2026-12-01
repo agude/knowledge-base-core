@@ -24,10 +24,7 @@ GIT_ENV = {
     "GIT_COMMITTER_NAME": "Hook Test",
     "GIT_COMMITTER_EMAIL": "hook@example.invalid",
 }
-ARTICLE = (
-    "---\ntitle: Backups\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
-    "# Backups\n\n## 1. Schedule\n\nNightly.\n"
-)
+ARTICLE = "---\ntitle: Backups\nupdated: 2026-10-20\n---\n# Backups\n\n## 1. Schedule\n\nNightly.\n"
 
 
 def git(root: Path, *args: str) -> str:
@@ -106,7 +103,7 @@ def test_a_partially_staged_article_is_refused_without_changes(
     assert (root / "knowledge/a.md").read_text(encoding="utf-8") == worktree
 
 
-def test_a_staged_article_is_stamped_restaged_and_keeps_verified_and_ttl(
+def test_a_staged_article_is_stamped_and_restaged(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = repo(tmp_path / "content", {"knowledge/a.md": ARTICLE.encode()})
@@ -195,7 +192,7 @@ def test_non_ascii_names_byte_order_marks_and_crlf_survive_stamping(
 def test_preexisting_findings_are_reported_and_do_not_block(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    old = "---\ntitle: Old\nupdated: 2026-10-20\nverified: 2026-10-20\n---\n# A\n# B\n"
+    old = "---\ntitle: Old\nupdated: 2026-10-20\n---\n# A\n# B\n"
     root = repo(
         tmp_path / "content",
         {"knowledge/old.md": old.encode(), "knowledge/a.md": ARTICLE.encode()},
@@ -213,7 +210,7 @@ def test_deleting_an_article_that_an_unchanged_article_cites_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     index = (
-        "---\ntitle: Index\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
+        "---\ntitle: Index\nupdated: 2026-10-20\n---\n"
         "# Index\n\n## 1. Map\n\nSee [backups](backups.md).\n"
     )
     root = repo(
@@ -231,8 +228,7 @@ def test_deleting_an_article_that_an_unchanged_article_cites_is_refused(
 
 def test_a_duplicated_updated_field_cannot_be_stamped_and_is_refused(tmp_path: Path) -> None:
     duplicated = (
-        "---\ntitle: T\nupdated: 2026-10-20\nupdated: 2026-10-21\nverified: 2026-10-20\n"
-        "ttl: domain\n---\n# T\n\n## 1. A\n\nText.\n"
+        "---\ntitle: T\nupdated: 2026-10-20\nupdated: 2026-10-21\n---\n# T\n\n## 1. A\n\nText.\n"
     )
     root = repo(tmp_path / "content", {"knowledge/seed.md": ARTICLE.encode()})
     stage_text(root, "knowledge/dup.md", duplicated)

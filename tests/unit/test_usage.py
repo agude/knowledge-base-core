@@ -11,7 +11,7 @@ from kb.transcripts import KbCall
 BEFORE = datetime(2026, 10, 20, 10, tzinfo=UTC)
 AFTER = datetime(2026, 11, 10, 10, tzinfo=UTC)
 CURATED_ONLY = (
-    "knowledge/infra/nas.md#1 | Restart order | fresh, verified 2026-08-16 | 1 source\n"
+    "knowledge/infra/nas.md#1 | Restart order | updated 2026-10-15 | 1 source\n"
     "## Restart order\n"
     "  - an indented body line | with a bar\n"
     "Read with: kb read <locator>\n"

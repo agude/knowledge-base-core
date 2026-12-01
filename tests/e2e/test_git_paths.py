@@ -29,18 +29,6 @@ def test_observe_uses_the_content_root_for_git_writes(tmp_path: Path, layout: st
 
 
 @pytest.mark.parametrize("layout", ["root", "subdirectory", "linked-worktree"])
-def test_verify_uses_the_content_root_for_lock_and_publication(tmp_path: Path, layout: str) -> None:
-    kb = _layout(tmp_path, layout)
-
-    result = kb("verify", "knowledge/rules/ttl-missing.md", "--ttl", "domain")
-
-    assert result.returncode == 0, result.stderr
-    assert "verified: 2026-10-26" in (kb.content / "knowledge/rules/ttl-missing.md").read_text(
-        encoding="utf-8"
-    )
-
-
-@pytest.mark.parametrize("layout", ["root", "subdirectory", "linked-worktree"])
 def test_resolve_uses_the_content_root_for_lock_and_publication(
     tmp_path: Path, layout: str
 ) -> None:

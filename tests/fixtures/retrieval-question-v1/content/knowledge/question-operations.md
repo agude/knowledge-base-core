@@ -1,7 +1,6 @@
 ---
 title: "Question Operations"
-verified: 2026-10-03
-ttl: process
+updated: 2026-10-03
 ---
 
 # Question Operations
