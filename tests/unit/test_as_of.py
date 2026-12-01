@@ -47,6 +47,20 @@ def test_section_dates_include_nested_prose_and_skip_code_and_metadata() -> None
     ]
 
 
+def test_as_of_mentions_include_source_columns() -> None:
+    document = model.parse(
+        "knowledge/example.md",
+        ARTICLE + "Current as of 2026-11-01. Later as of 2026-11-02.\n",
+    )
+
+    assert [
+        (mention.line, mention.column, mention.text) for mention in document.as_of_mentions
+    ] == [
+        (5, 8, "2026-11-01"),
+        (5, 32, "2026-11-02"),
+    ]
+
+
 @pytest.mark.parametrize(
     "written",
     ["Nov 2026", "2026-13-01", "2026/10/14", "2026-1-01", "14 October 2026", "20261014"],
@@ -65,7 +79,9 @@ def test_malformed_dates_warn_at_the_mention(written: str) -> None:
 def test_valid_date_and_ordinary_prose_pass_lint() -> None:
     document = model.parse(
         "knowledge/example.md",
-        ARTICLE + "Open as of 2026-11-01. Open as of today.\n## Related\n### Links\n",
+        ARTICLE + "Open as of 2026-11-01.[^current] Open as of today.\n"
+        "## Related\n### Links\n\n"
+        "[^current]: Alex, 2026-11-01\n",
     )
 
     assert lint.check_document(document) == []

@@ -146,16 +146,33 @@ splice text into article files by hand. Pass the text on stdin:
 kb edit replace ARTICLE#N    # rewrite a whole section; use this to edit an entry
 kb edit append ARTICLE#N     # add paragraphs or bullets at the end of a section
 kb edit replace ARTICLE#top  # rewrite the lead between the H1 and the first H2
+kb edit supersede ARTICLE#N --text - --history ENTRY --cite LABEL=TARGET
 kb edit insert ARTICLE --after N     # add a new section; --after top for the first H2
 kb edit move ARTICLE#N --after M     # reorder or regroup sections
 kb edit remove ARTICLE#N
 ```
 
-To change one bullet or add an entry mid-section, read the section with
-`kb read`, rewrite the whole section, and `replace` it. Several headings in the
-text split a section that is too long. `replace` strips valid legacy section
-markers from stdin, including markers copied from `kb read`. Each edit prints
-the locators it wrote and any section it renumbered.
+To change one bullet or add an entry mid-section without preserving an old
+value, read the section with `kb read`, rewrite the whole section, and `replace`
+it. Several headings in the text split a section that is too long. `replace`
+strips valid legacy section markers from stdin, including markers copied from
+`kb read`.
+
+When a value changes and its previous value should remain in the page's
+History, use `kb edit supersede` instead of `replace`. The command replaces the
+selected section body, adds `ENTRY` as a dated list item under `## History`,
+and creates a footnote reference and definition from `LABEL=TARGET`. It creates
+`## History` before `## Related` if needed. `ENTRY` starts with a valid
+`YYYY-MM-DD` date. `TARGET` is a Markdown link to a `sources/` record, an
+inline-code locator under `observations/archived/`, or `Alex, YYYY-MM-DD`.
+Pending observation locators are refused with the archived path to use.
+`--text -` reads the new section text from stdin. Supersede requires an open
+curation batch; use a page batch when the work is not part of observation
+curation. It takes a numbered section and refuses `#top` or `## History` itself.
+It refuses headings in `ENTRY` or `TARGET`. An existing `LABEL` can be reused
+only when its definition text is identical, so older citations retain their
+meaning. `curate finish` commits the batch. Each edit prints the locators it
+wrote and any section it renumbered.
 Use the printed locator for completion.
 
 Completion records the observation's destinations in the batch manifest.
@@ -180,6 +197,14 @@ definition body:
   reports citations that use a pending path as errors. Use a section number
   or heading slug when citing a section.
 - Plain text `Alex, YYYY-MM-DD` for a fact Alex supplied.
+
+Lint V8 checks top-level list items under Decisions and History, including
+items in their H3 subsections. Each item starts with a valid date and cites a
+footnote; nested items are part of their parent, and a reference anywhere in
+the item satisfies the citation rule. Each sentence containing `as of
+YYYY-MM-DD` cites a footnote in its Markdown paragraph or table cell. Fenced
+and indented code blocks are skipped. Normal lint and the hook skip V8 on pages
+with retired fields or section markers; `kb lint --strict` checks every page.
 
 ```markdown
 The invoice is paid in full as of 2026-10-14.[^invoice-paid]

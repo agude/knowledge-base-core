@@ -1,5 +1,6 @@
 """Article structure, metadata, and local reference checks."""
 
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -7,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Self
 
-from kb import corpus, dates, locators, model, names, snapshot
+from kb import corpus, dates, footnotes, locators, markdown, model, names, snapshot
 from kb.link_index import LinkIndex
 from kb.links import references as references
 from kb.meta import ArticleMeta, Invalid
@@ -20,6 +21,13 @@ MAX_ARTICLE_H2S = 15
 DEFAULT_STALE_LIMIT = 20
 TEMPLATE_PLACEHOLDER = "**TODO: Replace this paragraph with the page lead.**"
 RETIRED_PAGE_FIELDS = frozenset({"ttl", "verified", "sources", "conflict"})
+_SENTENCE_END = re.compile(
+    rf"""(?ix)
+    (?<!e\.g)(?<!i\.e)(?<!vs)(?<!etc)(?<!cf)(?<!fig)(?<!no)(?<!u\.s)
+    (?<!\b[A-Z])(?<!\.)
+    [.!?](?:[\"')\]]*)?(?:\s*{footnotes.LABEL.pattern})*(?=\s|$)
+    """
+)
 
 
 @dataclass(frozen=True)
@@ -275,7 +283,7 @@ def _resolve_observation(content: snapshot.Content, path: str) -> str | None:
     return resolved if resolved.startswith("observations/") else None
 
 
-def check_document(document: Document) -> list[Finding]:
+def check_document(document: Document, *, strict: bool = False) -> list[Finding]:
     """Return structural and metadata findings for one parsed article."""
     findings: list[Finding] = []
     _check_front_matter(document, findings)
@@ -294,7 +302,234 @@ def check_document(document: Document) -> list[Finding]:
         if mention.date is None:
             message = f"malformed as of date, expected YYYY-MM-DD: {mention.text}"
             _add(findings, document, mention.line + 1, "warning", message)
+    if strict or not _has_deprecated_content(document):
+        _check_v8(document, findings)
     return sorted(findings, key=_finding_order)
+
+
+def _has_deprecated_content(document: Document) -> bool:
+    """Whether this page still uses syntax that exempts it from V8 during migration."""
+    return any(field.name in RETIRED_PAGE_FIELDS for field in document.front_fields) or bool(
+        document.metadata_comments or document.metadata_diagnostics
+    )
+
+
+def _check_v8(document: Document, findings: list[Finding]) -> None:
+    """Require citations for dated Decisions and History entries and as-of facts."""
+    sections = [
+        section
+        for section in document.sections
+        if section.level == 2 and section.heading.casefold() in {"decisions", "history"}
+    ]
+    if sections:
+        _check_dated_list_items(document, sections, findings)
+    _check_as_of_citations(document, findings)
+
+
+def _check_dated_list_items(
+    document: Document, sections: list[model.Section], findings: list[Finding]
+) -> None:
+    """Check top-level Markdown list items inside Decisions or History sections."""
+    ranges = [(section.start, section.end, section.heading) for section in sections]
+    references = document.footnotes.references
+    definition_lines = document.footnotes.definition_lines
+    tokens = markdown.block_tokens(document.lines[document.body_start :])
+    for index, token in enumerate(tokens):
+        if token.type != "list_item_open" or token.level != 1 or token.map is None:
+            continue
+        start = document.body_start + token.map[0]
+        end = document.body_start + token.map[1]
+        if any(line in definition_lines for line in range(start, end)):
+            continue
+        heading = next(
+            (
+                name
+                for section_start, section_end, name in ranges
+                if section_start < start < section_end
+            ),
+            None,
+        )
+        if heading is None:
+            continue
+
+        content = _first_list_paragraph(tokens, index, token.map[0])
+        date_match = dates.ISO_DATE.match(content)
+        date_text = "" if date_match is None else date_match[0]
+        boundary = len(date_text) == len(content) or (
+            date_match is not None
+            and date_match.end() < len(content)
+            and content[date_match.end()] not in "0123456789-/"
+        )
+        parsed_date = dates.parse_date(date_text) if boundary else None
+        if parsed_date is None:
+            _add(
+                findings,
+                document,
+                start + 1,
+                "error",
+                f"V8: {heading} list entry must start with a YYYY-MM-DD date",
+            )
+        if not any(start <= reference.line < end for reference in references):
+            _add(
+                findings,
+                document,
+                start + 1,
+                "error",
+                f"V8: {heading} list entry must cite a footnote",
+            )
+
+
+def _first_list_paragraph(tokens: list[markdown.Token], index: int, start: int) -> str:
+    """Return the item's first paragraph text, excluding nested list paragraphs."""
+    for token in tokens[index + 1 :]:
+        if token.type == "list_item_close" and token.level == 1:
+            break
+        if (
+            token.type == "inline"
+            and token.level == 3
+            and token.map is not None
+            and token.map[0] == start
+        ):
+            return token.content
+    return ""
+
+
+def _check_as_of_citations(document: Document, findings: list[Finding]) -> None:
+    """Require citations in as-of sentences within Markdown paragraph blocks."""
+    mentions_by_line: dict[int, list[dates.AsOfMention]] = defaultdict(list)
+    for mention in document.as_of_mentions:
+        if mention.date is not None:
+            mentions_by_line[mention.line].append(mention)
+    references_by_line: dict[int, list[footnotes.Reference]] = defaultdict(list)
+    for reference in document.footnotes.references:
+        references_by_line[reference.line].append(reference)
+
+    tokens = markdown.block_tokens(document.lines[document.body_start :])
+    containers: list[str] = []
+    table_search_positions: dict[int, int] = defaultdict(int)
+    for token in tokens:
+        if token.type == "inline" and token.map is not None:
+            is_table_cell = any(name in {"td_open", "th_open"} for name in containers)
+            in_paragraph = "paragraph_open" in containers
+            if is_table_cell or in_paragraph:
+                start = document.body_start + token.map[0]
+                end = document.body_start + token.map[1]
+                if any(line in document.footnotes.definition_lines for line in range(start, end)):
+                    pass
+                elif is_table_cell:
+                    source_line = document.lines[start]
+                    search_from = table_search_positions[start]
+                    column = source_line.find(token.content, search_from)
+                    if column < 0:
+                        column = source_line.find(token.content)
+                    if column >= 0:
+                        table_search_positions[start] = column + len(token.content)
+                        _check_as_of_block(
+                            document,
+                            findings,
+                            token.content,
+                            start,
+                            column,
+                            mentions_by_line,
+                            references_by_line,
+                            table_cell=True,
+                        )
+                else:
+                    text = "\n".join(document.lines[start:end])
+                    _check_as_of_block(
+                        document,
+                        findings,
+                        text,
+                        start,
+                        0,
+                        mentions_by_line,
+                        references_by_line,
+                        table_cell=False,
+                    )
+        if token.type.endswith("_open"):
+            containers.append(token.type)
+        elif token.type.endswith("_close"):
+            opening = token.type.removesuffix("_close") + "_open"
+            for index in range(len(containers) - 1, -1, -1):
+                if containers[index] == opening:
+                    containers.pop(index)
+                    break
+
+
+def _check_as_of_block(
+    document: Document,
+    findings: list[Finding],
+    text: str,
+    first_line: int,
+    first_column: int,
+    mentions_by_line: dict[int, list[dates.AsOfMention]],
+    references_by_line: dict[int, list[footnotes.Reference]],
+    *,
+    table_cell: bool,
+) -> None:
+    """Check sentences in one paragraph or one table cell."""
+    visible = markdown.mask_inline_hidden(text)
+    mentions: list[tuple[int, dates.AsOfMention]] = []
+    references: list[int] = []
+    last_line = first_line + text.count("\n")
+    for line in range(first_line, last_line + 1):
+        line_start = _line_offset(text, line - first_line)
+        for mention in mentions_by_line.get(line, []):
+            column = mention.column - (first_column if table_cell else 0)
+            if table_cell and not 0 <= column < len(text):
+                continue
+            offset = line_start + column
+            if offset < len(visible) and visible[offset : offset + 5].casefold() == "as of":
+                mentions.append((offset, mention))
+        for reference in references_by_line.get(line, []):
+            column = reference.column - (first_column if table_cell else 0)
+            if table_cell and not 0 <= column < len(text):
+                continue
+            references.append(line_start + column)
+
+    sentence_start = 0
+    for boundary in _SENTENCE_END.finditer(visible):
+        _check_as_of_sentence_range(
+            document, findings, sentence_start, boundary.end(), mentions, references
+        )
+        sentence_start = boundary.end()
+    _check_as_of_sentence_range(
+        document, findings, sentence_start, len(visible), mentions, references
+    )
+
+
+def _line_offset(text: str, line: int) -> int:
+    """Return the character offset of a zero-based line in joined block text."""
+    if line == 0:
+        return 0
+    offset = 0
+    for _ in range(line):
+        newline = text.find("\n", offset)
+        if newline < 0:
+            return len(text)
+        offset = newline + 1
+    return offset
+
+
+def _check_as_of_sentence_range(
+    document: Document,
+    findings: list[Finding],
+    start: int,
+    end: int,
+    mentions: list[tuple[int, dates.AsOfMention]],
+    references: list[int],
+) -> None:
+    """Report one uncited sentence at its first as-of mention."""
+    sentence_mentions = [mention for offset, mention in mentions if start <= offset < end]
+    if not sentence_mentions or any(start <= offset < end for offset in references):
+        return
+    _add(
+        findings,
+        document,
+        sentence_mentions[0].line + 1,
+        "error",
+        "V8: sentence with an as-of date must cite a footnote",
+    )
 
 
 def _check_footnotes(document: Document, findings: list[Finding]) -> None:

@@ -10,6 +10,7 @@ from markdown_it.tree import SyntaxTreeNode
 from kb.markdown import INLINE_HIDDEN, block_tokens
 
 _LABEL = r"\[\^(?P<label>[^\s\[\]\\]+)\]"
+LABEL = re.compile(_LABEL)
 _INLINE = re.compile(INLINE_HIDDEN + "|" + _LABEL, re.DOTALL)
 
 
@@ -17,6 +18,7 @@ _INLINE = re.compile(INLINE_HIDDEN + "|" + _LABEL, re.DOTALL)
 class Reference:
     label: str
     line: int
+    column: int
 
 
 @dataclass(frozen=True)
@@ -84,10 +86,11 @@ def parse(lines: Sequence[str], start: int) -> Footnotes:
     definitions: list[Definition] = []
     nested: list[NestedDefinition] = []
     code_lines: set[int] = set()
+    source_columns: dict[int, int] = {}
     for node in _blocks(tree):
         if node.type == "inline":
             assert node.map is not None
-            refs, _ = _scan(node.content, start + node.map[0])
+            refs, _ = _scan(node.content, start + node.map[0], lines, source_columns)
             references.extend(refs)
         elif node.type == "footnote_reference":
             assert node.map is not None
@@ -96,7 +99,9 @@ def parse(lines: Sequence[str], start: int) -> Footnotes:
             if node.parent is tree:
                 while end > first + 1 and not lines[end - 1].strip():
                     end -= 1
-                definition, code = _definition(node, label, first, end, start)
+                definition, code = _definition(
+                    node, label, first, end, start, lines, source_columns
+                )
                 definitions.append(definition)
                 code_lines.update(code)
             else:
@@ -126,7 +131,13 @@ def _container(node: SyntaxTreeNode) -> str:
 
 
 def _definition(
-    node: SyntaxTreeNode, label: str, first: int, end: int, offset: int
+    node: SyntaxTreeNode,
+    label: str,
+    first: int,
+    end: int,
+    offset: int,
+    source_lines: Sequence[str],
+    source_columns: dict[int, int],
 ) -> tuple[Definition, set[int]]:
     references: list[Reference] = []
     observations: list[Observation] = []
@@ -136,7 +147,9 @@ def _definition(
             continue
         child_start, child_end = child.map
         if child.type == "inline":
-            refs, locators = _scan(child.content, offset + child_start)
+            refs, locators = _scan(
+                child.content, offset + child_start, source_lines, source_columns
+            )
             references.extend(refs)
             observations.extend(locators)
         elif child.type in {"code_block", "fence", "html_block"}:
@@ -149,14 +162,37 @@ def strip_reference_labels(text: str) -> str:
     return _INLINE.sub(lambda match: " " if match["label"] else match[0], text)
 
 
-def _scan(text: str, start: int) -> tuple[tuple[Reference, ...], tuple[Observation, ...]]:
+def _scan(
+    text: str,
+    start: int,
+    source_lines: Sequence[str],
+    source_columns: dict[int, int],
+) -> tuple[tuple[Reference, ...], tuple[Observation, ...]]:
     references: list[Reference] = []
     observations: list[Observation] = []
     newlines = [match.start() for match in re.finditer("\n", text)]
+    bases: dict[int, int] = {}
     for match in _INLINE.finditer(text):
-        line = start + bisect_right(newlines, match.start())
+        line_offset = bisect_right(newlines, match.start())
+        line = start + line_offset
+        if line_offset not in bases:
+            previous_newline = newlines[line_offset - 1] if line_offset else -1
+            content_start = previous_newline + 1
+            content_end = newlines[line_offset] if line_offset < len(newlines) else len(text)
+            content = text[content_start:content_end]
+            if line < len(source_lines):
+                column = source_lines[line].find(content, source_columns.get(line, 0))
+                if column < 0:
+                    column = source_lines[line].find(content)
+            else:
+                column = -1
+            bases[line_offset] = max(column, 0)
+            if column >= 0:
+                source_columns[line] = column + len(content)
+        previous_newline = newlines[line_offset - 1] if line_offset else -1
+        column = bases[line_offset] + match.start() - previous_newline - 1
         if label := match["label"]:
-            references.append(Reference(label.casefold(), line))
+            references.append(Reference(label.casefold(), line, column))
         elif (code := match["code"]) is not None:
             locator = code.replace("\n", " ").strip()
             if locator.startswith("observations/"):

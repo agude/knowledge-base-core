@@ -216,7 +216,12 @@ class Document:
             for index, line in enumerate(self.lines[self.body_start :], self.body_start)
         ]
         return tuple(
-            dates.AsOfMention(mention.line + self.body_start, mention.text, mention.date)
+            dates.AsOfMention(
+                mention.line + self.body_start,
+                mention.column,
+                mention.text,
+                mention.date,
+            )
             for mention in dates.as_of_mentions(body)
         )
 

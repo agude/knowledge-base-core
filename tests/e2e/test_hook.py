@@ -89,6 +89,63 @@ def test_a_commit_with_lint_warnings_succeeds_and_reports_them(git_kb: Kb) -> No
     assert f"updated: {TODAY}" in _committed(git_kb, relpath)
 
 
+def test_v8_blocks_an_undated_history_entry_on_a_migrated_page(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "knowledge/infra/history.md"
+    _write(
+        git_kb,
+        relpath,
+        ARTICLE.replace("Backups", "History") + "\n## History\n\n- Previous schedule.\n",
+    )
+    git_kb.git("add", "--", relpath)
+
+    result = _commit(git_kb, "Add an undated history entry")
+
+    assert result.returncode == 1
+    assert "V8: History list entry must start with a YYYY-MM-DD date" in result.stderr
+
+
+def test_v8_keeps_a_legacy_page_exempt_from_history_entry_checks(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "knowledge/infra/legacy-history.md"
+    article = ARTICLE.replace("Backups", "Legacy history").replace(
+        "updated: 2026-10-20", "updated: 2026-10-20\nttl: 30"
+    )
+    _write(
+        git_kb,
+        relpath,
+        article + "\n## History\n\n- Previous schedule without a date.[^proof]\n\n"
+        "[^proof]: Alex, 2026-10-20\n",
+    )
+    git_kb.git("add", "--", relpath)
+
+    result = _commit(git_kb, "Add a legacy page with an undated history entry")
+
+    assert result.returncode == 0, result.stderr
+    assert "deprecated: front matter ttl" in result.stderr
+    assert "V8: History list entry" not in result.stderr
+
+
+def test_v8_ignores_nested_bullets_under_a_cited_history_entry(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "knowledge/infra/nested-history.md"
+    _write(
+        git_kb,
+        relpath,
+        ARTICLE.replace("Backups", "Nested history")
+        + "\n## History\n\n- 2026-10-01: Main entry.[^proof]\n"
+        "  - Nested bullet without a date or citation.\n"
+        "    1. Nested ordered item.\n\n"
+        "[^proof]: Alex, 2026-10-01\n",
+    )
+    git_kb.git("add", "--", relpath)
+
+    result = _commit(git_kb, "Add a cited history entry with nested items")
+
+    assert result.returncode == 0, result.stderr
+    assert "V8:" not in result.stderr
+
+
 def test_hand_commit_with_a_template_placeholder_warns_and_stamps(git_kb: Kb) -> None:
     _install_hook(git_kb)
     relpath = "knowledge/unfinished.md"

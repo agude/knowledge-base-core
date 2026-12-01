@@ -4,7 +4,7 @@ import re
 from collections.abc import Sequence
 
 from markdown_it import MarkdownIt
-from markdown_it.token import Token
+from markdown_it.token import Token as Token
 from mdit_py_plugins.footnote import footnote_plugin
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
@@ -13,6 +13,7 @@ _INLINE_HIDDEN = re.compile(INLINE_HIDDEN, re.DOTALL)
 _INLINE = MarkdownIt()
 _BLOCKS = (
     MarkdownIt()
+    .enable("table")
     .use(footnote_plugin, inline=False, move_to_end=False)
     .disable(["normalize", "inline"])
 )

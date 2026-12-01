@@ -35,6 +35,7 @@ class AsOfMention:
     """One date-like expression after 'as of', with its zero-based source line."""
 
     line: int
+    column: int
     text: str
     date: date | None
 
@@ -55,10 +56,13 @@ def as_of_mentions(lines: Sequence[str]) -> Iterator[AsOfMention]:
         line = prose[0][0]
         offset = 0
         for match in _AS_OF.finditer(text):
-            line += text.count("\n", offset, match.start())
+            line_offset = text.count("\n", offset, match.start())
+            line += line_offset
+            previous_newline = text.rfind("\n", 0, match.start())
+            column = match.start() if previous_newline < 0 else match.start() - previous_newline - 1
             offset = match.start()
             written = match["date"]
-            yield AsOfMention(line, " ".join(written.split()), parse_date(written))
+            yield AsOfMention(line, column, " ".join(written.split()), parse_date(written))
 
 
 def _mask_code(match: re.Match[str]) -> str:

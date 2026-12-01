@@ -13,7 +13,8 @@ def test_help_describes_paths_and_switches(kb: Kb) -> None:
         "Usage: kb lint [PATH...] [--strict]\n"
         "       kb lint --stale [N]\n\n"
         "Check article structure and metadata. PATH is under knowledge/ "
-        "(default: all of knowledge/). --strict treats deprecation warnings as errors.\n"
+        "(default: all of knowledge/). --strict treats deprecation warnings as errors "
+        "and applies V8 to every page.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20).\n"
     )
     assert result.stderr == ""
@@ -32,6 +33,52 @@ def test_clean_article_has_the_exact_summary(kb: Kb) -> None:
     assert result.returncode == 0
     assert result.stdout == "Lint: 0 errors, 0 warnings in 1 file(s)\n"
     assert result.stderr == ""
+
+
+def test_v8_requires_dates_and_citations_only_after_page_migration(kb: Kb) -> None:
+    migrated = "knowledge/migrated.md"
+    legacy = "knowledge/legacy.md"
+    body = (
+        "# Example\n\n## Status\n\n"
+        "Current as of 2026-11-01.[^good] Another current as of 2026-11-02.\n\n"
+        "## Decisions\n\n- 2026-11-03: Decision without a citation.\n\n"
+        "## History\n\n- Previous value without a date.[^good]\n\n"
+        "[^good]: Alex, 2026-11-01\n"
+    )
+    (kb.content / migrated).write_text(
+        "---\ntitle: Migrated\nupdated: 2026-11-30\n---\n" + body,
+        encoding="utf-8",
+    )
+    (kb.content / legacy).write_text(
+        "---\ntitle: Legacy\nupdated: 2026-11-30\nttl: 30\n---\n" + body,
+        encoding="utf-8",
+    )
+    link_fixture_pages(kb)
+
+    migrated_result = kb("lint", migrated)
+    legacy_result = kb("lint", legacy)
+
+    assert migrated_result.returncode == 1
+    assert f"{migrated}:13: error: V8: Decisions list entry must cite a footnote" in (
+        migrated_result.stdout
+    )
+    assert f"{migrated}:17: error: V8: History list entry must start with a YYYY-MM-DD date" in (
+        migrated_result.stdout
+    )
+    assert f"{migrated}:9: error: V8: sentence with an as-of date must cite a footnote" in (
+        migrated_result.stdout
+    )
+    assert legacy_result.returncode == 0
+    assert legacy_result.stdout == (
+        f"{legacy}:4: warning: deprecated: front matter ttl\n"
+        "Lint: 0 errors, 1 warning in 1 file(s)\n"
+    )
+
+    strict = kb("lint", legacy, "--strict")
+    assert strict.returncode == 1
+    assert f"{legacy}:18: error: V8: History list entry must start with a YYYY-MM-DD date" in (
+        strict.stdout
+    )
 
 
 @pytest.mark.parametrize(

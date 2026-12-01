@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from dataclasses import replace as replace_fields
 from typing import Literal
 
-from kb import model
+from kb import markdown, model
 from kb.footnotes import Definition
 from kb.model import Document, LineSpan, Section
 
@@ -46,8 +46,13 @@ class Block:
     headings: tuple[Heading, ...]
 
 
-def edit_with_footnotes(text: str, edit: Callable[[str], Edited]) -> Edited:
-    """Apply a section edit with the article's footnotes outside the edited ranges."""
+def edit_with_footnotes(
+    text: str,
+    edit: Callable[[str], Edited],
+    *,
+    tight_additions: bool = False,
+) -> Edited:
+    """Apply a section edit with article footnotes outside the edited ranges."""
     before = model.parse("", text)
     original = before.footnotes
     original_raw = model.split_raw_lines(text)
@@ -93,9 +98,10 @@ def edit_with_footnotes(text: str, edit: Callable[[str], Edited]) -> Edited:
         previous_end = note.end
     previous_end = 0
     for note in additions:
-        _append_definition(
-            footer, raw[note.start : note.end], raw[previous_end : note.start], ending
-        )
+        separator = raw[previous_end : note.start]
+        if tight_additions and footer:
+            separator = []
+        _append_definition(footer, raw[note.start : note.end], separator, ending)
         previous_end = note.end
 
     removed = _definition_removals(raw, supplied.definitions)
@@ -213,6 +219,142 @@ def replace(text: str, key: str, replacement: str) -> Edited:
     if block.headings[0].level != target.level:
         raise EditError(f"section {key} is an H{target.level}; the text must start with one")
     return _splice(text, document, target.start, target.end, block.lines)
+
+
+def supersede(
+    text: str,
+    key: str,
+    replacement: str,
+    history_entry: str,
+    label: str,
+    definition: str | None,
+) -> Edited:
+    """Replace one section and add a cited History list item and footnote definition."""
+    source = model.parse("", text)
+    if source.footnotes.definitions:
+        definition = supersede_definition(text, label, definition)
+        return edit_with_footnotes(
+            text,
+            lambda article: supersede(article, key, replacement, history_entry, label, definition),
+            tight_additions=True,
+        )
+    if key == "top":
+        raise EditError("supersede cannot target #top; choose a numbered section")
+    target = section(source, key)
+    if target.level == 2 and target.heading.casefold() == "history":
+        raise EditError("supersede cannot target the ## History section")
+    block = parse_block(replacement)
+    if block.headings:
+        raise EditError("supersede text must be section body without H2 or H3 headings")
+    own_end = next(
+        (item.start for item in source.sections if item.parent == target.key),
+        target.end,
+    )
+    replaced = _splice(text, source, target.start + 1, own_end, block.lines)
+    written = replaced.written
+    document = model.parse("", replaced.text)
+    history = _h2_named(document, "History")
+    if history is not None:
+        history_edit = _append_list_item(replaced.text, history.key, history_entry)
+    else:
+        related = _h2_named(document, "Related")
+        if related is not None:
+            history_edit = insert(
+                replaced.text,
+                related.key,
+                "before",
+                f"## History\n\n{history_entry}",
+            )
+        else:
+            last_h2 = next(item for item in reversed(document.sections) if item.level == 2)
+            history_edit = insert(
+                replaced.text,
+                last_h2.key,
+                "after",
+                f"## History\n\n{history_entry}",
+            )
+    written = _shift_written(written, replaced.text, history_edit)
+
+    if definition is None:
+        return Edited(history_edit.text, written)
+    history_document = model.parse("", history_edit.text)
+    history_section = _h2_named(history_document, "History")
+    assert history_section is not None
+    definition_edit = append(history_edit.text, history_section.key, f"[^{label}]: {definition}")
+    written = _shift_written(written, history_edit.text, definition_edit)
+    return Edited(definition_edit.text, written)
+
+
+def supersede_definition(text: str, label: str, definition: str | None) -> str | None:
+    """Reuse an identical footnote definition or refuse to change an existing label."""
+    if definition is None:
+        return None
+    document = model.parse("", text)
+    existing = next(
+        (item for item in document.footnotes.definitions if item.label == label.casefold()),
+        None,
+    )
+    if existing is None:
+        return definition
+    if _definition_body(document, existing) != definition:
+        raise EditError(f"footnote [^{label}] already has a different definition")
+    return None
+
+
+def _definition_body(document: Document, definition: Definition) -> str:
+    """Return a footnote's text without its label or continuation indentation."""
+    marker = f"[^{definition.label}]:"
+    first = document.lines[definition.start]
+    if not first.startswith(marker):
+        return ""
+    lines = [first[len(marker) :].lstrip()]
+    for line in document.lines[definition.start + 1 : definition.end]:
+        lines.append(line[4:] if line.startswith("    ") else line.lstrip())
+    return "\n".join(lines).rstrip()
+
+
+def _h2_named(document: Document, name: str) -> Section | None:
+    """Return the first H2 whose heading matches this name without case."""
+    return next(
+        (
+            item
+            for item in document.sections
+            if item.level == 2 and item.heading.casefold() == name.casefold()
+        ),
+        None,
+    )
+
+
+def _append_list_item(text: str, key: str, addition: str) -> Edited:
+    """Append one list item, retaining a tight list when the section ends with one."""
+    document = model.parse("", text)
+    target = section(document, key)
+    own_end = next(
+        (item.start for item in document.sections if item.parent == target.key),
+        target.end,
+    )
+    position = own_end
+    while position > target.start + 1 and not document.lines[position - 1].strip():
+        position -= 1
+    body = markdown.block_tokens(document.lines[document.body_start :])
+    tight_before = any(
+        token.type == "list_item_open"
+        and token.level == 1
+        and token.map is not None
+        and token.map[0] <= position - 1 - document.body_start < token.map[1]
+        for token in body
+    )
+    return _splice(
+        text, document, position, position, parse_block(addition).lines, tight_before=tight_before
+    )
+
+
+def _shift_written(written: LineSpan | None, before: str, edit: Edited) -> LineSpan | None:
+    """Keep a prior write span aligned when a later edit inserts lines before it."""
+    if written is None or edit.written is None or edit.written.start > written.start:
+        return written
+    line_delta = len(model.split_lines(edit.text)) - len(model.split_lines(before))
+    return LineSpan(written.start + line_delta, written.end + line_delta)
 
 
 def append(text: str, key: str, addition: str) -> Edited:
@@ -334,7 +476,15 @@ def _position(document: Document, anchor: str, placement: Placement, level: int)
     return target.end if placement == "after" else target.start
 
 
-def _splice(text: str, document: Document, start: int, end: int, lines: Sequence[str]) -> Edited:
+def _splice(
+    text: str,
+    document: Document,
+    start: int,
+    end: int,
+    lines: Sequence[str],
+    *,
+    tight_before: bool = False,
+) -> Edited:
     """Replace lines start:end with lines, keeping one blank line around the new text."""
     raw = model.split_raw_lines(text)
     ending = _ending(raw)
@@ -346,7 +496,9 @@ def _splice(text: str, document: Document, start: int, end: int, lines: Sequence
     if not new and not after:
         while len(before) > document.body_start and not before[-1].strip():
             before.pop()
-    lead = bool(new and before and before[-1].strip() and start > document.body_start)
+    lead = bool(
+        new and before and before[-1].strip() and start > document.body_start and not tight_before
+    )
     trail = bool(new and after and after[0].strip())
     middle = [f"{line}{ending}" for line in ([""] if lead else []) + new + ([""] if trail else [])]
     written_start = len(before) + (1 if lead else 0)

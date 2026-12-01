@@ -21,12 +21,110 @@ def valid_article(body: str) -> str:
     return f"---\ntitle: Example\nupdated: 2026-10-20\n---\n{body}"
 
 
+def v8_findings(body: str) -> list[tuple[int, str]]:
+    """Return V8 findings from an otherwise valid migrated article."""
+    document = model.parse("knowledge/test.md", valid_article(f"# Example\n\n{body}"))
+    return [
+        (finding.line, finding.message)
+        for finding in lint.check_document(document)
+        if finding.message.startswith("V8:")
+    ]
+
+
 @pytest.mark.parametrize("path", ["sources/receipt.md", "questions/resolved/q.md"])
 def test_historical_records_can_contain_dangling_links(tmp_path: Path, path: str) -> None:
     knowledge = "../" * len(Path(path).parent.parts) + "knowledge"
     document = model.parse(path, f"[Old page]({knowledge}/moved.md#1)\n")
 
     assert lint.reference_findings(tmp_path, document, {}) == []
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        "- 2026-11-01: Parent.[^proof]\n  - nested child without a date or citation",
+        "- 2026-11-01: Parent\n  - nested child cites the parent.[^proof]",
+        "- 2026-11-01: Parent\n\n  Continuation paragraph cites the parent.[^proof]",
+        "- 2026-11-01: Parent.[^proof]\n\n  - nested child after a blank line",
+        "- 2026-11-01: Parent.[^proof]\n  1. nested ordered child",
+    ],
+)
+def test_v8_checks_only_top_level_history_items_and_cites_the_whole_item(items: str) -> None:
+    assert v8_findings(f"## History\n\n{items}\n\n[^proof]: Alex, 2026-11-01\n") == []
+
+
+@pytest.mark.parametrize("heading", ["Decisions", "History"])
+def test_v8_checks_list_items_in_h3_subsections(heading: str) -> None:
+    assert v8_findings(f"## {heading}\n\n### Earlier\n\n- Old entry without a date.[^proof]\n") == [
+        (11, f"V8: {heading} list entry must start with a YYYY-MM-DD date"),
+    ]
+
+
+def test_v8_ignores_a_list_inside_a_footnote_definition() -> None:
+    assert (
+        v8_findings(
+            "## History\n\n- 2026-11-01: Parent.[^proof]\n\n"
+            "[^proof]: Supporting detail.\n\n    - a list inside the footnote definition\n"
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "## Status\n\n- Current as of 2026-11-01 in a list item.\n",
+            [(9, "V8: sentence with an as-of date must cite a footnote")],
+        ),
+        (
+            "## Status\n\n| Claim | Evidence |\n|---|---|\n"
+            "| Fact as of 2026-11-01. | Other cell.[^proof] |\n\n"
+            "[^proof]: Alex, 2026-11-01\n",
+            [(11, "V8: sentence with an as-of date must cite a footnote")],
+        ),
+        (
+            "## Status\n\n    Current as of 2026-11-01 in indented code.\n"
+            "\n```text\nAlso as of 2026-11-02 in a fence.\n```\n",
+            [],
+        ),
+    ],
+)
+def test_v8_checks_markdown_blocks_and_skips_both_code_block_forms(
+    body: str, expected: list[tuple[int, str]]
+) -> None:
+    assert v8_findings(body) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Current as of 2026-11-01 e.g. one example.[^proof]",
+        "Current as of 2026-11-01 i.e. one explanation.[^proof]",
+        "Current as of 2026-11-01 vs. another value.[^proof]",
+        "Current as of 2026-11-01 etc. more details.[^proof]",
+        "Current as of 2026-11-01 cf. the earlier rule.[^proof]",
+        "Current as of 2026-11-01 Fig. 2 shows the result.[^proof]",
+        "Current as of 2026-11-01 No. 2 is active.[^proof]",
+        "Current as of 2026-11-01 in the U.S. today.[^proof]",
+        "Current as of 2026-11-01... more detail.[^proof]",
+        "Current as of 2026-11-01 at https://example.com/v2.3/path?q=a.b.[^proof]",
+        "Version 3.14 is current as of 2026-11-01.[^proof]",
+        "Version v2.3.1 is current as of 2026-11-01.[^proof]",
+        "Current as of 2026-11-01. [^proof]",
+    ],
+)
+def test_v8_keeps_abbreviations_urls_versions_and_spaced_citations_in_one_sentence(
+    text: str,
+) -> None:
+    assert v8_findings(f"## Status\n\n{text}\n\n[^proof]: Alex, 2026-11-01\n") == []
+
+
+def test_v8_does_not_borrow_a_later_sentence_citation() -> None:
+    assert v8_findings(
+        "## Status\n\nCurrent as of 2026-11-01. A later sentence.[^proof]\n\n"
+        "[^proof]: Alex, 2026-11-01\n"
+    ) == [(9, "V8: sentence with an as-of date must cite a footnote")]
 
 
 def test_missing_and_duplicate_h1_findings() -> None:

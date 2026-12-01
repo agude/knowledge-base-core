@@ -18,7 +18,8 @@ SPEC = Spec(
     usage="lint [PATH...] [--strict]\n       kb lint --stale [N]",
     summary=(
         "Check article structure and metadata. PATH is under knowledge/ (default: all of "
-        "knowledge/). --strict treats deprecation warnings as errors.\n"
+        "knowledge/). --strict treats deprecation warnings as errors and applies V8 to every "
+        "page.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20)."
     ),
     switches=frozenset({"--strict", "--stale"}),
@@ -71,7 +72,7 @@ def run(words: Sequence[str]) -> int:
                 if finding.path in selected
             )
         for document in documents:
-            findings.extend(lint.check_document(document))
+            findings.extend(lint.check_document(document, strict="--strict" in parsed.switches))
         for document in documents:
             findings.extend(lint.reference_findings(context.root, document, document_cache))
     except KbError as error:

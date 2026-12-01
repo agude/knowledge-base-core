@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .harness import Kb
+from .harness import Kb, link_fixture_pages
 
 ARTICLE = (
     "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n\n"
@@ -21,12 +21,131 @@ def test_help_lists_the_subcommands(git_kb: Kb) -> None:
 
     assert result.returncode == 0
     assert result.stdout.startswith(
-        "Usage: kb edit {replace,append,insert,move,remove,meta,extract,merge} ...\n\n"
+        "Usage: kb edit {replace,append,insert,move,remove,supersede,meta,extract,merge} ...\n\n"
     )
     insert = git_kb("edit", "insert", "--help")
     assert insert.stdout.startswith(
         "Usage: kb edit insert ARTICLE (--after FRAGMENT | --before FRAGMENT)\n"
     )
+
+
+def test_supersede_replaces_status_and_creates_cited_history_in_a_page_batch(
+    git_kb: Kb,
+) -> None:
+    path = "knowledge/projects/solver.md"
+    article = (
+        "---\ntitle: Solver\nupdated: 2026-11-30\n---\n\n"
+        "# Solver\n\n## Status\n\nThe solver uses algorithm v1.\n\n"
+        "## Open items\n\nNone.\n\n"
+        "## Decisions\n\n- 2026-11-20: Keep the current algorithm.[^decision]\n\n"
+        "## Related\n\n- [Index](../index.md)\n\n"
+        "[^decision]: Alex, 2026-11-20\n"
+    )
+    target = git_kb.content / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(article, encoding="utf-8")
+    link_fixture_pages(git_kb)
+    git_kb.git("add", "--", path, "knowledge/index.md")
+    git_kb.git("commit", "-qm", "Add a fixture project page")
+    before = git_kb.git("rev-parse", "HEAD")
+
+    without_batch = git_kb(
+        "edit",
+        "supersede",
+        f"{path}#1",
+        "--text",
+        "New solver uses algorithm v2.",
+        "--history",
+        "2026-12-01: The solver used algorithm v1.",
+        "--cite",
+        "old-solver=Alex, 2026-12-01",
+    )
+    assert without_batch.returncode == 1
+    assert "start a batch" in without_batch.stderr
+    assert target.read_text(encoding="utf-8") == article
+
+    started = git_kb("curate", "start", "--pages", path)
+    assert started.returncode == 0, started.stderr
+    run = started.stdout.splitlines()[0].removeprefix("Created batch: ")
+    edited = git_kb(
+        "edit",
+        "supersede",
+        f"{path}#1",
+        "--text",
+        "-",
+        "--history",
+        "2026-12-01: The solver used algorithm v1.",
+        "--cite",
+        "old-solver=Alex, 2026-12-01",
+        stdin="The solver uses algorithm v2.\n",
+    )
+
+    assert edited.returncode == 0, edited.stderr
+    assert "History" in edited.stdout
+    assert git_kb.git("rev-parse", "HEAD") == before
+
+    first_edit = target.read_text(encoding="utf-8")
+    for locator in (f"{path}#4", f"{path}#top"):
+        refused = git_kb(
+            "edit",
+            "supersede",
+            locator,
+            "--text",
+            "Attempted replacement.",
+            "--history",
+            "2026-12-03: Attempted change.",
+            "--cite",
+            "attempt=Alex, 2026-12-03",
+        )
+        assert refused.returncode == 1
+        assert target.read_text(encoding="utf-8") == first_edit
+
+    collision = git_kb(
+        "edit",
+        "supersede",
+        f"{path}#1",
+        "--text",
+        "Attempted replacement.",
+        "--history",
+        "2026-12-03: Attempted change.",
+        "--cite",
+        "old-solver=Alex, 2026-12-03",
+    )
+    assert collision.returncode == 1
+    assert "already has a different definition" in collision.stderr
+    assert target.read_text(encoding="utf-8") == first_edit
+
+    edited_again = git_kb(
+        "edit",
+        "supersede",
+        f"{path}#1",
+        "--text",
+        "The solver uses algorithm v3.",
+        "--history",
+        "2026-12-02: The solver used algorithm v2.",
+        "--cite",
+        "older-solver=Alex, 2026-12-02",
+    )
+    assert edited_again.returncode == 0, edited_again.stderr
+    changed = target.read_text(encoding="utf-8")
+    assert "The solver uses algorithm v3." in changed
+    assert (
+        "## History\n"
+        "\n- 2026-12-01: The solver used algorithm v1.[^old-solver]\n"
+        "- 2026-12-02: The solver used algorithm v2.[^older-solver]\n"
+    ) in changed
+    assert changed.index("## History") < changed.index("## Related")
+    assert "[^old-solver]: Alex, 2026-12-01" in changed
+    assert "[^older-solver]: Alex, 2026-12-02" in changed
+    assert "[^old-solver]: Alex, 2026-12-01\n[^older-solver]: Alex, 2026-12-02\n" in changed
+    linted = git_kb("lint", path)
+    assert linted.returncode == 0, linted.stdout + linted.stderr
+    assert "Lint: 0 errors" in linted.stdout
+
+    finished = git_kb("curate", "finish", run)
+    assert finished.returncode == 0, finished.stderr
+    assert git_kb.git("rev-parse", "HEAD") != before
+    assert git_kb.git("status", "--porcelain") == ""
 
 
 def test_insert_reports_the_new_locator_renumbering(git_kb: Kb) -> None:

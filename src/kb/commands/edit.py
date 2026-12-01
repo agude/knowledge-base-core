@@ -7,13 +7,28 @@ publishes the edits with the batch.
 """
 
 import os
+import posixpath
 import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from kb import args, articles, corpus, lint, lock, model, scratch, secrets, sections
+from kb import (
+    args,
+    articles,
+    corpus,
+    dates,
+    footnotes,
+    links,
+    lint,
+    lock,
+    model,
+    scratch,
+    secrets,
+    sections,
+)
 from kb.args import Spec
 from kb.commands import curate, page
 from kb.context import load
@@ -23,6 +38,19 @@ from kb.locators import NUMBERED, parse_locator
 WHO = "edit"
 PLACEMENT = frozenset({"--after", "--before"})
 TAKES_TOP = frozenset({"replace", "append"})
+
+
+@dataclass(frozen=True)
+class SupersedeArguments:
+    """Validated input for one supersede operation."""
+
+    text: str
+    text_source: str
+    history: str
+    label: str
+    target: str
+
+
 REPLACE_SPEC = Spec(
     usage="edit replace LOCATOR",
     summary=(
@@ -55,18 +83,28 @@ MOVE_SPEC = Spec(
     valued=PLACEMENT,
 )
 REMOVE_SPEC = Spec(usage="edit remove LOCATOR", summary="Delete section LOCATOR.")
+SUPERSEDE_SPEC = Spec(
+    usage="edit supersede ARTICLE#SECTION --text NEW_TEXT --history ENTRY --cite LABEL=TARGET",
+    summary=(
+        "Replace a section, append a dated and cited History entry, and create its footnote. "
+        "Use --text - to read NEW_TEXT from stdin. Requires an open curation batch."
+    ),
+    valued=frozenset({"--text", "--history", "--cite"}),
+)
 SPECS = {
     "replace": REPLACE_SPEC,
     "append": APPEND_SPEC,
     "insert": INSERT_SPEC,
     "move": MOVE_SPEC,
     "remove": REMOVE_SPEC,
+    "supersede": SUPERSEDE_SPEC,
 }
 SPEC = Spec(
-    usage="edit {replace,append,insert,move,remove,meta,extract,merge} ...",
+    usage="edit {replace,append,insert,move,remove,supersede,meta,extract,merge} ...",
     summary=(
         "Place section text from stdin in a knowledge article and report the resulting "
-        "locators, edit page metadata, extract sections, or merge pages. Edits write to the worktree."
+        "locators, supersede a value with a dated History entry, edit page metadata, "
+        "extract sections, or merge pages. Edits write to the worktree."
     ),
 )
 
@@ -90,6 +128,11 @@ def run(words: Sequence[str]) -> int:
         return 0
     if len(parsed.words) != 1:
         raise spec.usage_error()
+    supersede = _supersede_arguments(parsed.values) if action == "supersede" else None
+    if supersede is not None and supersede.text == "-":
+        supersede = SupersedeArguments(
+            sys.stdin.read(), "text on stdin", supersede.history, supersede.label, supersede.target
+        )
     placement = _placement(action, spec, parsed.values)
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
@@ -103,20 +146,17 @@ def run(words: Sequence[str]) -> int:
         supplied = None
         if action in {"replace", "append", "insert"}:
             supplied = sys.stdin.read()
+        if supersede is not None:
+            _validate_citation_target(relpath, supersede.target)
         git_directory = lock.git_dir(root, WHO)
         backend = lock.default_backend(sys.platform)
         with lock.write_lock(git_directory, wait, backend):
-            curate.check_section_edit_scope(root, relpath, WHO)
-            if supplied is not None:
-                _scan(git_directory, supplied)
-            article = articles.read(root, relpath, WHO)
-            edit = _operation(action, fragment, placement, supplied)
-            try:
-                edited = sections.edit_with_footnotes(article.text, edit)
-            except sections.EditError as error:
-                raise KbError(_refusal(relpath, article.text, str(error))) from error
-            report = _check(root, relpath, article.text, edited)
-            articles.write(root, git_directory, article, edited.text, WHO)
+            if supersede is None:
+                report = _run_section_edit(
+                    root, relpath, action, fragment, placement, supplied, git_directory
+                )
+            else:
+                report = _run_supersede(root, relpath, fragment or "", supersede, git_directory)
     except lock.LockBusy as busy:
         raise KbError(
             f"{WHO}: content repository is busy (waited {busy.waited}s for the lock)"
@@ -148,6 +188,134 @@ def _placement(action: str, spec: Spec, values: dict[str, str]) -> tuple[str, st
     return placement, anchor
 
 
+def _supersede_arguments(values: dict[str, str]) -> SupersedeArguments:
+    """Validate command values and return structured supersede input."""
+    text = values.get("--text")
+    history = values.get("--history")
+    citation = values.get("--cite")
+    if text is None or history is None or citation is None:
+        raise SUPERSEDE_SPEC.usage_error()
+    label, separator, target = citation.partition("=")
+    if not separator or footnotes.LABEL.fullmatch(f"[^{label}]") is None or not target.strip():
+        raise KbError(f"{WHO}: --cite must be LABEL=TARGET")
+    if text == "":
+        raise KbError(f"{WHO}: supersede text is empty")
+    if _has_heading_line(history):
+        raise KbError(f"{WHO}: --history must not contain a heading line")
+    if _has_heading_line(target):
+        raise KbError(f"{WHO}: --cite TARGET must not contain a heading line")
+    label = label.casefold()
+    match = dates.ISO_DATE.match(history)
+    if (
+        match is None
+        or dates.parse_date(match[0]) is None
+        or (match.end() < len(history) and history[match.end()] not in " \t:;,.!?-")
+    ):
+        raise KbError(f"{WHO}: --history must start with a valid YYYY-MM-DD date")
+    return SupersedeArguments(text, "supplied text", history, label, target.strip())
+
+
+def _has_heading_line(text: str) -> bool:
+    """Whether Markdown recognizes a heading line in supplied command text."""
+    return bool(model.parse("", text).heading_lines)
+
+
+def _validate_citation_target(relpath: str, target: str) -> None:
+    """Accept one of the three documented footnote target forms."""
+    if target.startswith("Alex, "):
+        supplied_date = target.removeprefix("Alex, ")
+        if dates.ISO_DATE.fullmatch(supplied_date) and dates.parse_date(supplied_date) is not None:
+            return
+    if target.startswith("`") and target.endswith("`"):
+        raw_locator = target[1:-1]
+        locator = parse_locator(raw_locator)
+        if locator.path.startswith("observations/pending/") and locator.path.endswith(".md"):
+            archived = raw_locator.replace("observations/pending/", "observations/archived/", 1)
+            raise KbError(f"{WHO}: pending footnote observation: {raw_locator}; use {archived}")
+        if locator.path.startswith("observations/archived/") and locator.path.endswith(".md"):
+            return
+    citation = model.parse(relpath, f"# Citation\n\n[^target]: {target}\n")
+    references = links.references(citation)
+    if target.startswith("[") and target.endswith(")") and len(references) == 1:
+        local_target = references[0].local_target()
+        if local_target is not None:
+            destination = posixpath.normpath(local_target.path)
+            if destination.startswith("sources/") and destination.endswith(".md"):
+                return
+    raise KbError(
+        f"{WHO}: --cite TARGET must be a sources link, an inline-code observation locator, "
+        "or Alex, YYYY-MM-DD"
+    )
+
+
+def _run_section_edit(
+    root: Path,
+    relpath: str,
+    action: str,
+    fragment: str | None,
+    placement: tuple[str, str] | None,
+    supplied: str | None,
+    git_directory: Path,
+) -> str:
+    """Apply a regular section edit inside the caller's write lock."""
+    curate.check_section_edit_scope(root, relpath, WHO)
+    if supplied is not None:
+        _scan(git_directory, supplied)
+    article = articles.read(root, relpath, WHO)
+    try:
+        edited = sections.edit_with_footnotes(
+            article.text, _operation(action, fragment, placement, supplied)
+        )
+    except sections.EditError as error:
+        raise KbError(_refusal(relpath, article.text, str(error))) from error
+    report = _check(root, relpath, article.text, edited)
+    articles.write(root, git_directory, article, edited.text, WHO)
+    return report
+
+
+def _run_supersede(
+    root: Path,
+    relpath: str,
+    fragment: str,
+    values: SupersedeArguments,
+    git_directory: Path,
+) -> str:
+    """Apply a supersede edit, retaining H3s and the meaning of existing citations."""
+    batch = curate.require_open_batch(root, WHO)
+    curate.check_page_scope(root, batch, relpath, WHO)
+    _scan(git_directory, values.text, source=values.text_source)
+    _scan(git_directory, values.history, source="--history")
+    _scan(git_directory, values.target, source="--cite")
+    article = articles.read(root, relpath, WHO)
+    try:
+        definition = sections.supersede_definition(article.text, values.label, values.target)
+        entry = _history_item(values.history, values.label)
+        edited = sections.edit_with_footnotes(
+            article.text,
+            lambda text: sections.supersede(
+                text, fragment, values.text, entry, values.label, definition
+            ),
+            tight_additions=True,
+        )
+    except sections.EditError as error:
+        raise KbError(_refusal(relpath, article.text, str(error))) from error
+    new_document = model.parse(relpath, edited.text)
+    history = sections._h2_named(new_document, "History")
+    extra_written = () if history is None else (history,)
+    report = _check(root, relpath, article.text, edited, extra_written=extra_written)
+    articles.write(root, git_directory, article, edited.text, WHO)
+    return report
+
+
+def _history_item(entry: str, label: str) -> str:
+    """Format one dated History entry and keep multiline text in the list item."""
+    lines = entry.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
+    formatted = [f"- {lines[0]}", *(f"  {line}" if line else "" for line in lines[1:])]
+    last_content = max(index for index, line in enumerate(formatted) if line.strip())
+    formatted[last_content] += f"[^{label}]"
+    return "\n".join(formatted)
+
+
 def _target(root: Path, action: str, word: str) -> tuple[str, str | None]:
     """The article under knowledge/ and the numbered section the action needs."""
     locator = parse_locator(word)
@@ -158,8 +326,10 @@ def _target(root: Path, action: str, word: str) -> tuple[str, str | None]:
         raise KbError(f"{WHO}: the article must be a Markdown file under knowledge/: {relpath}")
     if not (root / relpath).is_file():
         raise KbError(f"{WHO}: no such article: {relpath}")
-    takes_section = action in {"replace", "append", "move", "remove"}
+    takes_section = action in {"replace", "append", "move", "remove", "supersede"}
     fragment = locator.fragment
+    if action == "supersede" and fragment == "top":
+        raise KbError(f"{WHO}: supersede cannot target #top; choose a numbered section")
     if action in TAKES_TOP and fragment == "top":
         return relpath, fragment
     if takes_section and (fragment is None or NUMBERED.fullmatch(fragment) is None):
@@ -197,17 +367,28 @@ def _operation(
     return lambda article: sections.move(article, key, anchor, where)
 
 
-def _scan(git_directory: Path, text: str) -> None:
+def _scan(git_directory: Path, text: str, *, source: str = "text on stdin") -> None:
     """Refuse writer text that matches a secret check before anything is written."""
     found = secrets.findings(scratch.shared_directory(git_directory, WHO), text)
     if found:
         lines = sorted({line for _, line in found})
         kinds = ", ".join(sorted({kind for kind, _ in found}))
         listing = ", ".join(str(line) for line in lines)
-        raise KbError(f"{WHO}: possible secret in the text on stdin ({kinds}) at line {listing}")
+        description = {
+            "text on stdin": "the text on stdin",
+            "supplied text": "the supplied text",
+        }.get(source, source)
+        raise KbError(f"{WHO}: possible secret in {description} ({kinds}) at line {listing}")
 
 
-def _check(root: Path, relpath: str, before: str, edited: sections.Edited) -> str:
+def _check(
+    root: Path,
+    relpath: str,
+    before: str,
+    edited: sections.Edited,
+    *,
+    extra_written: Sequence[model.Section] = (),
+) -> str:
     """Refuse new lint errors, then report written sections, renumbering, and new warnings."""
     old = model.parse(relpath, before)
     new = model.parse(relpath, edited.text)
@@ -223,6 +404,12 @@ def _check(root: Path, relpath: str, before: str, edited: sections.Edited) -> st
     if written is not None and new.body_start <= written.start < new.top_end:
         lines.append(f"  {relpath}#top | {new.h1 or new.title or ''}")
     lines.extend(f"  {relpath}#{item.key} | {item.heading}" for item in _written(new, edited))
+    written_keys = {item.key for item in _written(new, edited)}
+    lines.extend(
+        f"  {relpath}#{item.key} | {item.heading}"
+        for item in extra_written
+        if item.key not in written_keys
+    )
     lines.extend(_renumbered(relpath, old, new))
     lines.extend(
         f"Warning: {item.path}:{item.line}: {item.message}"

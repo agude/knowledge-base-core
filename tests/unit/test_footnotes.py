@@ -60,6 +60,20 @@ end of example`.
     assert "[^proof]:" not in "\n".join(document.cited_lines(last))
 
 
+def test_footnote_reference_columns_include_list_and_table_markers() -> None:
+    text = (
+        "# Example\n\n## History\n\n- 2026-11-01: Parent\n"
+        "  - Nested claim.[^list]\n\n"
+        "| Claim | Evidence |\n|---|---|\n| Fact | Citation.[^table] |\n\n"
+        "[^list]: List source\n[^table]: Table source\n"
+    )
+    document = model.parse("knowledge/example.md", text)
+    references = {reference.label: reference for reference in document.footnotes.references}
+
+    assert references["list"].column == document.lines[references["list"].line].index("[^list]")
+    assert references["table"].column == document.lines[references["table"].line].index("[^table]")
+
+
 def test_section_edits_normalize_placement_and_keep_crlf() -> None:
     original = (
         "# Title\r\n\r\n## First\r\n\r\nFirst.[^a]\r\n\r\n"

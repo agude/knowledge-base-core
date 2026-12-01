@@ -296,6 +296,16 @@ list items. Markdown links inside definitions use the
 same checks as links in article prose. `kb read ARTICLE#SECTION` and
 `kb recall` print the cited definitions after each displayed section.
 
+V8 checks top-level list items under `## Decisions` and `## History`, including
+items in their H3 subsections. Each item must start with a valid `YYYY-MM-DD`
+date and cite a footnote; nested items are part of their parent entry, and a
+reference anywhere in the item satisfies that citation rule. Each sentence
+containing `as of YYYY-MM-DD` must cite a footnote in its Markdown paragraph or
+table cell. Fenced and indented code blocks are skipped. Normal lint and the
+content hook apply V8 to pages without retired front-matter fields or section
+markers, so unmigrated pages continue to pass. `kb lint --strict` applies V8
+to every page and promotes deprecation warnings to errors.
+
 `kb lint --stale [N]` lists up to N dates (20 by default) from H2 or H3
 sections titled Status or Open items, regardless of capitalization.
 Each row shows the locator, heading, and date, oldest first. If a date is
@@ -401,6 +411,7 @@ kb edit insert ARTICLE --before FRAGMENT < SECTIONS
 kb edit move LOCATOR --after FRAGMENT
 kb edit move LOCATOR --before FRAGMENT
 kb edit remove LOCATOR
+kb edit supersede ARTICLE#SECTION --text NEW_TEXT --history ENTRY --cite LABEL=TARGET
 ```
 
 The writer supplies the text; `kb edit` decides where it lands. `LOCATOR` is an
@@ -410,8 +421,8 @@ H3s) or `ARTICLE#N.M` (one H3). `replace` and `append` also take
 section number, or `top` with `--after` for a new first H2.
 
 - `replace` swaps the whole section for the sections on stdin. The text must
-  start with a heading of the same level. Several sections split one. To edit
-  one entry or add a bullet mid-section, rewrite the section and replace it.
+  start with a heading of the same level. Several sections split one. Rewrite
+  the section and replace it when no old value needs to be kept in History.
   `replace` strips valid legacy section markers from stdin, including markers
   copied from `kb read`.
   With `#top`, the prose on stdin replaces the lead and the H1 stays. The text
@@ -424,6 +435,34 @@ section number, or `top` with `--after` for a new first H2.
   H3.
 - `move` takes a whole section to a new place under the same rules.
 - `remove` deletes a whole section.
+- `supersede` replaces the section body with `--text` and appends `--history`
+  as a dated list entry under `## History`. It creates that heading before
+  `## Related` when needed. The command adds `[^LABEL]` to the History entry
+  and writes its definition from `TARGET`. Use supersede when a value has
+  changed and the old value must remain in History; use `replace` for edits
+  that do not preserve a prior value. `ENTRY` starts with a valid `YYYY-MM-DD`
+  date. `NEW_TEXT` is the section body without its heading and must not contain
+  H1, H2, or H3 headings. Supersede takes a numbered section, refuses `#top`
+  and the `## History` section itself, and refuses headings in `ENTRY` or
+  `TARGET`. It reuses an existing `LABEL` only when its definition text is
+  identical; a different definition is refused so older citations keep their
+  meaning. `TARGET` is a Markdown link to a `sources/` record, an inline-code
+  locator under `observations/archived/`, or `Alex, YYYY-MM-DD`. A pending
+  observation locator is refused with its archived path.
+
+```sh
+kb edit supersede knowledge/projects/solver.md#1 \
+  --text - \
+  --history "2026-12-01: The solver used algorithm v1." \
+  --cite old-solver="Alex, 2026-12-01" <<'EOF'
+The solver uses algorithm v2.
+EOF
+```
+
+`--text -` reads the replacement from stdin. Supersede requires an open
+curation batch. Start a page batch with `kb curate start --pages PATH...` when
+the edit is not part of an observation batch. The edit stays in the worktree;
+`kb curate finish` commits the batch.
 
 Section edits keep footnote definitions at the end of the article and remove
 definitions whose last reference an edit removes. Include new definitions
@@ -432,8 +471,8 @@ existing label. Labels match case-insensitively. The new text applies to
 every section that cites the label. You can also include its unchanged
 definition when copying a section from `kb read`.
 
-Text on stdin is scanned for possible secrets before anything is written. It
-must not start with `---`, contain an H1, or leave a code fence open. CRLF
+Writer-supplied text is scanned for possible secrets before anything is
+written. It must not start with `---`, contain an H1, or leave a code fence open. CRLF
 input is normalized and written with the article's line ending. Outside the
 edited prose and footnote definitions, lines keep their bytes. The edited
 article is linted in memory, and an edit

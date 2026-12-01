@@ -49,3 +49,11 @@ def test_each_skill_has_named_front_matter_and_stays_under_500_lines(name: str) 
     fields = dict(line.split(":", 1) for line in lines[1:end] if ":" in line)
     assert fields.get("name", "").strip() == name
     assert fields.get("description", "").strip()
+
+
+def test_curate_skill_places_v8_after_the_citation_forms_list() -> None:
+    text = skill_text("curate")
+    introduction = "Use any of these citation forms as the\ndefinition body:\n\n- A Markdown link"
+
+    assert introduction in text
+    assert text.index("- Plain text `Alex, YYYY-MM-DD`") < text.index("Lint V8 checks")

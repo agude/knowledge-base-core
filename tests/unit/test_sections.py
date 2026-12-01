@@ -179,3 +179,169 @@ def test_append_top_without_an_h1_or_lead_keeps_the_front_matter_gap() -> None:
     edited = sections.append_top(text, "Lead.")
 
     assert edited.text == "---\ntitle: T\n---\n\nLead.\n\n## One\n\nBody.\n"
+
+
+def test_supersede_preserves_h3s_and_only_prunes_removed_body_citations() -> None:
+    text = (
+        "# T\n\n## Status\n\nOld status.[^old]\n\n"
+        "### Details\n\nDetails remain.[^details]\n\n"
+        "## Related\n\n- [Index](index.md)\n\n"
+        "[^old]: Alex, 2026-01-01\n[^details]: Alex, 2026-01-02\n"
+    )
+
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced the old status.[^new]",
+        "new",
+        "Alex, 2026-02-01",
+    )
+
+    assert "## Status\n\nNew status.\n\n### Details\n\nDetails remain.[^details]" in edited.text
+    assert "[^old]:" not in edited.text
+    assert "[^details]: Alex, 2026-01-02" in edited.text
+    assert "[^new]: Alex, 2026-02-01" in edited.text
+
+
+@pytest.mark.parametrize(
+    ("related", "expected_order"),
+    [
+        (False, "## Status\n\nNew status.\n\n## Other\n\nBody.\n\n## History\n"),
+        (True, "## Other\n\nBody.\n\n## History\n"),
+    ],
+)
+def test_supersede_creates_history_at_the_expected_h2_position(
+    related: bool, expected_order: str
+) -> None:
+    text = "# T\n\n## Status\n\nOld.\n\n## Other\n\nBody.\n"
+    if related:
+        text += "\n## Related\n\n- [Index](index.md)\n"
+
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced the old status.[^new]",
+        "new",
+        "Alex, 2026-02-01",
+    )
+
+    assert expected_order in edited.text
+    if related:
+        assert edited.text.index("## History") < edited.text.index("## Related")
+
+
+def test_supersede_appends_tightly_and_keeps_history_h3s() -> None:
+    text = (
+        "# T\n\n## Status\n\nOld.\n\n## History\n\n"
+        "- 2026-01-01: Original.[^old]\n\n### Details\n\nHistory detail.\n\n"
+        "## Related\n\n- [Index](index.md)\n\n[^old]: Alex, 2026-01-01\n"
+    )
+
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced the old status.[^new]",
+        "new",
+        "Alex, 2026-02-01",
+    )
+
+    assert (
+        "## History\n\n- 2026-01-01: Original.[^old]\n"
+        "- 2026-02-01: Replaced the old status.[^new]\n\n### Details\n"
+    ) in edited.text
+    assert "History detail." in edited.text
+    assert "[^old]: Alex, 2026-01-01\n[^new]: Alex, 2026-02-01\n" in edited.text
+
+
+def test_supersede_keeps_crlf_line_endings() -> None:
+    text = "# T\n\n## Status\n\nOld.\n"
+    crlf = text.replace("\n", "\r\n")
+
+    edited = sections.supersede(
+        crlf,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced the old status.[^new]",
+        "new",
+        "Alex, 2026-02-01",
+    )
+
+    assert "\n" not in edited.text.replace("\r\n", "")
+    assert edited.text.endswith("[^new]: Alex, 2026-02-01\r\n")
+
+
+def test_supersede_keeps_multiline_history_inside_its_list_item() -> None:
+    text = "# T\n\n## Status\n\nOld.\n"
+
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced the old status.\n  More detail.[^new]",
+        "new",
+        "Alex, 2026-02-01",
+    )
+
+    assert "- 2026-02-01: Replaced the old status.\n  More detail.[^new]" in edited.text
+
+
+def test_supersede_reuses_an_identical_existing_label() -> None:
+    text = (
+        "# T\n\n## Status\n\nOld.\n\n## History\n\n"
+        "- 2026-01-01: Earlier value.[^shared]\n\n"
+        "[^shared]: Alex, 2026-01-01\n"
+    )
+
+    edited = sections.supersede(
+        text,
+        "1",
+        "New status.",
+        "- 2026-02-01: Replaced the old status.[^shared]",
+        "shared",
+        "Alex, 2026-01-01",
+    )
+
+    assert "- 2026-01-01: Earlier value.[^shared]" in edited.text
+    assert "- 2026-02-01: Replaced the old status.[^shared]" in edited.text
+    assert edited.text.count("[^shared]:") == 1
+    assert "[^shared]: Alex, 2026-01-01" in edited.text
+
+
+def test_supersede_refuses_to_change_an_existing_label_without_mutating_input() -> None:
+    text = (
+        "# T\n\n## Status\n\nOld.\n\n## History\n\n"
+        "- 2026-01-01: Earlier value.[^shared]\n\n"
+        "[^shared]: Alex, 2026-01-01\n"
+    )
+    before = text
+
+    with pytest.raises(sections.EditError, match="already has a different definition"):
+        sections.supersede(
+            text,
+            "1",
+            "New status.",
+            "- 2026-02-01: Replaced the old status.[^shared]",
+            "shared",
+            "Alex, 2026-02-02",
+        )
+
+    assert text == before
+
+
+@pytest.mark.parametrize(
+    ("key", "message"),
+    [("top", "cannot target #top"), ("2", "cannot target the ## History section")],
+)
+def test_supersede_refusals_do_not_change_the_article(key: str, message: str) -> None:
+    text = "# T\n\n## Status\n\nOld.\n\n## History\n\n- 2026-01-01: Previous.[^old]\n"
+    before = text
+
+    with pytest.raises(sections.EditError, match=message):
+        sections.supersede(
+            text, key, "New status.", "- 2026-02-01: Replaced it.[^new]", "new", "Alex, 2026-02-01"
+        )
+
+    assert text == before

@@ -30,9 +30,9 @@ def test_cli_strict_promotes_only_deprecation_warnings(
     monkeypatch.setenv("KB_CONTENT", str(tmp_path))
     check_document = lint.check_document
 
-    def check_with_deprecation(document: Document) -> list[lint.Finding]:
+    def check_with_deprecation(document: Document, *, strict: bool = False) -> list[lint.Finding]:
         return [
-            *check_document(document),
+            *check_document(document, strict=strict),
             lint.Finding.deprecated(document.path, 7, "test-only syntax"),
         ]
 
