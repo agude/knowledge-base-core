@@ -93,12 +93,12 @@ def test_uncurated_pending_transcript_shows_its_matching_line(kb: Kb) -> None:
     result = kb("recall", "family", "share")
     assert result.returncode == 0
     assert result.stdout == (
-        "knowledge/infra/syncthing.md#1 | Folder layout | updated 2026-10-20 | 0 sources\n"
+        "knowledge/infra/syncthing.md#1 | Folder layout | updated 2026-10-20\n"
         "## Folder layout\n"
         "\n"
         "The family share is /srv/sync/family, one folder per family member.\n"
         "\n"
-        "knowledge/infra/syncthing.md#top | Syncthing | updated 2026-10-20 | 0 sources\n"
+        "knowledge/infra/syncthing.md#top | Syncthing | updated 2026-10-20\n"
         "# Syncthing\n"
         "\n"
         "Syncthing keeps the family folders in step across the laptops.\n"

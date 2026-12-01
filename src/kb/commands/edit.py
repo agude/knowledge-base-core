@@ -1,7 +1,7 @@
 """kb edit: place writer-supplied section text in an article.
 
 The writer supplies whole sections, or paragraphs to append, on stdin. kb edit decides
-where the text lands, keeps the section metadata that a rewrite omits, checks the result,
+where the text lands, checks the result,
 and replaces the file atomically under the write lock. It never commits; curate finish
 publishes the edits with the batch.
 """
@@ -27,8 +27,7 @@ REPLACE_SPEC = Spec(
     summary=(
         "Replace section LOCATOR (ARTICLE#N or ARTICLE#N.M) with the sections on stdin. "
         "The text starts with a heading of the same level and may hold several sections, "
-        "which splits one. A rewritten section without a metadata comment keeps the "
-        "comment of the replaced section with the same heading. ARTICLE#top replaces "
+        "which splits one. Replacing a section removes its legacy marker. ARTICLE#top replaces "
         "the lead between the H1 and the first H2 with prose that has no H2 or H3."
     ),
 )

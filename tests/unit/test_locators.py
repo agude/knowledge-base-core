@@ -83,16 +83,14 @@ def test_select_missing_section_is_none() -> None:
 
 
 def test_header_adds_status_and_a_singular_or_plural_source_count() -> None:
-    assert locators.header("a.md#1", "Heading", "updated 2026-01-01", 1) == (
-        "a.md#1 | Heading | updated 2026-01-01 | 1 source"
+    assert locators.header("a.md#1", "Heading", "updated 2026-01-01") == (
+        "a.md#1 | Heading | updated 2026-01-01"
     )
-    assert locators.header("a.md#1", "Heading", "unknown", 0) == (
-        "a.md#1 | Heading | unknown | 0 sources"
-    )
+    assert locators.header("a.md#1", "Heading", "unknown") == ("a.md#1 | Heading | unknown")
 
 
 def test_header_without_status_or_sources_is_locator_and_heading() -> None:
-    assert locators.header("obs.md", "Title", None, None) == "obs.md | Title"
+    assert locators.header("obs.md", "Title", None) == "obs.md | Title"
 
 
 def test_block_joins_the_header_and_lines_and_ends_with_a_newline() -> None:

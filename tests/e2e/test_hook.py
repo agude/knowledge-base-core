@@ -143,15 +143,17 @@ def test_a_legacy_article_lints_with_warnings_and_commits_through_the_hook(git_k
     relpath = "knowledge/infra/backups.md"
     legacy = ARTICLE.replace(
         "updated: 2026-10-20\n",
-        "updated: 2026-10-20\nverified: invalid\nttl: 0\n",
-    )
+        "updated: 2026-10-20\nverified: invalid\nttl: 0\nsources: missing.md\n",
+    ).replace("## 1. Schedule\n", "## 1. Schedule\n<!-- kb-section: status=invalid; ttl=0 -->\n")
     _write(git_kb, relpath, legacy)
     linted = git_kb("lint", relpath)
     assert linted.returncode == 0, linted.stderr
     assert linted.stdout == (
         f"{relpath}:4: warning: deprecated: front matter verified\n"
         f"{relpath}:5: warning: deprecated: front matter ttl\n"
-        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
+        f"{relpath}:6: warning: deprecated: front matter sources\n"
+        f"{relpath}:11: warning: deprecated: section marker\n"
+        "Lint: 0 errors, 4 warnings in 1 file(s)\n"
     )
 
     _install_hook(git_kb)
@@ -162,6 +164,8 @@ def test_a_legacy_article_lints_with_warnings_and_commits_through_the_hook(git_k
     assert result.returncode == 0, result.stderr
     assert "deprecated: front matter verified" in result.stderr
     assert "deprecated: front matter ttl" in result.stderr
+    assert "deprecated: front matter sources" in result.stderr
+    assert "deprecated: section marker" in result.stderr
     assert f"hook: stamped updated: {TODAY} on 1 article(s)" in result.stderr
     assert _committed(git_kb, relpath) == legacy.replace("2026-10-20", TODAY)
 
@@ -215,7 +219,7 @@ def test_removing_an_article_that_another_article_cites_is_refused(git_kb: Kb) -
     assert "missing local Markdown link target: backups.md" in result.stderr
 
 
-def test_removing_an_archived_observation_that_an_article_cites_is_refused(git_kb: Kb) -> None:
+def test_removing_an_archive_named_only_in_legacy_sources_is_allowed(git_kb: Kb) -> None:
     archived = "observations/archived/20261015T120000-b1c2d3e4.md"
     _write(git_kb, archived, "---\ntitle: Cited\ncreated: 2026-10-15\n---\n\n## 1. Note\n\nText.\n")
     _write(
@@ -231,8 +235,7 @@ def test_removing_an_archived_observation_that_an_article_cites_is_refused(git_k
 
     result = _commit(git_kb, "Remove the archived observation")
 
-    assert result.returncode == 1
-    assert f"missing local source reference: {archived}" in result.stderr
+    assert result.returncode == 0, result.stderr
 
 
 def test_preexisting_findings_are_reported_and_do_not_block(git_kb: Kb) -> None:

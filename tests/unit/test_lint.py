@@ -56,42 +56,6 @@ def test_long_and_duplicate_h2_sections_are_warnings() -> None:
     ]
 
 
-def test_section_metadata_requires_key_value_syntax() -> None:
-    text = valid_article("# Example\n## Section\n<!-- kb-section: status: current -->\n")
-
-    assert [finding[2] for finding in inspect(text)] == ["malformed field 'status: current'"]
-
-
-def test_knowledge_sections_reject_synced() -> None:
-    text = valid_article("# Example\n## Section\n<!-- kb-section: synced=2026-10-01 -->\n")
-
-    assert [finding[2] for finding in inspect(text)] == ["synced is a sources/ field"]
-
-
-def test_supersedes_requires_existing_other_sections_and_acyclic_edges() -> None:
-    text = valid_article(
-        "# Example\n"
-        "## One\n<!-- kb-section: supersedes=abc -->\n"
-        "## Two\n<!-- kb-section: status=superseded; supersedes=3 -->\n"
-        "## Three\n<!-- kb-section: supersedes=2 -->\n"
-        "## Four\n<!-- kb-section: supersedes=4 -->\n"
-    )
-
-    messages = [finding[2] for finding in inspect(text)]
-    assert messages == [
-        "invalid supersedes locator: abc",
-        "superseded section must not declare supersedes",
-        "supersedes relationship contains a cycle",
-        "section cannot supersede itself: 4",
-    ]
-
-
-def test_missing_supersedes_target_is_reported() -> None:
-    text = valid_article("# Example\n## One\n<!-- kb-section: supersedes=9 -->\n")
-
-    assert [finding[2] for finding in inspect(text)] == ["supersedes section does not exist: 9"]
-
-
 def test_fragments_accept_kb_locators_exact_headings_and_ascii_slugs() -> None:
     document = model.parse(
         "knowledge/target.md",
@@ -168,7 +132,7 @@ def test_reference_findings_check_reference_links_and_exact_anchors(tmp_path: Pa
     ]
 
 
-def test_references_keep_frontmatter_items_and_skip_code() -> None:
+def test_references_skip_legacy_metadata_and_code() -> None:
     document = model.parse(
         "knowledge/source.md",
         "---\n"
@@ -188,24 +152,6 @@ def test_references_keep_frontmatter_items_and_skip_code() -> None:
         "label=[not a link](missing-meta-link.md) -->\n",
     )
 
-    assert [
-        (reference.kind, reference.destination, reference.line)
-        for reference in lint.references(document)
-    ] == [
-        ("source", "first.md", 4),
-        ("source", "second.md#section", 5),
-        ("link", "third.md", 8),
-        ("source", "fourth.md", 14),
-        ("source", "fifth.md#part", 14),
-    ]
-
-
-def test_superseded_section_must_not_declare_even_an_invalid_supersedes_target() -> None:
-    text = valid_article(
-        "# Example\n## One\n<!-- kb-section: status=superseded; supersedes=abc -->\n"
-    )
-
-    assert [finding[2] for finding in inspect(text)] == [
-        "invalid supersedes locator: abc",
-        "superseded section must not declare supersedes",
+    assert [(reference.destination, reference.line) for reference in lint.references(document)] == [
+        ("third.md", 8),
     ]

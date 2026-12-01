@@ -202,14 +202,14 @@ kb lint [PATH...] [--strict]
 With no path, `kb lint` checks every Markdown article under `knowledge/`. A
 path can name one article or a directory under `knowledge/`; paths outside
 that directory are refused. The command reports errors for missing or invalid
-front matter, H1 and code-fence problems, invalid section metadata, bad
-`supersedes` references, missing local source or Markdown-link targets, and
+front matter, H1 and code-fence problems, missing local Markdown-link targets, and
 unresolved fragments. It warns when an H2 is longer than 50 lines or repeats
 another H2 in the same article. External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
 
-`updated` must be a valid `YYYY-MM-DD` date. Lint warns about legacy
-`ttl` and `verified` fields in front matter and section metadata.
+`updated` must be a valid `YYYY-MM-DD` date. Lint warns once per legacy
+`<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`, or
+`verified` field in front matter.
 
 Each finding is printed as `PATH:LINE: error|warning: MESSAGE`, followed by a
 summary such as `Lint: 2 errors, 1 warning in 4 file(s)`. A clean run prints
@@ -239,8 +239,7 @@ section number, or `top` with `--after` for a new first H2.
 - `replace` swaps the whole section for the sections on stdin. The text must
   start with a heading of the same level. Several sections split one. To edit
   one entry or add a bullet mid-section, rewrite the section and replace it.
-  A rewritten section that has no metadata comment keeps the comment of the
-  replaced section with the same level and heading, preserving its `sources`.
+  Replacing a section removes its legacy marker.
   With `#top`, the prose on stdin replaces the lead and the H1 stays. The text
   must not contain an H2 or H3.
 - `append` adds paragraphs to the end of the section's own text, before any
@@ -415,16 +414,9 @@ observations/pending/FILE.md#N` prints message N with its commands in full.
 of the view. `--query`
 replaces the observation title when another query better describes the work.
 
-Write article text and place it with `kb edit`; it reports the locator to
-complete with. Completion cites the archive itself: it adds
-`observations/archived/FILENAME.md` to each destination article's front matter
-`sources`, or to the `sources` of the destination section's metadata comment
-when that section, or its H2, has one. Each addition prints
-`Cited: ARCHIVE in LOCATOR`; one already present is left alone. Completion
-checks that every citation applies before it archives anything, and an
-interrupted completion repeats them. After completion, run
-`kb lint` on changed articles. Resolve questions with `kb resolve` when
-evidence supports an answer.
+Use `kb edit` to place article text, then pass its printed locator to
+`complete`. After completion, run `kb lint` on changed articles. Resolve
+questions with `kb resolve` when evidence supports an answer.
 
 `incorporated` accepts a whole knowledge article or a readable section.
 `duplicate` requires a numbered section. Both can name multiple destinations;
@@ -432,8 +424,7 @@ the manifest stores each canonical locator and its current heading. `ephemeral`
 accepts no destination and requires a single-line reason. Completion adds the
 batch identifier, the original file's hash, and an ephemeral reason to the
 archived observation. The manifest keeps the disposition, the full destination
-list, and the archived file's hash. Apart from the citations, it does not change
-articles, and it does not stage or commit files.
+list, and the archived file's hash. Use `finish` to stage and commit the batch.
 The command scans supplied destinations and ephemeral reasons for possible
 secrets before reporting validation errors. Successful completion prints the
 pending-to-archived path; failures use the `curate:` prefix and exit 1.
@@ -449,9 +440,8 @@ If completion stops after saving its archive intent, repeat the exact
 | Neither copy, changed input, or conflicting archive | Stop and inspect the files manually. |
 
 `amend RUN FILENAME LOCATOR...` replaces the destinations of a completed
-incorporated or duplicate member, cites its archive in the new destinations,
-and prints `Amended: FILENAME -> LOCATORS`. Citations added for the old
-destinations stay. A committed batch cannot be amended.
+incorporated or duplicate member in the batch manifest and prints
+`Amended: FILENAME -> LOCATORS`. A committed batch cannot be amended.
 
 `defer` keeps an unchanged pending file for a later batch. `drop` records a
 reason when another writer removed or changed that file; it leaves the file as
@@ -473,9 +463,8 @@ refuses. A pending observation that arrived after `start` is never swept in;
 the next batch that selects it handles it.
 
 Finish validates the publication set before it stages anything. A changed
-article must pass lint and decode as UTF-8. Finish checks every article's
-references, so a change that removes a target breaks each citation
-to it. Finish prints warnings in changed articles and refuses publication on
+article must pass lint and decode as UTF-8. Finish checks local Markdown links
+across articles. It prints warnings in changed articles and refuses publication on
 errors in those articles or newly broken references in unchanged articles.
 Preexisting findings in unchanged articles print under
 `Preexisting (not blocking):` with their count.
@@ -493,10 +482,11 @@ commit instead of creating another.
 
 Finish stages exactly the publication set, checks the staged paths against it,
 and commits once. The message lists the counts, each article changed, every
-outcome with its locator or reason, and each question resolved. The commit runs
-the content hook. If the commit fails before it is created, finish unstages
-only the paths it staged and leaves worktree bytes unchanged. If Git cannot
-unstage them, finish preserves the files and reports the paths that need
+outcome with its locator or reason, and each question resolved. Section
+destinations use heading slugs such as `knowledge/home/hvac.md#weekly-timer-behavior`.
+The commit runs the content hook. If the commit fails before it is created,
+finish unstages only the paths it staged and leaves worktree bytes unchanged.
+If Git cannot unstage them, finish preserves the files and reports the paths that need
 inspection. When an interrupted commit's outcome cannot be established, finish
 preserves its files and index and directs you to inspect Git status and HEAD
 before retrying. After the commit, finish fetches, rebases, and pushes. A rebase

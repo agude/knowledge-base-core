@@ -640,7 +640,7 @@ def test_next_prints_full_observation_stable_context_and_three_section_limit(git
     headers = [line for line in sections.splitlines() if line.startswith("knowledge/")]
     assert len(headers) == 3
     assert all("updated 2020-01-01" in header for header in headers)
-    assert any(", conflict |" in header for header in headers)
+    assert any(header.endswith(", conflict") for header in headers)
     assert "knowledge/next-context-3.md" not in sections
     assert pending.read_text(encoding="utf-8") == observation
     assert pending.stat().st_mtime_ns == pending_mtime
@@ -882,16 +882,8 @@ def test_complete_archives_each_outcome_with_canonical_destinations_without_comm
     ephemeral_text = (archived / ephemeral_name).read_text(encoding="utf-8")
     assert "\ndisposition:" not in ephemeral_text
     assert 'curation_reason: "No durable details"' in ephemeral_text
-    # Only the duplicate is newly cited; the incorporated archive was already cited by fragment.
     assert services_article.read_bytes() == article_bytes[services_article]
-    assert network_article.read_bytes() == article_bytes[network_article].replace(
-        f"sources=observations/archived/{incorporated_name}#1 -->".encode(),
-        f"sources=observations/archived/{incorporated_name}#1, "
-        f"observations/archived/{duplicate_name} -->".encode(),
-    )
-    assert duplicate.stdout.endswith(
-        f"Cited: observations/archived/{duplicate_name} in knowledge/curation/network.md#1\n"
-    )
+    assert network_article.read_bytes() == article_bytes[network_article]
     linted = git_kb("lint", "knowledge/curation/network.md", "knowledge/curation/services.md")
     assert linted.returncode == 0, linted.stdout + linted.stderr
     assert git_kb.git("rev-parse", "HEAD") == original_head
@@ -1140,37 +1132,19 @@ def test_complete_rejects_preexisting_archive_metadata(git_kb: Kb, existing_fiel
 
 
 @pytest.mark.parametrize(
-    ("kind", "reference"),
+    "reference",
     [
-        ("front matter source", "sources:\n  - observations/pending/referenced.md#1\n"),
-        (
-            "section source",
-            "# Inbound\n\n## Claim\n<!-- kb-section: sources=observations/pending/referenced.md#1 -->\n\nFact.\n",
-        ),
-        (
-            "inline link",
-            "# Inbound\n\n[the pending note](../observations/pending/referenced.md#1)\n",
-        ),
-        (
-            "reference link",
-            "# Inbound\n\n[the pending note][pending]\n\n[pending]: ../observations/pending/referenced.md#1\n",
-        ),
+        "# Inbound\n\n[the pending note](../observations/pending/referenced.md#1)\n",
+        "# Inbound\n\n[the pending note][pending]\n\n[pending]: ../observations/pending/referenced.md#1\n",
     ],
 )
-def test_complete_rejects_every_inbound_pending_reference(
-    git_kb: Kb, kind: str, reference: str
-) -> None:
+def test_complete_rejects_inbound_pending_markdown_links(git_kb: Kb, reference: str) -> None:
     run_id = "20261028T120000-a1b2c3d4"
     filename = "referenced.md"
     content = b"---\ntitle: Referenced\n---\n\nEvidence.\n"
     _pending(git_kb, filename).write_bytes(content)
     _write_batch(git_kb, run_id, [_member(filename, content)])
-    if kind == "front matter source":
-        article_text = (
-            "---\ntitle: Inbound reference\nupdated: 2026-10-20\n" + reference + "---\n\n"
-        )
-    else:
-        article_text = "---\ntitle: Inbound reference\nupdated: 2026-10-20\n---\n\n" + reference
+    article_text = "---\ntitle: Inbound reference\nupdated: 2026-10-20\n---\n\n" + reference
     source = _write_article(git_kb, "knowledge/inbound.md", article_text)
 
     result = git_kb(
@@ -1206,8 +1180,7 @@ def test_complete_checks_inbound_references_under_sources(git_kb: Kb) -> None:
     source = _write_article(
         git_kb,
         "sources/inbound.md",
-        "---\ntitle: Imported document\nsources:\n"
-        f"  - observations/pending/{filename}#1\n---\n\nImported text.\n",
+        f"---\ntitle: Imported document\n---\n\n[Evidence](../observations/pending/{filename}#1)\n",
     )
 
     result = git_kb(
@@ -1535,10 +1508,6 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
     _pending(git_kb, "new-arrival.md").write_bytes(new_arrival)
     article.write_text(
         "---\ntitle: Workflow evidence\nupdated: 2026-10-20\n"
-        "sources:\n"
-        "  - observations/archived/incorporated.md#1\n"
-        "  - observations/archived/duplicate.md#1\n"
-        "  - observations/archived/interrupted.md#1\n"
         "---\n# Workflow evidence\n\n## 1. Incorporated fact\n\n"
         "A durable workflow fact.\n\n## 2. Duplicate fact\n\nA repeated durable fact.\n",
         encoding="utf-8",
@@ -1629,16 +1598,6 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
         archived_read = git_kb("read", f"observations/archived/{name}.md#1")
         assert archived_read.returncode == 0, archived_read.stderr
         assert f"Evidence for {name}.md." in archived_read.stdout
-    cited_sources = [
-        line.removeprefix("  - ")
-        for line in article.read_text(encoding="utf-8").splitlines()
-        if line.startswith("  - observations/archived/")
-    ]
-    assert len(cited_sources) == 3
-    for source in cited_sources:
-        cited = git_kb("read", source)
-        assert cited.returncode == 0, cited.stderr
-        assert "Evidence for " in cited.stdout
     resolve = git_kb(
         "resolve",
         "questions/open/20261001T090000-bbbb2222.md",

@@ -10,7 +10,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import corpus, curation, lint, model, snapshot
+from kb import corpus, curation, lint, locators, model, snapshot
 
 ARTICLES = "knowledge"
 SOURCES = "sources"
@@ -236,9 +236,14 @@ def _outcome(member: curation.Member) -> str:
     if member.disposition == "ephemeral":
         return f"{member.filename}: ephemeral ({member.reason or ''})"
     destinations = ", ".join(
-        f"{destination.locator} ({destination.heading})"
-        if destination.heading
-        else destination.locator
-        for destination in member.destinations
+        _destination_anchor(destination) for destination in member.destinations
     )
     return f"{member.filename}: {member.disposition} -> {destinations}"
+
+
+def _destination_anchor(destination: curation.Destination) -> str:
+    """Use the recorded heading for numbered sections in the commit message."""
+    path, _, fragment = destination.locator.partition("#")
+    if destination.heading and locators.NUMBERED.fullmatch(fragment):
+        return f"{path}#{locators.heading_slug(destination.heading)}"
+    return destination.locator

@@ -145,16 +145,14 @@ def test_validate_blocks_an_unchanged_reference_to_a_deleted_article(tmp_path: P
     assert verdict.preexisting == ()
 
 
-def test_validate_keeps_a_missing_non_markdown_source_preexisting(tmp_path: Path) -> None:
+def test_validate_warns_about_legacy_sources_in_changed_articles(tmp_path: Path) -> None:
     text = ARTICLE.replace("\n---\n", "\nsources:\n  - sources/gone.txt\n---\n", 1)
     _write(tmp_path, "knowledge/a.md", text)
 
-    verdict = publish.validate(tmp_path, [])
+    verdict = publish.validate(tmp_path, [publish.Change("M", "knowledge/a.md")])
 
     assert verdict.blocking == ()
-    assert [finding.message for finding in verdict.preexisting] == [
-        "missing local source reference: sources/gone.txt"
-    ]
+    assert [finding.message for finding in verdict.warnings] == ["deprecated: front matter sources"]
 
 
 def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> None:
@@ -220,8 +218,8 @@ def test_the_commit_message_lists_every_outcome_and_change_once() -> None:
         "- knowledge/old.md (deleted)\n"
         "\n"
         "Outcomes:\n"
-        "- one.md: incorporated -> knowledge/a.md#2 (Second), knowledge/b.md\n"
-        "- two.md: duplicate -> knowledge/a.md#1 (First)\n"
+        "- one.md: incorporated -> knowledge/a.md#second, knowledge/b.md\n"
+        "- two.md: duplicate -> knowledge/a.md#first\n"
         "- three.md: ephemeral (Session-only)\n"
         "- four.md: deferred (Need owner)\n"
         "- five.md: dropped (Input removed)\n"

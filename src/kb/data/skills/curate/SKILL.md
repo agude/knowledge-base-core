@@ -82,16 +82,15 @@ kb edit remove ARTICLE#N
 
 To change one bullet or add an entry mid-section, read the section with
 `kb read`, rewrite the whole section, and `replace` it. Several headings in the
-text split a section that is too long. `replace` keeps the section's metadata
-comment when the rewrite omits it. Each edit prints the locators it wrote and
-any section it renumbered; complete with the printed locator, never a number
-counted by hand.
+text split a section that is too long. `replace` removes the section's legacy
+marker. Each edit prints the locators it wrote and any section it renumbered.
+Use the printed locator for completion.
 
-Completion adds the archive locator to each destination's `sources`; do not
-add it yourself. A commit hook sets `updated` to today's UTC date on staged
-articles when needed. `kb lint` checks article structure, metadata, and local
-references before publication. Legacy `ttl` and `verified` fields produce
-deprecation warnings.
+Completion records the observation's destinations in the batch manifest.
+A commit hook sets `updated` to today's UTC date on staged articles when
+needed. `kb lint` checks article structure, metadata, and local Markdown links
+before publication. Legacy section markers and front-matter `sources`,
+`ttl`, and `verified` produce deprecation warnings.
 
 Settle each item with exactly one outcome:
 
@@ -136,9 +135,10 @@ kb curate finish RUN
 ```
 
 `finish` renumbers a destination whose section moved when its heading is still
-unique, and names `kb curate amend` for any other changed destination. It
-validates the publication set, commits it once, then fetches, rebases, and
-pushes. It refuses pending work, interrupted archives, staged changes,
+unique, and names `kb curate amend` for any other changed destination. The
+commit message maps observations to section destinations by heading slug.
+`finish` validates the publication set, commits it once, then fetches, rebases,
+and pushes. It refuses pending work, interrupted archives, staged changes,
 and files outside the batch. Lint errors in changed articles and newly broken
 references in unchanged articles block publication. Warnings are printed and
 publication can proceed. If publication fails after the local commit,

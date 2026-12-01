@@ -34,32 +34,36 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
 
     assert result.returncode == 1
     assert result.stdout == (
+        "knowledge/rules/frontmatter-block-lists.md:8: warning: deprecated: front matter sources\n"
         "knowledge/rules/heading-errors.md:7: error: second H1 (one article, one H1)\n"
         "knowledge/rules/heading-errors.md:8: error: unclosed code fence\n"
         "knowledge/rules/heading-warnings.md:7: warning: H2 is 51 lines (max 50): Repeated heading\n"
         "knowledge/rules/heading-warnings.md:58: warning: duplicate H2 text: Repeated heading\n"
         "knowledge/rules/invalid-date.md:3: error: updated is not a YYYY-MM-DD date\n"
-        "knowledge/rules/metadata-unclosed.md:9: error: section metadata comment is unclosed\n"
-        "knowledge/rules/metadata-values.md:12: error: conflicting values for field 'effective'\n"
-        "knowledge/rules/metadata-values.md:12: error: invalid section effective date\n"
-        "knowledge/rules/metadata-values.md:12: error: invalid section status\n"
-        "knowledge/rules/metadata-values.md:15: error: invalid supersedes locator: abc\n"
-        "knowledge/rules/metadata-values.md:18: error: supersedes section does not exist: 9\n"
-        "knowledge/rules/metadata-values.md:21: error: section cannot supersede itself: 5\n"
-        "knowledge/rules/metadata-values.md:24: error: supersedes relationship contains a cycle\n"
-        "knowledge/rules/metadata-values.md:30: error: superseded section must not declare supersedes\n"
+        "knowledge/rules/metadata-unclosed.md:9: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:9: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:12: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:15: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:18: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:21: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:24: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:27: warning: deprecated: section marker\n"
+        "knowledge/rules/metadata-values.md:30: warning: deprecated: section marker\n"
         "knowledge/rules/no-date.md:1: error: front matter missing updated\n"
         "knowledge/rules/no-front-matter.md:1: error: front matter missing title\n"
         "knowledge/rules/no-front-matter.md:1: error: front matter missing updated\n"
         "knowledge/rules/no-h1.md:1: error: no H1\n"
-        "knowledge/rules/section-metadata.md:9: error: section metadata appears before the first section\n"
-        "knowledge/rules/section-metadata.md:42: error: section metadata appears after section content\n"
-        "knowledge/rules/section-metadata.md:48: error: section metadata has trailing text\n"
-        "knowledge/rules/section-metadata.md:58: error: malformed field 'nonsense'\n"
-        "knowledge/rules/section-metadata.md:58: error: unknown field 'colour'\n"
+        "knowledge/rules/section-metadata.md:9: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:15: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:21: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:27: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:33: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:42: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:48: warning: deprecated: section marker\n"
+        "knowledge/rules/section-metadata.md:58: warning: deprecated: section marker\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing title\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing updated\n"
-        "Lint: 23 errors, 2 warnings in 15 file(s)\n"
+        "Lint: 9 errors, 20 warnings in 15 file(s)\n"
     )
     assert result.stderr == ""
 
@@ -121,7 +125,7 @@ def test_path_outside_knowledge_is_a_usage_error(kb: Kb) -> None:
     assert result.stderr == "Usage: kb lint [PATH...] [--strict]\n"
 
 
-def test_retired_section_fields_warn_at_each_entry_and_strict_lint_promotes_them(kb: Kb) -> None:
+def test_each_legacy_marker_warns_once_and_strict_lint_promotes_it(kb: Kb) -> None:
     article = "knowledge/legacy.md"
     (kb.content / article).write_text(
         "---\ntitle: Legacy\nupdated: 2026-10-20\n---\n# Legacy\n\n"
@@ -130,20 +134,17 @@ def test_retired_section_fields_warn_at_each_entry_and_strict_lint_promotes_them
         "### Child\n\nStatement.\n",
         encoding="utf-8",
     )
-    findings = (
-        f"{article}:8: warning: deprecated: section verified\n"
-        f"{article}:9: warning: deprecated: section ttl\n"
-        f"{article}:9: warning: deprecated: section verified\n"
-    )
+
+    finding = f"{article}:8: warning: deprecated: section marker\n"
 
     normal = kb("lint", article)
     strict = kb("lint", "--strict", article)
 
     assert normal.returncode == 0
-    assert normal.stdout == findings + "Lint: 0 errors, 3 warnings in 1 file(s)\n"
+    assert normal.stdout == finding + "Lint: 0 errors, 1 warning in 1 file(s)\n"
     assert strict.returncode == 1
     assert strict.stdout == (
-        findings.replace(": warning: ", ": error: ") + "Lint: 3 errors, 0 warnings in 1 file(s)\n"
+        finding.replace(": warning: ", ": error: ") + "Lint: 1 error, 0 warnings in 1 file(s)\n"
     )
 
 
@@ -182,25 +183,20 @@ def test_missing_and_escaping_references_report_their_source_lines(kb: Kb) -> No
 
     assert result.returncode == 1
     assert result.stdout == (
-        "knowledge/references.md:5: error: missing local source reference: missing-source.md#nope\n"
-        "knowledge/references.md:6: error: local source reference escapes content root: "
-        "../../outside-source.md\n"
-        "knowledge/references.md:7: error: missing source reference anchor "
-        "'#missing-source-fragment': knowledge/infra/nas.md#missing-source-fragment\n"
+        "knowledge/references.md:4: warning: deprecated: front matter sources\n"
         "knowledge/references.md:11: error: missing local Markdown link target: missing-link.md\n"
         "knowledge/references.md:12: error: local Markdown link escapes content root: ../../outside.md\n"
         "knowledge/references.md:13: error: missing local Markdown link anchor '#missing': infra/nas.md#missing\n"
         "knowledge/references.md:14: error: missing local Markdown link anchor "
         "'#not-a-heading-inside-a-fence': "
         "rules/sections-structure.md#not-a-heading-inside-a-fence\n"
-        "knowledge/references.md:17: error: missing local source reference: "
-        "missing-section-source.md#nope\n"
-        "Lint: 8 errors, 0 warnings in 1 file(s)\n"
+        "knowledge/references.md:17: warning: deprecated: section marker\n"
+        "Lint: 4 errors, 2 warnings in 1 file(s)\n"
     )
     assert result.stderr == ""
 
 
-def test_existing_source_and_link_fragments_resolve(kb: Kb) -> None:
+def test_existing_link_fragments_resolve(kb: Kb) -> None:
     target = kb.content / "knowledge" / "target.md"
     target.write_text(
         "---\n"
@@ -248,7 +244,11 @@ def test_existing_source_and_link_fragments_resolve(kb: Kb) -> None:
     result = kb("lint", "knowledge/reference-source.md")
 
     assert result.returncode == 0
-    assert result.stdout == "Lint: 0 errors, 0 warnings in 1 file(s)\n"
+    assert result.stdout == (
+        "knowledge/reference-source.md:4: warning: deprecated: front matter sources\n"
+        "knowledge/reference-source.md:23: warning: deprecated: section marker\n"
+        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
+    )
     assert result.stderr == ""
 
 
@@ -258,10 +258,6 @@ def test_external_mailto_and_absolute_references_are_skipped(kb: Kb) -> None:
         "---\n"
         "title: External references\n"
         "updated: 2026-10-20\n"
-        "sources:\n"
-        "  - https://example.invalid/guide\n"
-        "  - mailto:help@example.invalid\n"
-        "  - /absolute/source.md\n"
         "---\n"
         "# External references\n"
         "[url](https://example.invalid/guide)\n"

@@ -1,35 +1,23 @@
 """End-to-end tests for `kb read`."""
 
-import shutil
-from pathlib import Path
-
 import pytest
 
 from .harness import Kb
 
-ADDRESSABLE_SOURCE = (
-    Path(__file__).resolve().parents[1]
-    / "fixtures"
-    / "evidence-content"
-    / "observations"
-    / "archived"
-    / "20261021T120000-abcd1234.md"
-)
-
 POWER_LOSS = (
-    "knowledge/infra/nas.md#2 | Power loss | updated 2026-10-15 | 1 source\n"
+    "knowledge/infra/nas.md#2 | Power loss | updated 2026-10-15\n"
     "## Power loss\n"
     "\n"
     "After a power loss, check the disks before starting Plex.\n"
 )
 TRANSCODING = (
-    "knowledge/infra/plex.md#2 | Transcoding | updated 2026-10-01 | 1 source\n"
+    "knowledge/infra/plex.md#2 | Transcoding | updated 2026-10-01\n"
     "## Transcoding\n"
     "\n"
     "Transcoding uses a cache under /var/cache/plex.\n"
 )
 PLEX_FILE = (
-    "knowledge/infra/plex.md | Plex | updated 2026-10-01 | 1 source\n"
+    "knowledge/infra/plex.md | Plex | updated 2026-10-01\n"
     "knowledge/infra/plex.md#title | Plex\n"
     "knowledge/infra/plex.md#1 | Library paths\n"
     "knowledge/infra/plex.md#2 | Transcoding\n"
@@ -39,8 +27,7 @@ PLEX_FILE = (
     "Plex serves the media library from the NAS.\n"
 )
 SECTIONS_FILE = (
-    "knowledge/rules/sections-structure.md | Section Structure | updated 2026-10-20 "
-    "| 0 sources\n"
+    "knowledge/rules/sections-structure.md | Section Structure | updated 2026-10-20\n"
     "knowledge/rules/sections-structure.md#title | Section Structure\n"
     "knowledge/rules/sections-structure.md#1 | First section\n"
     "  knowledge/rules/sections-structure.md#1.1 | First sub\n"
@@ -63,9 +50,7 @@ SECTIONS_FILE = (
 def test_missing_or_invalid_updated_date(kb: Kb, name: str, title: str, status: str) -> None:
     result = kb("read", f"knowledge/rules/{name}")
     assert result.returncode == 0
-    assert result.stdout.splitlines()[0] == (
-        f"knowledge/rules/{name} | {title} | {status} | 0 sources"
-    )
+    assert result.stdout.splitlines()[0] == (f"knowledge/rules/{name} | {title} | {status}")
 
 
 def test_section_prints_header_and_body(kb: Kb) -> None:
@@ -84,7 +69,7 @@ def test_read_and_recall_show_article_updated_date_with_conflict(kb: Kb) -> None
         "The lantern wiring uses copper.\n",
         encoding="utf-8",
     )
-    expected = f"{article}#1 | Lantern wiring | updated 2026-11-30, conflict | 0 sources"
+    expected = f"{article}#1 | Lantern wiring | updated 2026-11-30, conflict"
 
     for command in (("read", f"{article}#1"), ("recall", "lantern wiring", "--no-sessions")):
         result = kb(*command)
@@ -115,15 +100,13 @@ def test_several_locators_are_separated_by_a_blank_line(kb: Kb) -> None:
 
 def test_title_locator_prints_the_title(kb: Kb) -> None:
     result = kb("read", "knowledge/infra/nas.md#title")
-    assert result.stdout == (
-        "knowledge/infra/nas.md#title | NAS | updated 2026-10-15 | 1 source\nNAS\n"
-    )
+    assert result.stdout == ("knowledge/infra/nas.md#title | NAS | updated 2026-10-15\nNAS\n")
 
 
 def test_top_locator_prints_prose_before_the_first_h2(kb: Kb) -> None:
     result = kb("read", "knowledge/infra/nas.md#top")
     assert result.stdout == (
-        "knowledge/infra/nas.md#top | NAS | updated 2026-10-15 | 1 source\n"
+        "knowledge/infra/nas.md#top | NAS | updated 2026-10-15\n"
         "# NAS\n"
         "\n"
         "The NAS runs Traefik, Syncthing, and Plex. Its disks are in one pool.\n"
@@ -134,7 +117,7 @@ def test_h2_section_includes_its_h3_sections(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/sections-structure.md#1")
     lines = result.stdout.splitlines()
     assert lines[0] == (
-        "knowledge/rules/sections-structure.md#1 | First section | updated 2026-10-20 | 0 sources"
+        "knowledge/rules/sections-structure.md#1 | First section | updated 2026-10-20"
     )
     assert "### First sub" in lines
     assert "### Second sub" in lines
@@ -151,8 +134,7 @@ def test_h3_section_runs_to_the_next_h3_and_keeps_fences_and_h4(kb: Kb) -> None:
 def test_h3_section_prints_its_header_and_body(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/sections-structure.md#1.2")
     assert result.stdout == (
-        "knowledge/rules/sections-structure.md#1.2 | Second sub | updated 2026-10-20 "
-        "| 0 sources\n"
+        "knowledge/rules/sections-structure.md#1.2 | Second sub | updated 2026-10-20\n"
         "### Second sub\n"
         "\n"
         "Second sub text.\n"
@@ -163,7 +145,7 @@ def test_closing_hashes_are_dropped_from_the_heading(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/sections-structure.md#2")
     lines = result.stdout.splitlines()
     assert lines[0] == (
-        "knowledge/rules/sections-structure.md#2 | Second section | updated 2026-10-20 | 0 sources"
+        "knowledge/rules/sections-structure.md#2 | Second section | updated 2026-10-20"
     )
     assert "## ##" in lines
 
@@ -186,7 +168,7 @@ def test_first_duplicate_key_wins_and_single_quotes_unwrap(kb: Kb) -> None:
 def test_missing_front_matter_uses_the_h1_as_the_title(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/no-front-matter.md")
     assert result.stdout == (
-        "knowledge/rules/no-front-matter.md | Heading Title Only | unknown | 0 sources\n"
+        "knowledge/rules/no-front-matter.md | Heading Title Only | unknown\n"
         "knowledge/rules/no-front-matter.md#1 | Section after a rule\n"
         "\n"
         "# Heading Title Only\n"
@@ -203,7 +185,7 @@ def test_unclosed_front_matter_is_body_text(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/unclosed-front-matter.md")
     lines = result.stdout.splitlines()
     assert lines[0] == (
-        "knowledge/rules/unclosed-front-matter.md | Unclosed Front Matter | unknown | 0 sources"
+        "knowledge/rules/unclosed-front-matter.md | Unclosed Front Matter | unknown"
     )
     assert "title: Unclosed front matter" in lines
 
@@ -212,105 +194,11 @@ def test_crlf_article_prints_lf_lines(kb: Kb) -> None:
     result = kb("read", "knowledge/rules/crlf-line-endings.md#1")
     assert "\r" not in result.stdout
     assert result.stdout == (
-        "knowledge/rules/crlf-line-endings.md#1 | CRLF section | updated 2026-10-20 "
-        "| 0 sources\n"
+        "knowledge/rules/crlf-line-endings.md#1 | CRLF section | updated 2026-10-20\n"
         "## CRLF section\n"
         "\n"
         "Text in a CRLF section.\n"
     )
-
-
-def test_sources_flag_prints_the_section_sources(kb: Kb) -> None:
-    result = kb("read", "knowledge/infra/plex.md#1", "--sources")
-    assert result.returncode == 0
-    assert result.stdout == "observations/archived/20260903T120000-c3d4e5f6.md\n"
-
-
-def test_sources_flag_falls_back_to_the_article_sources(kb: Kb) -> None:
-    result = kb("read", "knowledge/infra/plex.md#2", "--sources")
-    assert result.returncode == 0
-    assert result.stdout == "observations/archived/20260903T120000-c3d4e5f6.md\n"
-
-
-def test_sources_flag_prints_nothing_without_sources(kb: Kb) -> None:
-    result = kb("read", "knowledge/infra/syncthing.md#1", "--sources")
-    assert result.returncode == 0
-    assert result.stdout == ""
-
-
-def test_inherited_source_locators_can_be_followed_without_rewriting(git_kb: Kb) -> None:
-    transcript_relative = "observations/archived/20261021T120000-abcd1234.md"
-    transcript = git_kb.content / transcript_relative
-    shutil.copyfile(ADDRESSABLE_SOURCE, transcript)
-    article_relative = "knowledge/source-links.md"
-    article = git_kb.content / article_relative
-    article.write_text(
-        "---\n"
-        "title: Source links\n"
-        "sources:\n"
-        "  - 20260412T101500-a1b2c3d4.md\n"
-        "---\n"
-        "\n"
-        "# Source links\n"
-        "\n"
-        "## Parent sources\n"
-        "\n"
-        "<!-- kb-section: sources=observations/archived/20260412T101500-a1b2c3d4.md, "
-        f"{transcript_relative}#2 -->\n"
-        "\n"
-        "Parent source metadata.\n"
-        "\n"
-        "### Child inherits sources\n"
-        "\n"
-        "The child inherits the parent's source list.\n"
-        "\n"
-        "## Broken references\n"
-        "\n"
-        "<!-- kb-section: sources=missing-observation.md, backups.md -->\n"
-        "\n"
-        "Keep unresolved references readable.\n",
-        encoding="utf-8",
-    )
-    before_article = article.read_bytes()
-    before_transcript = transcript.read_bytes()
-    before_status = git_kb.git("status", "--porcelain")
-    before_head = git_kb.git("rev-parse", "HEAD")
-
-    article_sources = git_kb("read", article_relative, "--sources")
-    assert article_sources.returncode == 0
-    assert article_sources.stdout == "20260412T101500-a1b2c3d4.md\n"
-    legacy = git_kb("read", "20260412T101500-a1b2c3d4.md")
-    assert legacy.returncode == 0
-    assert legacy.stdout.startswith("observations/archived/20260412T101500-a1b2c3d4.md | ")
-    assert "Traefik must come up before Syncthing" in legacy.stdout
-
-    inherited = git_kb("read", f"{article_relative}#1.1", "--sources")
-    assert inherited.returncode == 0
-    assert inherited.stdout == (
-        f"observations/archived/20260412T101500-a1b2c3d4.md\n{transcript_relative}#2\n"
-    )
-    archived = git_kb("read", "observations/archived/20260412T101500-a1b2c3d4.md")
-    assert archived.returncode == 0
-    assert "Traefik must come up before Syncthing" in archived.stdout
-    message = git_kb("read", f"{transcript_relative}#2")
-    assert message.returncode == 0
-    assert message.stdout.startswith(f"{transcript_relative}#2 | ")
-    assert "The queue waited for credentials." in message.stdout
-
-    broken = git_kb("read", f"{article_relative}#2", "--sources")
-    assert broken.returncode == 0
-    assert broken.stdout == "missing-observation.md\nbackups.md\n"
-    missing = git_kb("read", "missing-observation.md")
-    assert missing.returncode == 1
-    assert missing.stderr == 'kb read: no file matches "missing-observation.md"\n'
-    ambiguous = git_kb("read", "backups.md")
-    assert ambiguous.returncode == 1
-    assert '"backups.md" matches 2 files:' in ambiguous.stderr
-
-    assert article.read_bytes() == before_article
-    assert transcript.read_bytes() == before_transcript
-    assert git_kb.git("status", "--porcelain") == before_status
-    assert git_kb.git("rev-parse", "HEAD") == before_head
 
 
 def test_observation_prints_title_without_status(kb: Kb) -> None:
@@ -326,8 +214,7 @@ def test_observation_prints_title_without_status(kb: Kb) -> None:
 def test_sources_document_reports_its_sync_date(kb: Kb) -> None:
     result = kb("read", "sources/vendor-guide.md")
     assert result.stdout.splitlines()[0] == (
-        "sources/vendor-guide.md | Vendor guide: NAS firmware | source, synced 2026-09-01 "
-        "| 0 sources"
+        "sources/vendor-guide.md | Vendor guide: NAS firmware | source, synced 2026-09-01"
     )
 
 
@@ -335,13 +222,13 @@ def test_missing_locator_is_a_usage_error(kb: Kb) -> None:
     result = kb("read")
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == "Usage: kb read LOCATOR... [--sources]\n"
+    assert result.stderr == "Usage: kb read LOCATOR...\n"
 
 
-def test_unknown_option_is_a_usage_error(kb: Kb) -> None:
-    result = kb("read", "knowledge/infra/plex.md", "--bogus")
+def test_retired_sources_option_is_a_usage_error(kb: Kb) -> None:
+    result = kb("read", "knowledge/infra/plex.md", "--sources")
     assert result.returncode == 1
-    assert result.stderr == "Unknown option: --bogus\n"
+    assert result.stderr == "Unknown option: --sources\n"
 
 
 def test_missing_file_is_reported(kb: Kb) -> None:

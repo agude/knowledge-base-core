@@ -1,4 +1,4 @@
-"""End-to-end tests for the curation steps that edit articles: citation, renumbering, amend."""
+"""End-to-end tests for curation destinations and their publication."""
 
 import json
 import re
@@ -48,7 +48,7 @@ def _destinations(kb: Kb, run: str, filename: str) -> list[dict[str, str]]:
     return list(member["destinations"])
 
 
-def test_complete_cites_the_archive_in_front_matter_or_section_sources(git_kb: Kb) -> None:
+def test_complete_and_finish_preserve_legacy_sources_and_record_heading_slugs(git_kb: Kb) -> None:
     run = _batch(git_kb, "front.md", "section.md")
 
     front = git_kb(
@@ -71,46 +71,16 @@ def test_complete_cites_the_archive_in_front_matter_or_section_sources(git_kb: K
     )
 
     assert front.returncode == 0, front.stderr
-    assert front.stdout.endswith("Cited: observations/archived/front.md in knowledge/workflow.md\n")
     assert section.returncode == 0, section.stderr
-    assert section.stdout.endswith(
-        "Cited: observations/archived/section.md in knowledge/workflow.md#2\n"
-    )
-    text = _article(git_kb).read_text(encoding="utf-8")
-    assert "sources:\n  - observations/archived/front.md\n  - observations/archived/older.md\n" in (
-        text
-    )
-    assert "sources=observations/archived/older.md, observations/archived/section.md -->" in text
-    linted = git_kb("lint", "knowledge/workflow.md")
-    assert linted.returncode == 0, linted.stdout + linted.stderr
+    assert _article(git_kb).read_text(encoding="utf-8") == ARTICLE
 
+    finished = git_kb("curate", "finish", run, "--no-push")
 
-def test_an_article_that_cannot_be_cited_refuses_completion_before_archiving(git_kb: Kb) -> None:
-    run = _batch(git_kb, "front.md")
-    _article(git_kb).write_text(
-        ARTICLE.replace(
-            "sources:\n  - observations/archived/older.md\n",
-            "sources: observations/archived/older.md\n",
-        ),
-        encoding="utf-8",
-    )
-
-    result = git_kb(
-        "curate",
-        "complete",
-        run,
-        "front.md",
-        "--disposition",
-        "incorporated",
-        "knowledge/workflow.md#1",
-    )
-
-    assert result.returncode == 1
-    assert result.stderr == (
-        "curate: cannot cite the archive in knowledge/workflow.md: "
-        "front matter sources is not a block list\n"
-    )
-    assert (git_kb.content / "observations" / "pending" / "front.md").is_file()
+    assert finished.returncode == 0, finished.stderr
+    assert run_git(git_kb.content, "show", "HEAD:knowledge/workflow.md") == ARTICLE
+    message = run_git(git_kb.content, "log", "-1", "--format=%B")
+    assert "front.md: incorporated -> knowledge/workflow.md#first\n" in message
+    assert "section.md: duplicate -> knowledge/workflow.md#second\n" in message
 
 
 def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
@@ -140,6 +110,8 @@ def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
     assert _destinations(git_kb, run, "front.md") == [
         {"locator": "knowledge/workflow.md#3", "heading": "Second"}
     ]
+    message = run_git(git_kb.content, "log", "-1", "--format=%B")
+    assert "front.md: incorporated -> knowledge/workflow.md#second\n" in message
 
 
 def test_finish_publishes_an_article_with_lint_warnings_and_reports_them(git_kb: Kb) -> None:
@@ -194,10 +166,7 @@ def test_a_removed_destination_heading_names_amend_and_amend_fixes_it(git_kb: Kb
         f"kb curate amend {run} front.md LOCATOR...\n"
     )
     assert amended.returncode == 0, amended.stderr
-    assert amended.stdout == (
-        "Amended: front.md -> knowledge/workflow.md#2\n"
-        "Cited: observations/archived/front.md in knowledge/workflow.md#2\n"
-    )
+    assert amended.stdout == "Amended: front.md -> knowledge/workflow.md#2\n"
     assert finished.returncode == 0, finished.stderr
     assert _destinations(git_kb, run, "front.md") == [
         {"locator": "knowledge/workflow.md#2", "heading": "Second"}

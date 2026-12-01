@@ -133,4 +133,7 @@ def test_each_reference_target_is_parsed_once(
 
     assert result == 0
     assert parsed == ["knowledge/source.md", "knowledge/target.md"]
-    assert capsys.readouterr().out == "Lint: 0 errors, 0 warnings in 1 file(s)\n"
+    assert capsys.readouterr().out == (
+        "knowledge/source.md:4: warning: deprecated: front matter sources\n"
+        "Lint: 0 errors, 1 warning in 1 file(s)\n"
+    )
