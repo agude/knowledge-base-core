@@ -9,6 +9,7 @@ import pytest
 from .harness import Kb
 
 QUESTION = "questions/open/20261001T090000-bbbb2222.md"
+RESOLVED = "questions/resolved/20261001T090000-bbbb2222.md"
 
 
 def _question(kb: Kb, relative: str = QUESTION) -> Path:
@@ -51,10 +52,47 @@ def test_answers_a_question_with_exact_bytes_and_canonical_destination(git_kb: K
     )
     assert result.stderr == ""
     assert not _question(git_kb).exists()
-    assert _question(git_kb, "questions/resolved/20261001T090000-bbbb2222.md").read_bytes() == (
-        expected
+    assert _question(git_kb, RESOLVED).read_bytes() == expected
+    assert git_kb.git("rev-parse", "HEAD^") == head
+    assert git_kb.git("log", "-1", "--format=%s") == "Resolve question\n"
+    assert git_kb.git("diff", "--name-status", "--no-renames", "HEAD^", "HEAD") == (
+        f"D\t{QUESTION}\nA\t{RESOLVED}\n"
     )
-    assert git_kb.git("rev-parse", "HEAD") == head
+    assert git_kb.git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("reject_commit", [False, True])
+def test_standalone_resolution_preserves_unrelated_staged_changes(
+    git_kb: Kb, reject_commit: bool
+) -> None:
+    unrelated = "unrelated.md"
+    _question(git_kb, unrelated).write_text("Staged content.\n", encoding="utf-8")
+    git_kb.git("add", "--", unrelated)
+    _question(git_kb, unrelated).write_text("Unstaged content.\n", encoding="utf-8")
+    before_status = git_kb.git("status", "--porcelain")
+    before_index = git_kb.git("diff", "--cached", "--binary")
+    before_head = git_kb.git("rev-parse", "HEAD")
+    original = _question(git_kb).read_bytes()
+    if reject_commit:
+        hook = git_kb.content / ".git" / "hooks" / "pre-commit"
+        hook.write_text(
+            "#!/bin/sh\necho 'hook rejected the commit' >&2\nexit 1\n", encoding="utf-8"
+        )
+        hook.chmod(0o755)
+
+    result = git_kb("resolve", QUESTION, "--answer", "Retired.", "--obsolete")
+
+    if reject_commit:
+        _failure(result, "hook rejected the commit")
+        assert git_kb.git("rev-parse", "HEAD") == before_head
+        assert _question(git_kb).read_bytes() == original
+        assert not _question(git_kb, RESOLVED).exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert git_kb.git("rev-parse", "HEAD^") == before_head
+        assert _question(git_kb, RESOLVED).is_file()
+    assert git_kb.git("status", "--porcelain") == before_status
+    assert git_kb.git("diff", "--cached", "--binary") == before_index
 
 
 def test_obsoletes_a_question_and_keeps_legacy_questions_without_attribution(git_kb: Kb) -> None:

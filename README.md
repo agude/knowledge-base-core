@@ -186,12 +186,11 @@ publication.
 
 ### Curation commands
 
-`kb lint`, `kb edit`, `kb verify`, and `kb resolve` are curator commands. They
-do not commit. `kb lint` is read-only: it does not write files, take locks, run
-Git, or make network calls. `kb edit`, `kb verify`, and `kb resolve` edit the
-content repository
-under the shared writer lock. They wait according to `KB_LOCK_WAIT`, which is
-a non-negative number of seconds and defaults to 30.
+`kb lint` is read-only and works without locks, Git, or network access.
+`kb edit` and `kb verify` leave their edits in the worktree. `kb resolve`
+commits the question move outside an open curation batch. The three writing
+commands use the shared writer lock. They wait according to `KB_LOCK_WAIT`,
+which is a non-negative number of seconds and defaults to 30.
 
 #### `kb lint`
 
@@ -322,11 +321,17 @@ printing the secret.
 
 `kb resolve` refuses a question outside `questions/open/`, an invalid
 destination, or an existing resolved copy. It publishes the resolved file
-atomically, then removes the open file. A handled failure rolls back the
-resolved copy and keeps the open question unchanged. If the process is hard
-terminated between publication and removal, both files remain and another
-`kb resolve` refuses the existing resolved copy. Inspect the resolved copy,
-then remove the duplicate open file manually before continuing.
+atomically, then removes the open file. Outside an open batch it commits
+only the question paths, under the shared writer lock. It refuses staged
+changes to either question path. During an open batch, `kb curate finish`
+includes the move in the batch commit.
+
+If Git rejects the commit and HEAD is unchanged, `kb resolve` restores the
+open question and removes the resolved copy. If the commit outcome is
+uncertain, the command preserves the files and index for inspection. If the
+process is hard terminated between publication and removal, both files remain
+and another `kb resolve` refuses the existing resolved copy. Inspect the
+resolved copy, then remove the duplicate open file manually before continuing.
 
 Success prints
 `Resolved: questions/open/<file> -> questions/resolved/<file>`. Failures print

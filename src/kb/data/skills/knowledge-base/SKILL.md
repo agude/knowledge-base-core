@@ -74,6 +74,12 @@ The question is committed under `questions/open/`. Use `kb questions
 --context PATH` to find it later. `--body -` reads UTF-8 text from standard
 input. Do not put possible secrets in a title or body.
 
+Use `kb resolve QUESTION --answer TEXT --destination LOCATOR` to answer an open
+question, or use `--obsolete` in place of `--destination LOCATOR` when the
+question no longer applies. The command moves the question to
+`questions/resolved/` and commits the move outside an open curation batch.
+During an open batch, `kb curate finish` commits the move with the batch.
+
 ## Curation
 
 The user starts curation. Do not start a batch as part of ordinary task work.

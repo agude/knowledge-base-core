@@ -1872,6 +1872,30 @@ def require_clean_tree(root: Path) -> None:
         raise KbError(f"{WHO}: content repository has uncommitted changes: {listing}")
 
 
+def has_open_batch(root: Path) -> bool:
+    """Return whether a batch manifest has been created and still awaits a finish commit."""
+    output = _git_output(
+        root,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--",
+        BATCHES,
+        message="cannot inspect batch manifests",
+    )
+    prefix = git_paths.repository_prefix(root, WHO)
+    for entry in git_status.parse_porcelain(output, command=WHO):
+        if entry.code != "??" and not entry.code.startswith("A"):
+            continue
+        path = Path(git_paths.to_content_path(entry.path, prefix))
+        if path.parent.as_posix() == BATCHES and path.suffix == ".json":
+            _read_batch(root, path.stem)
+            return True
+    return False
+
+
 def check_existing_batches(root: Path) -> None:
     """Refuse active new batches without changing them."""
     directory = _fixed_directory(root, BATCHES, create=False, optional=True)

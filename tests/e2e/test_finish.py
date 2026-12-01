@@ -95,6 +95,7 @@ def _settled_batch(kb: Kb) -> str:
     for verb, *arguments in steps:
         result = kb("curate", verb, run, *arguments)
         assert result.returncode == 0, result.stderr
+    before_resolve = _head(kb)
     resolved = kb(
         "resolve",
         QUESTION,
@@ -104,6 +105,8 @@ def _settled_batch(kb: Kb) -> str:
         "knowledge/workflow.md#1",
     )
     assert resolved.returncode == 0, resolved.stderr
+    assert _head(kb) == before_resolve
+    assert kb.git("diff", "--cached", "--name-only") == ""
     return run
 
 
@@ -155,6 +158,17 @@ def test_finish_supports_a_content_subdirectory_in_a_linked_worktree(git_kb: Kb)
     assert result.returncode == 0, result.stderr
     assert "Committed locally; not published" in result.stdout
     assert run_git(nested.content, "status", "--porcelain", "--untracked-files=all") == ""
+
+    gap = nested(
+        "gap", "--title", "Retired workflow?", "--body", "Confirm its status.", "--context", "infra"
+    )
+    assert gap.returncode == 0, gap.stderr
+    relative = gap.stdout.removeprefix("Wrote: ").strip()
+    before = _head(nested)
+    resolved = nested("resolve", relative, "--answer", "Retired.", "--obsolete")
+    assert resolved.returncode == 0, resolved.stderr
+    assert nested.git("rev-parse", "HEAD^").strip() == before
+    assert nested.git("status", "--porcelain") == ""
 
 
 def test_finish_does_not_treat_paths_outside_content_as_publication_paths(git_kb: Kb) -> None:

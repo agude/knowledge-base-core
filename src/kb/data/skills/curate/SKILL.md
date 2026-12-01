@@ -128,8 +128,10 @@ reasons and completion destinations are checked for possible secrets.
 
 Resolve an open question with `kb resolve QUESTION --answer TEXT
 --destination LOCATOR` when evidence supports an answer, or use `--obsolete`
-when the question no longer applies. Do not mark an article verified just
-because it was edited or because the observation says it is true.
+when the question no longer applies. `kb curate finish` commits question
+moves made during the open batch. Outside an open batch, `kb resolve`
+commits the move itself. Do not mark an article verified just because it was
+edited or because the observation says it is true.
 
 ## Finish and publish
 

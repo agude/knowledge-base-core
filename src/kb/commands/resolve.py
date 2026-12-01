@@ -3,13 +3,26 @@
 import os
 import stat
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
-from kb import args, corpus, locators, lock, model, observation, question, scratch, secrets
+from kb import (
+    args,
+    commit,
+    corpus,
+    git,
+    locators,
+    lock,
+    model,
+    observation,
+    question,
+    scratch,
+    secrets,
+)
 from kb.args import Spec
+from kb.commands import curate
 from kb.context import Context, load
 from kb.errors import KbError
 from kb.locators import parse_locator
@@ -21,6 +34,7 @@ SPEC = Spec(
     usage="resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]",
     summary=(
         "Resolve one open question to an existing knowledge locator, or mark it obsolete. "
+        "Commit the move outside an open curation batch. "
         "Use --answer - to read the answer from standard input."
     ),
     valued=frozenset({"--answer", "--destination"}),
@@ -102,11 +116,11 @@ def _resolve(
     obsolete: bool,
     wait: int,
 ) -> str:
-    """Validate, scan, and publish a resolved copy while holding both writer locks."""
+    """Validate, scan, and publish a resolved copy while holding the writer lock."""
     root = context.root
-    git = lock.git_dir(root, WHO)
+    git_directory = lock.git_dir(root, WHO)
     backend = lock.default_backend(sys.platform)
-    with lock.write_lock(git, wait, backend):
+    with lock.write_lock(git_directory, wait, backend):
         source_relpath = _question_path(root, question_word)
         source = root / source_relpath
         try:
@@ -135,22 +149,119 @@ def _resolve(
         if target.exists() or target.is_symlink():
             raise KbError(f"{WHO}: resolved copy already exists: {target_relpath}")
 
-        scan_directory = scratch.shared_directory(git, WHO)
+        scan_directory = scratch.shared_directory(git_directory, WHO)
         found = secrets.findings(
             scan_directory, question.resolution_scan_text(answer, canonical_destination)
         )
         if found:
             raise KbError("\n".join(question.resolution_refusal_lines(found)))
 
-        return _publish(
-            root,
-            git,
-            source,
-            target,
-            original_bytes,
-            rendered.encode("utf-8"),
-            stat.S_IMODE(source.stat().st_mode),
+        paths = (source_relpath, target_relpath)
+        commit_state = None if curate.has_open_batch(root) else _save_commit_state(root, paths)
+        mode = stat.S_IMODE(source.stat().st_mode)
+        _publish(
+            root, git_directory, source, target, original_bytes, rendered.encode("utf-8"), mode
         )
+        if commit_state is not None:
+            previous_head, commit_paths = commit_state
+            _commit_resolution(
+                root,
+                previous_head,
+                commit_paths,
+                lambda: _restore_question(scan_directory, source, target, original_bytes, mode),
+            )
+        return source_relpath
+
+
+def _save_commit_state(root: Path, paths: tuple[str, str]) -> tuple[str | None, tuple[str, ...]]:
+    """Check that both paths are unstaged and omit an untracked source from the commit."""
+    previous_head, error = commit.read_head(root, allow_unborn=True)
+    if error is not None:
+        raise KbError(f"{WHO}: cannot save commit state: {error}")
+    if _has_staged_changes(root, paths):
+        raise KbError(f"{WHO}: question paths have staged changes")
+    source, target = paths
+    tracked = git.run(root, "--literal-pathspecs", "ls-files", "-z", "--", source)
+    if tracked.returncode != 0:
+        raise KbError(
+            f"{WHO}: cannot inspect the open question in the index: {tracked.stderr.strip()}"
+        )
+    return previous_head, paths if tracked.stdout else (target,)
+
+
+def _has_staged_changes(root: Path, paths: Sequence[str]) -> bool:
+    result = git.run(root, "--literal-pathspecs", "diff", "--cached", "--quiet", "--", *paths)
+    if result.returncode not in (0, 1):
+        raise KbError(f"{WHO}: cannot inspect the index: {result.stderr.strip()}")
+    return result.returncode == 1
+
+
+def _commit_resolution(
+    root: Path, previous_head: str | None, paths: Sequence[str], restore: Callable[[], None]
+) -> None:
+    """Commit the move and roll it back when the prior HEAD still holds."""
+    subject = "Resolve question"
+    reported: str | None = None
+    staged_tree: str | None = None
+    try:
+        staged = git.run(root, "--literal-pathspecs", "add", "--all", "--", *paths)
+        if staged.returncode != 0:
+            raise KbError(f"{WHO}: commit failed: {staged.stderr.strip()}")
+        tree = git.run(root, "write-tree")
+        if tree.returncode != 0:
+            raise KbError(f"{WHO}: commit failed: {tree.stderr.strip()}")
+        staged_tree = tree.stdout.strip()
+        result = git.run(root, "--literal-pathspecs", "commit", "-q", "-m", subject, "--", *paths)
+        if result.returncode != 0:
+            reported = (result.stderr or result.stdout).rstrip("\n")
+            raise KbError(f"{WHO}: commit failed: {reported}")
+    except BaseException as error:
+        inspection = commit.inspect(
+            lambda: _inspect_resolution(root, previous_head, subject, paths, staged_tree)
+        )
+        if inspection.outcome == "committed":
+            if reported is not None:
+                sys.stderr.write(f"{WHO}: warning: {commit.committed_with_error(reported)}\n")
+                return
+            raise
+        if inspection.outcome == "unknown":
+            message = commit.uncertain_message(
+                WHO, ", ".join(paths), "question files and index", inspection.detail
+            )
+            raise KbError(message) from error
+        if _has_staged_changes(root, paths):
+            detail = commit.unstage(root, paths, method="reset")
+            if detail is not None:
+                raise KbError(commit.rollback_failed(WHO, paths, detail)) from error
+        restore()
+        raise
+
+
+def _inspect_resolution(
+    root: Path,
+    previous_head: str | None,
+    subject: str,
+    paths: Sequence[str],
+    staged_tree: str | None,
+) -> commit.Inspection:
+    inspection = commit.identify(root, previous_head, subject, allow_unborn=previous_head is None)
+    if inspection.outcome != "committed":
+        return inspection
+    assert inspection.head is not None
+    if staged_tree is not None:
+        difference = git.run(
+            root,
+            "--literal-pathspecs",
+            "diff",
+            "--quiet",
+            staged_tree,
+            inspection.head,
+            "--",
+            *paths,
+        )
+        if difference.returncode == 0:
+            return inspection
+    return commit.Inspection("unknown", None, "the new commit differs from the staged resolution")
 
 
 def _question_path(root: Path, word: str) -> str:
@@ -201,7 +312,7 @@ def _publish(
     original: bytes,
     rendered: bytes,
     mode: int,
-) -> str:
+) -> None:
     """Atomically publish the resolved file and restore the open file on failure."""
     scratch_directory = scratch.shared_directory(git, WHO)
     root_resolved = root.resolve()
@@ -214,7 +325,6 @@ def _publish(
         raise KbError(f"{WHO}: resolved copy already exists: {target.relative_to(root).as_posix()}")
 
     temporary = scratch.create_file(scratch_directory, "resolve-", ".md", rendered)
-    restore: Path | None = None
     published = False
     publication_attempted = False
     try:
@@ -233,22 +343,27 @@ def _publish(
             with suppress(OSError):
                 ours = temporary.samefile(target)
         if ours:
-            try:
-                if not source.is_file() or source.read_bytes() != original:
-                    restore = scratch.create_file(
-                        scratch_directory, "resolve-restore-", ".md", original
-                    )
-                    restore.chmod(mode)
-                    restore.replace(source)
-                target.unlink(missing_ok=True)
-            except BaseException as rollback_error:
-                raise KbError(
-                    f"{WHO}: rollback failed; inspect both question files and {scratch_directory}"
-                ) from rollback_error
+            _restore_question(scratch_directory, source, target, original, mode)
         raise
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _restore_question(
+    scratch_directory: Path, source: Path, target: Path, original: bytes, mode: int
+) -> None:
+    """Restore the original open question before removing the resolved copy."""
+    restore: Path | None = None
+    try:
+        if not source.is_file() or source.read_bytes() != original:
+            restore = scratch.create_file(scratch_directory, "resolve-restore-", ".md", original)
+            restore.chmod(mode)
+            restore.replace(source)
+        target.unlink(missing_ok=True)
+    except BaseException as error:
+        raise KbError(
+            f"{WHO}: rollback failed; inspect both question files and {scratch_directory}"
+        ) from error
+    finally:
         if restore is not None:
             restore.unlink(missing_ok=True)
-
-    return source.relative_to(root).as_posix()
