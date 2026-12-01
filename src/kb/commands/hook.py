@@ -65,6 +65,8 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
     verdict = publish.validate(
         root, changes, content=content, baseline=snapshot.read_head(root, WHO)
     )
+    for finding in verdict.warnings:
+        _say(_finding_line(finding))
     if verdict.blocking:
         for finding in verdict.blocking:
             _say(_finding_line(finding))

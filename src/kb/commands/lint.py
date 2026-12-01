@@ -3,6 +3,7 @@
 import os
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from kb import args, corpus, lint
@@ -13,9 +14,12 @@ from kb.errors import KbError
 WHO = "lint"
 DEFAULT_PATH = "knowledge"
 SPEC = Spec(
-    usage="lint [PATH...] [--require-ttl]",
-    summary="Check article structure and metadata. PATH is under knowledge/ (default: all of knowledge/).",
-    switches=frozenset({"--require-ttl"}),
+    usage="lint [PATH...] [--require-ttl] [--strict]",
+    summary=(
+        "Check article structure and metadata. PATH is under knowledge/ (default: all of "
+        "knowledge/). --strict treats deprecation warnings as errors."
+    ),
+    switches=frozenset({"--require-ttl", "--strict"}),
 )
 
 
@@ -43,6 +47,11 @@ def run(words: Sequence[str]) -> int:
     except (OSError, RuntimeError, UnicodeError) as error:
         raise KbError(f"{WHO}: {error}") from error
 
+    if "--strict" in parsed.switches:
+        findings = [
+            replace(finding, severity="error") if finding.is_deprecation else finding
+            for finding in findings
+        ]
     findings.sort(
         key=lambda finding: (
             finding.path,

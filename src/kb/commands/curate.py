@@ -567,6 +567,8 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     batch = _require_completed_members(root, git_directory, batch)
     changes = _publication_changes(root, batch)
     verdict = publish.validate(root, changes, baseline=snapshot.read_head(root, WHO))
+    for finding in verdict.warnings:
+        sys.stdout.write(f"{_finding_text(finding)}\n")
     if verdict.blocking:
         lines = [f"{WHO}: validation refused publication; nothing was written"]
         lines.extend(f"  {_finding_text(finding)}" for finding in verdict.blocking)

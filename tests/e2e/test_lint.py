@@ -3,14 +3,14 @@
 from .harness import Kb
 
 
-def test_help_describes_paths_and_the_ttl_switch(kb: Kb) -> None:
+def test_help_describes_paths_and_switches(kb: Kb) -> None:
     result = kb("lint", "--help")
 
     assert result.returncode == 0
     assert result.stdout == (
-        "Usage: kb lint [PATH...] [--require-ttl]\n\n"
+        "Usage: kb lint [PATH...] [--require-ttl] [--strict]\n\n"
         "Check article structure and metadata. PATH is under knowledge/ "
-        "(default: all of knowledge/).\n"
+        "(default: all of knowledge/). --strict treats deprecation warnings as errors.\n"
     )
     assert result.stderr == ""
 
@@ -143,7 +143,7 @@ def test_path_outside_knowledge_is_a_usage_error(kb: Kb) -> None:
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == "Usage: kb lint [PATH...] [--require-ttl]\n"
+    assert result.stderr == "Usage: kb lint [PATH...] [--require-ttl] [--strict]\n"
 
 
 def test_runtime_path_error_uses_the_lint_prefix(kb: Kb) -> None:

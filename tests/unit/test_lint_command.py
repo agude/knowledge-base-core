@@ -8,11 +8,48 @@ from typing import NoReturn
 
 import pytest
 
-from kb import lock, model
+from kb import cli, lint, lock, model
 from kb.commands import lint as lint_command
 from kb.model import Document
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "content"
+
+
+def test_cli_strict_promotes_only_deprecation_warnings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    knowledge = tmp_path / "knowledge"
+    knowledge.mkdir()
+    (knowledge / "example.md").write_text(
+        "---\ntitle: Example\nupdated: 2026-10-20\nverified: 2026-10-20\nttl: domain\n---\n"
+        "# Example\n\n## Repeated\n\nText.\n\n## Repeated\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+    check_document = lint.check_document
+
+    def check_with_deprecation(document: Document, require_ttl: bool = False) -> list[lint.Finding]:
+        return [
+            *check_document(document, require_ttl),
+            lint.Finding.deprecated(document.path, 7, "test-only syntax"),
+        ]
+
+    monkeypatch.setattr(lint, "check_document", check_with_deprecation)
+
+    assert cli.main(["lint", "knowledge/example.md"]) == 0
+    assert capsys.readouterr().out == (
+        "knowledge/example.md:7: warning: deprecated: test-only syntax\n"
+        "knowledge/example.md:13: warning: duplicate H2 text: Repeated\n"
+        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
+    )
+    assert cli.main(["lint", "--strict", "knowledge/example.md"]) == 1
+    assert capsys.readouterr().out == (
+        "knowledge/example.md:7: error: deprecated: test-only syntax\n"
+        "knowledge/example.md:13: warning: duplicate H2 text: Repeated\n"
+        "Lint: 1 error, 1 warning in 1 file(s)\n"
+    )
 
 
 def _tree_bytes(root: Path) -> dict[str, bytes]:

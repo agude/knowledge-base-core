@@ -77,6 +77,19 @@ def test_a_commit_without_knowledge_changes_passes_silently(git_kb: Kb) -> None:
     assert result.stderr == ""
 
 
+def test_a_commit_with_lint_warnings_succeeds_and_reports_them(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    relpath = "knowledge/infra/warnings.md"
+    _write(git_kb, relpath, ARTICLE + "\n## 1. Schedule\n\nWeekly.\n")
+    run_git(git_kb.content, "add", "--", relpath)
+
+    result = _commit(git_kb, "Add an article with a duplicate heading")
+
+    assert result.returncode == 0, result.stderr
+    assert f"hook: {relpath}:13: warning: duplicate H2 text: 1. Schedule\n" in result.stderr
+    assert f"updated: {TODAY}" in _committed(git_kb, relpath)
+
+
 def test_hook_reads_staged_paths_from_a_configured_content_subdirectory(git_kb: Kb) -> None:
     nested = make_subdirectory_kb(git_kb)
     _install_hook(nested)
