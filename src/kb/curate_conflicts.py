@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kb import curation, git, git_paths, links, model, publish
+from kb import curation, curation_refs, git, git_paths, links, model, publish
 from kb.errors import KbError
 
 
@@ -43,6 +43,7 @@ def refuse_overlaps(
     upstream_sha: str | None = None,
     upstream_name: str | None = None,
     check_local: bool = True,
+    creation_base: str | None = None,
 ) -> None:
     """Raise with changed pages and commits when a rebase would cross a batch page."""
     batch_pages = _page_paths(batch_changes)
@@ -65,6 +66,17 @@ def refuse_overlaps(
         _ranges(root, base_commit, head, batch_commit, side="before") if check_local else []
     )
     local_changes = [change for revision in local_ranges for change in _changes(root, *revision)]
+    if (
+        local_changes
+        and creation_base is not None
+        and creation_base != base_commit
+        and commit_exists(root, creation_base)
+    ):
+        # Rebasing also replays local commits that were already in the batch's starting tree.
+        since_creation = _page_paths(_changes(root, creation_base, local_ranges[-1][1]))
+        local_changes = [
+            change for change in local_changes if _page_paths((change,)) & since_creation
+        ]
     remote_changes: list[publish.Change] = []
     remote_ranges: list[tuple[str, str]] = []
     if upstream_sha is not None:
@@ -130,20 +142,31 @@ def unpublished_batch(
     who: str,
     exclude: str | None = None,
 ) -> str | None:
-    """Return an unpublished batch commit, when origin and its tracking ref exist."""
+    """Return one unpublished batch ID for commands that must hold publication."""
+    batches = unpublished_batches(root, branch, who=who)
+    return next((run_id for run_id in batches if run_id != exclude), None)
+
+
+def unpublished_batches(
+    root: Path, branch: str, *, who: str, upstream_sha: str | None = None
+) -> dict[str, str]:
+    """Return unpublished batch IDs and commits in history order."""
     if git.run(root, "remote", "get-url", "origin", optional_locks=False).returncode != 0:
-        return None
+        return {}
     tracking_ref = f"refs/remotes/origin/{branch}"
-    if git.run(root, "show-ref", "--verify", "--quiet", tracking_ref).returncode != 0:
-        return None
+    if upstream_sha is None and (
+        git.run(root, "show-ref", "--verify", "--quiet", tracking_ref).returncode == 0
+    ):
+        upstream_sha = tracking_ref
     prefix = git_paths.repository_prefix(root, who)
     pathspec = f":(top,literal){prefix}observations/batches/"
     result = git.run(
         root,
         "log",
+        "--reverse",
         "--diff-filter=A",
         "--format=%H",
-        f"{tracking_ref}..HEAD",
+        f"{upstream_sha}..HEAD" if upstream_sha is not None else "HEAD",
         "--",
         pathspec,
         optional_locks=False,
@@ -153,6 +176,7 @@ def unpublished_batch(
         raise KbError(
             f"{who}: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
         )
+    batches: dict[str, str] = {}
     for commit in result.stdout.splitlines():
         added = git.run(
             root,
@@ -180,9 +204,12 @@ def unpublished_batch(
                 curation.validate_run_id(manifest.stem)
             except curation.StateError:
                 continue
-            if manifest.stem != exclude:
-                return manifest.stem
-    return None
+            if (
+                upstream_sha is not None
+                or curation_refs.read(root, manifest.stem, "base") is not None
+            ):
+                batches[manifest.stem] = commit
+    return batches
 
 
 def _ranges(
@@ -203,7 +230,7 @@ def _ranges(
     if side == "before":
         if not is_ancestor(root, batch_commit, endpoint):
             raise KbError(f"curate: batch commit {batch_commit} is not an ancestor of HEAD")
-        if base == parent:
+        if is_ancestor(root, parent, base):
             return []
         if not is_ancestor(root, base, parent):
             raise KbError(

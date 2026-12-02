@@ -166,7 +166,7 @@ def test_start_records_tracking_commit_in_local_review_ref(remote_git_kb: Kb) ->
     run = _page_batch(remote_git_kb, "knowledge/workflow.md")
 
     assert _batch_ref(remote_git_kb, run, "upstream") == _origin_head(remote_git_kb)
-    assert _batch_ref(remote_git_kb, run, "base") is None
+    assert _batch_ref(remote_git_kb, run, "base") == _head(remote_git_kb)
 
 
 def _seed_workflow_page(kb: Kb) -> None:
@@ -1054,6 +1054,7 @@ def test_a_missing_batch_base_refuses_instead_of_skipping_the_guard(git_kb: Kb) 
         encoding="utf-8",
     )
 
+    run_git(kb.content, "update-ref", "-d", f"refs/kb/curate/{run}/base")
     refused = kb("curate", "finish", run, "--no-push")
 
     assert refused.returncode == 1
@@ -1199,7 +1200,7 @@ def test_finish_refuses_a_second_batch_over_an_unpublished_batch(remote_git_kb: 
     [("--pages", "knowledge/other.md"), ("--no-sync", "--max-bytes", "1000000")],
     ids=["pages", "no-sync"],
 )
-def test_start_does_not_block_when_origin_tracking_ref_has_never_been_fetched(
+def test_start_refuses_second_batch_without_an_origin_tracking_ref(
     remote_git_kb: Kb, start_args: tuple[str, ...]
 ) -> None:
     kb = remote_git_kb
@@ -1217,7 +1218,8 @@ def test_start_does_not_block_when_origin_tracking_ref_has_never_been_fetched(
 
     started = kb("curate", "start", *start_args)
 
-    assert started.returncode == 0, started.stderr
+    assert started.returncode == 1
+    assert f"batch {first} is committed locally but unpublished" in started.stderr
 
 
 def test_an_older_batch_without_review_refs_still_finishes(remote_git_kb: Kb) -> None:
@@ -1421,13 +1423,14 @@ def test_rebase_refuses_dirty_files_without_autostashing(
     run_git(kb.content, "config", "rebase.autoStash", "true")
     before = _head(kb)
     upstream_before = _batch_ref(kb, run, "upstream")
+    base_before = _batch_ref(kb, run, "base")
 
     rebased = kb("curate", "rebase", run, reviewed_sha)
 
     assert rebased.returncode == 1
     assert "content repository has uncommitted changes" in rebased.stderr
     assert _head(kb) == before
-    assert _batch_ref(kb, run, "base") is None
+    assert _batch_ref(kb, run, "base") == base_before
     assert _batch_ref(kb, run, "upstream") == upstream_before
     assert dirty.exists()
     assert run_git(kb.content, "stash", "list") == ""
@@ -1452,6 +1455,8 @@ def test_pre_rebase_hook_failure_reports_that_no_rebase_started(remote_git_kb: K
     hook.chmod(0o755)
     before = _head(kb)
     upstream_before = _batch_ref(kb, run, "upstream")
+    base_before = _batch_ref(kb, run, "base")
+    base_before = _batch_ref(kb, run, "base")
 
     rebased = kb("curate", "rebase", run, reviewed_sha)
 
@@ -1459,7 +1464,7 @@ def test_pre_rebase_hook_failure_reports_that_no_rebase_started(remote_git_kb: K
     assert "no rebase started" in rebased.stderr
     assert "pre-rebase: refused" in rebased.stderr
     assert _head(kb) == before
-    assert _batch_ref(kb, run, "base") is None
+    assert _batch_ref(kb, run, "base") == base_before
     assert _batch_ref(kb, run, "upstream") == upstream_before
     assert not (kb.content / ".git/rebase-merge").exists()
 
@@ -1517,7 +1522,7 @@ def test_open_batch_review_rebase_and_finish_preserves_the_hand_edit(remote_git_
 
     assert rebased.returncode == 1
     assert "git rebase --continue" in rebased.stderr
-    assert _batch_ref(kb, run, "base") == reviewed_sha
+    assert _batch_ref(kb, run, "base") == base
     assert _batch_ref(kb, run, "upstream") == reviewed_sha
     conflict = (kb.content / "knowledge/workflow.md").read_text(encoding="utf-8")
     assert "<<<<<<<" in conflict, rebased.stderr

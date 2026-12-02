@@ -232,33 +232,37 @@ def test_empty_batch_pages_return_before_git_diffs(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    ("origin", "tracking", "log_output", "exclude", "expected"),
+    ("origin", "tracking", "log_output", "base_ref", "exclude", "expected"),
     [
-        (False, False, "", None, None),
-        (True, False, "", None, None),
-        (True, True, "", None, None),
+        (False, False, "", False, None, None),
+        (True, False, "a" * 40, False, None, None),
+        (True, False, "a" * 40, True, None, "20261028T120000-a1b2c3d4"),
+        (True, True, "", False, None, None),
         (
             True,
             True,
             "a" * 40 + "\n",
+            False,
             None,
             "20261028T120000-a1b2c3d4",
         ),
-        (True, True, "a" * 40 + "\n", "20261028T120000-a1b2c3d4", None),
+        (True, True, "a" * 40 + "\n", False, "20261028T120000-a1b2c3d4", None),
     ],
     ids=[
         "without-origin",
-        "without-tracking-ref",
+        "without-tracking-or-base-ref",
+        "base-ref-without-tracking-ref",
         "no-unpublished-batch",
         "find-batch",
         "exclude-batch",
     ],
 )
-def test_unpublished_batch_needs_origin_and_tracking_ref(
+def test_unpublished_batch_uses_tracking_or_base_ref(
     monkeypatch: pytest.MonkeyPatch,
     origin: bool,
     tracking: bool,
     log_output: str,
+    base_ref: bool,
     exclude: str | None,
     expected: str | None,
 ) -> None:
@@ -273,6 +277,13 @@ def test_unpublished_batch_needs_origin_and_tracking_ref(
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if words[:1] == ("log",):
             return SimpleNamespace(returncode=0, stdout=log_output, stderr="")
+        if words == (
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"refs/kb/curate/{run_id}/base^{{commit}}",
+        ):
+            return SimpleNamespace(returncode=0 if base_ref else 1, stdout="b" * 40, stderr="")
         if words[:1] == ("diff-tree",):
             return SimpleNamespace(
                 returncode=0,

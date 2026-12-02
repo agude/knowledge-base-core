@@ -732,14 +732,11 @@ schema version 4. Versions 2, 3, and 4 remain readable. Versions 5 and 6 were
 never released and are refused. Version 1 manifests are refused; finish them
 with kb 0.4.2 or earlier before upgrading.
 
-Each clone keeps local review state in `refs/kb/curate/RUN/upstream` and
-`refs/kb/curate/RUN/base`. The manifest remains portable and contains no local
-upstream state. Start records the fetched upstream commit in `upstream` when
-origin is available. Finish compares rewrites against that ref, even after
-another command fetches. An overlap refusal records the checked upstream SHA;
-retries keep refusing until `kb curate rebase RUN SHA` records that reviewed
-state. Older batches without refs use the batch commit's parent when committed,
-or the pre-fetch tracking ref while open; this check is weaker.
+Each clone keeps local review state in `refs/kb/curate/RUN/base` and
+`refs/kb/curate/RUN/upstream`. Every start mode records the batch's
+`base_commit` in `base` and records the tracking commit in `upstream` when
+the tracking ref exists. Git updates both refs together when both commits
+are available. The manifest stays portable across clones.
 
 The RUN below came from an isolated fixture repository. A real run prints its
 own RUN; use that value for every later command.
@@ -854,8 +851,8 @@ Finish stages exactly the publication set, checks the staged paths against it,
 and commits once. Before the commit, it compares changed `knowledge/` pages
 with pages changed by local commits since the reviewed base and by commits from
 the fetched `origin/BRANCH`. The reviewed base is
-`refs/kb/curate/RUN/base` when it extends the manifest's `base_commit`; otherwise
-it is `base_commit`. Git rename detection checks both old and new paths. A
+`refs/kb/curate/RUN/base` when it is an ancestor of HEAD. Otherwise finish
+uses the manifest's `base_commit`. Git rename detection checks both old and new paths. A
 deletion or rename on either side also blocks when a changed page on the other
 side links to the removed path. Finish lists each overlapping page, the full
 local review SHA or upstream commit SHA, the commit subject, and a `git diff`
@@ -880,20 +877,28 @@ kb curate rebase RUN SHA
 ```
 
 `kb curate rebase RUN SHA` fetches origin and checks for new overlapping
-changes after `SHA`. It commits an open batch with the same validation and
-message as `finish --no-push`, then rebases the batch and any later local
-commits onto that exact SHA. It never amends a commit. If Git stops with
-conflicts, resolve the files, stage them, run
-`git rebase --continue`, and then run `kb curate finish RUN`. Git shows add/add
-conflicts as conflict markers. Repeating rebase on the same base reports that
-the base is already recorded and makes no changes.
+changes after `SHA`. It uses the validation and message from `finish --no-push`
+to commit an open batch. When the previous `upstream` shares history with HEAD,
+rebase uses that history to select the local commits to replay onto `SHA`.
+This preserves unpushed local commits and leaves dropped upstream commits out
+of the new branch. With no usable `upstream` ref, it uses a plain rebase onto
+`SHA`.
 
-Finish compares rewrite history only with the batch's `upstream` ref. A rewrite
-refusal leaves that ref unchanged, so retries refuse the same way until the
-curator reviews the printed SHA and runs `kb curate rebase RUN SHA`. A successful
-review records both the reviewed base and the fetched upstream SHA. Older
-batches without refs use the batch commit's parent when committed and the
-pre-fetch tracking ref when open; those checks are weaker.
+If upstream history was rewritten, review the exact SHA printed by finish and
+run the printed rebase command. A rewrite refusal keeps the previous upstream
+as the comparison point. If the `upstream` ref is missing, finish falls back
+to the pre-fetch tracking commit or the parent of the earliest unpublished
+batch commit that it can identify. If another fetch already recorded the
+rewrite, the tracking reflog can supply the previous upstream commit.
+
+If Git stops with conflicts, resolve the files, stage them, run
+`git rebase --continue`, and then run `kb curate finish RUN`. On a successful
+reviewed rebase, kb records the reviewed SHA in `base` and the fetched tip in
+`upstream`. An aborted rebase leaves the previous review in effect. After an
+automatic rebase, finish records the checked upstream SHA in both refs before
+pushing. A rejected push leaves the rebased commits and review refs in place
+for the next finish. Publication releases the refs. Without origin, rebase
+also releases both refs.
 
 `--no-push` checks local commits but does not fetch. With origin configured, it
 leaves the batch committed locally; finish checks upstream changes when it is
@@ -906,10 +911,13 @@ RUN`. Repeat finish after connectivity returns; it checks upstream changes
 before any rebase. Finish fetches before making a new publication commit, so an
 overlap leaves an open, uncommitted batch.
 
-The unpublished-batch check needs both `origin` and an existing
-`refs/remotes/origin/BRANCH` tracking ref. A synchronized observation start
-fetches before checking. `--pages` and `--no-sync` do not fetch, so they cannot
-identify an unpublished commit until that tracking ref exists.
+With origin configured, a committed batch with a `base` ref counts as
+unpublished even when the tracking ref is missing. If an older kb left
+multiple unpublished commits on one branch, finish on any committed batch
+checks all batches against the same fetched tip and publishes them together.
+Review every reported overlap before running the printed rebase command.
+If a second legacy batch is still open, use `finish RUN --no-push` to include
+its changes in the next publication.
 
 The message lists the counts, each article changed, every
 outcome with its locator or reason, and each question resolved. Section

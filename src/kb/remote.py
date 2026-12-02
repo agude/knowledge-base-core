@@ -5,6 +5,7 @@ commits. Each function reports what it did; a failure names the Git step that
 stopped it.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,11 +82,19 @@ def fetch_status(root: Path) -> tuple[RemoteStatus | None, str | None]:
     return RemoteStatus(branch, int(values[0]), int(values[1]), upstream_commit), None
 
 
-def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
+def integrate(
+    root: Path,
+    remote: RemoteStatus,
+    *,
+    push: bool,
+    after_rebase: Callable[[str], None] | None = None,
+    require_unchanged: bool = False,
+) -> Result:
     """Rebase onto origin's branch when behind, then push local commits when ahead.
 
     The caller has checked that the worktree is clean. A rebase conflict is aborted, and
-    no push follows it.
+    no push follows it. The caller can record the integrated target before a push and
+    require origin to still point to the checked commit.
     """
     target = remote.upstream_commit or f"origin/{remote.branch}"
     if remote.ahead == 0 and remote.behind == 0:
@@ -105,9 +114,34 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
                 )
             return Result(errors=(f"sync: rebase onto {target} failed; local commits kept",))
         pulled = remote.behind
+        if after_rebase is not None:
+            after_rebase(target)
     if not (remote.ahead and push):
         return Result(pulled=pulled)
-    pushed = git.run(root, "push", "origin", remote.branch)
+    if require_unchanged:
+        branch_ref = f"refs/heads/{remote.branch}"
+        source = git.run(root, "rev-parse", "--verify", branch_ref)
+        commit = source.stdout.strip()
+        if (
+            source.returncode != 0
+            or git.run(root, "merge-base", "--is-ancestor", target, commit).returncode != 0
+        ):
+            return Result(
+                pulled=pulled,
+                errors=(
+                    f"sync: push origin/{remote.branch} refused; HEAD no longer contains {target}",
+                ),
+            )
+        # The ancestry check makes this a fast-forward push. The lease also rejects a rewind.
+        pushed = git.run(
+            root,
+            "push",
+            f"--force-with-lease={branch_ref}:{target}",
+            "origin",
+            f"{commit}:{branch_ref}",
+        )
+    else:
+        pushed = git.run(root, "push", "origin", remote.branch)
     if pushed.returncode != 0:
         detail = pushed.stderr.rstrip("\n")
         return Result(

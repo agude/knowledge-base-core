@@ -942,3 +942,366 @@ def test_an_uncertain_curate_commit_reports_the_exact_recovery_text(
         "files and index were preserved; inspect Git status and HEAD before retrying: "
         "HEAD inspection unavailable\n"
     )
+
+
+@pytest.mark.parametrize(
+    "start_args",
+    [
+        ("--pages", "knowledge/workflow.md"),
+        ("--no-sync", "--max-bytes", "100000"),
+        ("--max-bytes", "100000"),
+    ],
+    ids=["pages", "no-sync", "sync"],
+)
+def test_start_records_the_batch_base_and_upstream_together(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    start_args: tuple[str, ...],
+) -> None:
+    root = make_content()
+    _observe(root, "one.md")
+    hook = root / ".git/hooks/reference-transaction"
+    hook.write_text(
+        '#!/bin/sh\nif test "$1" = prepared; then { echo prepared; cat; } >> .git/transactions; fi\n',
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+    upstream_before_start = git(root, "rev-parse", "origin/main").strip()
+
+    code, output, error = _run(capsys, "start", *start_args)
+
+    assert code == 0, error
+    match = RUN_RE.search(output)
+    assert match is not None
+    run = match.group(1)
+    base = git(root, "rev-parse", "HEAD").strip()
+    upstream = base if start_args[0] == "--max-bytes" else upstream_before_start
+    assert _refs(root, run) == {"base": base, "upstream": upstream}
+    recorded = (root / ".git/transactions").read_text(encoding="utf-8")
+    expected = [
+        f"{'0' * len(base)} {commit} refs/kb/curate/{run}/{kind}"
+        for kind, commit in (("base", base), ("upstream", upstream))
+    ]
+    assert "\n".join(("prepared", *expected)) in recorded
+
+
+def _refs(root: Path, run: str) -> dict[str, str]:
+    refs = git(
+        root, "for-each-ref", "--format=%(refname:short) %(objectname)", f"refs/kb/curate/{run}"
+    )
+    return {name.rsplit("/", 1)[-1]: commit for name, commit in map(str.split, refs.splitlines())}
+
+
+def _start_page(root: Path, capsys: pytest.CaptureFixture[str], path: str) -> str:
+    code, output, error = _run(capsys, "start", "--pages", path)
+    assert code == 0, error
+    match = RUN_RE.search(output)
+    assert match is not None
+    page = root / path
+    page.write_text(
+        page.read_text().replace("A durable fact.", "A curated fact."), encoding="utf-8"
+    )
+    return match.group(1)
+
+
+def _writer(root: Path) -> Path:
+    writer = root.parent / "writer"
+    git(root.parent, "clone", "-q", str(root.parent / "origin.git"), str(writer))
+    return writer
+
+
+def _commit_page(root: Path, path: str, body: str, subject: str) -> str:
+    if path != "knowledge/workflow.md":
+        body = body.replace("Workflow", Path(path).stem.title())
+    (root / path).write_text(body, encoding="utf-8")
+    git(root, "add", "--", path)
+    git(root, "commit", "-qm", subject)
+    return git(root, "rev-parse", "HEAD").strip()
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["open", "committed"])
+@pytest.mark.parametrize("same_page", [False, True], ids=["other-page", "same-page"])
+def test_rewrite_recovery_keeps_unpushed_hand_commit_and_drops_rewritten_edit(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    committed: bool,
+    same_page: bool,
+) -> None:
+    root = make_content()
+    writer = _writer(root)
+    initial = git(writer, "rev-parse", "HEAD").strip()
+    page = "knowledge/workflow.md"
+    mistaken_page = page if same_page else "knowledge/mistake.md"
+    mistaken = _commit_page(
+        writer, mistaken_page, ARTICLE + "\nMistaken upstream edit.\n", "Mistake"
+    )
+    git(writer, "push", "-q", "origin", "main")
+    git(root, "pull", "--ff-only")
+    _commit_page(root, "knowledge/hand.md", ARTICLE + "\nUnpushed hand edit.\n", "Hand edit")
+    code, output, error = _run(capsys, "start", "--pages", page)
+    assert code == 0, error
+    match = RUN_RE.search(output)
+    assert match is not None
+    run = match.group(1)
+    content = root / page
+    content.write_text(content.read_text().replace("A durable fact.", "A curated fact."))
+    if committed:
+        code, _, error = _run(capsys, "finish", run, "--no-push")
+        assert code == 0, error
+    git(writer, "reset", "--hard", initial)
+    rewritten = _commit_page(writer, "knowledge/replacement.md", ARTICLE, "Rewrite upstream")
+    git(writer, "push", "-q", "--force", "origin", "main")
+
+    refused, _, error = _run(capsys, "finish", run)
+    assert refused == 1
+    assert f"kb curate rebase {run} {rewritten}" in error
+    code, _, error = _run(capsys, "rebase", run, rewritten)
+    if same_page:
+        assert code == 1
+        assert "git rebase --continue" in error
+        content.write_text(ARTICLE.replace("A durable fact.", "A curated fact."))
+        git(root, "add", "--", page)
+        git(root, "-c", "core.editor=true", "rebase", "--continue")
+        code, _, error = _run(capsys, "rebase", run, rewritten)
+    assert code == 0, error
+    assert _refs(root, run) == {"base": rewritten, "upstream": rewritten}
+    code, _, error = _run(capsys, "finish", run)
+
+    assert code == 0, error
+    git(writer, "pull", "--ff-only")
+    assert mistaken not in git(writer, "rev-list", "HEAD").splitlines()
+    assert "Mistake" not in git(writer, "log", "--format=%s")
+    assert "Mistaken upstream edit" not in (writer / page).read_text()
+    assert not (writer / "knowledge/mistake.md").exists()
+    assert "Unpushed hand edit." in (writer / "knowledge/hand.md").read_text()
+    assert "A curated fact." in (writer / page).read_text()
+
+
+@pytest.mark.parametrize("second_state", ["open", "committed", "overlap"])
+def test_finish_checks_and_publishes_legacy_batches_together(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    second_state: str,
+) -> None:
+    root = make_content()
+    first_page, second_page = "knowledge/workflow.md", "knowledge/second.md"
+    _commit_page(root, second_page, ARTICLE, "Add second page")
+    git(root, "push", "-q", "origin", "main")
+    writer = _writer(root)
+    first = _start_page(root, capsys, first_page)
+    code, _, error = _run(capsys, "finish", first, "--no-push")
+    assert code == 0, error
+    git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    for kind in ("base", "upstream"):
+        git(root, "update-ref", "-d", f"refs/kb/curate/{first}/{kind}")
+    second = _start_page(root, capsys, second_page)
+    if second_state == "open":
+        git(root, "fetch", "origin")
+        code, _, error = _run(capsys, "finish", second)
+        assert code == 1
+        assert f"kb curate finish {second} --no-push" in error
+    code, _, error = _run(capsys, "finish", second, "--no-push")
+    assert code == 0, error
+
+    if second_state == "overlap":
+        hand = _commit_page(writer, second_page, ARTICLE + "\nUpstream hand edit.\n", "Hand edit")
+        git(writer, "push", "-q", "origin", "main")
+        code, _, error = _run(capsys, "finish", first)
+        assert code == 1
+        assert f"kb curate rebase {second} {hand}" in error
+        assert git(writer, "rev-parse", "HEAD").strip() == hand
+        code, _, error = _run(capsys, "rebase", second, hand)
+        assert code == 1
+        assert "git rebase --continue" in error
+        reviewed = (writer / second_page).read_text()
+        (root / second_page).write_text(reviewed.replace("A durable fact.", "A curated fact."))
+        git(root, "add", "--", second_page)
+        git(root, "-c", "core.editor=true", "rebase", "--continue")
+
+    code, _, error = _run(capsys, "finish", first)
+
+    assert code == 0, error
+    git(writer, "pull", "--ff-only")
+    for path in (first_page, second_page):
+        assert "A curated fact." in (writer / path).read_text()
+    if second_state == "overlap":
+        assert "Upstream hand edit." in (writer / second_page).read_text()
+    assert _refs(root, first) == _refs(root, second) == {}
+
+
+@pytest.mark.parametrize("hook_commit", [False, True], ids=["plain", "hook-commit"])
+def test_push_rejection_keeps_checked_rebase_and_hook_commit(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    hook_commit: bool,
+) -> None:
+    root = make_content()
+    writer = _writer(root)
+    run = _start_page(root, capsys, "knowledge/workflow.md")
+    code, _, error = _run(capsys, "finish", run, "--no-push")
+    assert code == 0, error
+    upstream = _commit_page(writer, "knowledge/upstream.md", ARTICLE, "Upstream hand edit")
+    git(writer, "push", "-q", "origin", "main")
+    hooks = root / ".git/hooks"
+    reject = hooks / "pre-push"
+    reject.write_text(
+        '#!/bin/sh\ngit rev-parse "refs/kb/curate/' + run + '/base" > .git/push-base\nexit 1\n',
+        encoding="utf-8",
+    )
+    reject.chmod(0o755)
+    if hook_commit:
+        hook = hooks / "post-rewrite"
+        hook.write_text(
+            "#!/bin/sh\nprintf 'hook\\n' > hook.txt\ngit add hook.txt\ngit commit -qm 'Hook commit'\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+
+    code, _, error = _run(capsys, "finish", run)
+
+    assert code == 1
+    assert "push origin/main failed" in error
+    assert _refs(root, run) == {"base": upstream, "upstream": upstream}
+    assert (root / ".git/push-base").read_text().strip() == upstream
+    git(root, "merge-base", "--is-ancestor", upstream, "HEAD")
+    saved_head = git(root, "rev-parse", "HEAD").strip()
+    if hook_commit:
+        assert git(root, "log", "-1", "--format=%s").strip() == "Hook commit"
+    reject.unlink()
+
+    code, _, error = _run(capsys, "finish", run)
+
+    assert code == 0, error
+    assert git(root, "rev-parse", "origin/main").strip() == saved_head
+    assert _refs(root, run) == {}
+
+
+@pytest.mark.parametrize("ref_state", ["paired", "missing-upstream", "missing-after-fetch"])
+def test_reviewed_batch_refuses_upstream_rewind(
+    make_content: Callable[..., Path], capsys: pytest.CaptureFixture[str], ref_state: str
+) -> None:
+    root = make_content()
+    writer = _writer(root)
+    initial = git(writer, "rev-parse", "HEAD").strip()
+    run = _start_page(root, capsys, "knowledge/workflow.md")
+    upstream = _commit_page(writer, "knowledge/upstream.md", ARTICLE, "Upstream hand edit")
+    git(writer, "push", "-q", "origin", "main")
+    git(root, "fetch", "origin")
+    code, _, error = _run(capsys, "rebase", run, upstream)
+    assert code == 0, error
+    if ref_state != "paired":
+        git(root, "update-ref", "-d", f"refs/kb/curate/{run}/upstream")
+    git(writer, "push", "-q", "--force", "origin", f"{initial}:refs/heads/main")
+    if ref_state == "missing-after-fetch":
+        git(root, "fetch", "origin")
+
+    for _ in range(2):
+        code, _, error = _run(capsys, "finish", run)
+        assert code == 1
+        assert "was rewritten" in error
+    code, _, error = _run(capsys, "rebase", run, initial)
+    assert code == 0, error
+    code, _, error = _run(capsys, "finish", run)
+    assert code == 0, error
+    assert "Upstream hand edit" not in git(root, "log", "--format=%s", "origin/main")
+
+
+def test_rebase_without_origin_releases_review_refs(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = make_content(origin=False)
+    run = _start_page(root, capsys, "knowledge/workflow.md")
+    base = git(root, "rev-parse", "HEAD").strip()
+    assert _refs(root, run) == {"base": base}
+
+    code, _, error = _run(capsys, "rebase", run, base)
+
+    assert code == 0, error
+    assert _refs(root, run) == {}
+    code, output, error = _run(capsys, "finish", run)
+    assert code == 0, error
+    assert "Already published" in output
+
+
+@pytest.mark.parametrize("abort", [False, True], ids=["continue", "abort"])
+def test_conflicted_rewrite_records_review_only_after_rebase_completes(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    abort: bool,
+) -> None:
+    root = make_content()
+    writer = _writer(root)
+    page = "knowledge/workflow.md"
+    original = git(writer, "rev-parse", "HEAD").strip()
+    mistaken = _commit_page(
+        writer, page, ARTICLE.replace("A durable fact.", "Mistaken hand edit."), "Upstream mistake"
+    )
+    git(writer, "push", "-q", "origin", "main")
+    git(root, "pull", "--ff-only")
+    run = _start_page(root, capsys, page)
+    (root / page).write_text(ARTICLE.replace("A durable fact.", "Curated resolution."))
+    git(writer, "push", "-q", "--force", "origin", f"{original}:refs/heads/main")
+
+    code, _, error = _run(capsys, "finish", run)
+    assert code == 1
+    assert f"kb curate rebase {run} {original}" in error
+    code, _, error = _run(capsys, "rebase", run, original)
+    assert code == 1
+    assert "git rebase --continue" in error
+    assert _refs(root, run) == {"base": mistaken, "upstream": mistaken}
+
+    if abort:
+        git(root, "rebase", "--abort")
+        code, _, error = _run(capsys, "finish", run)
+        assert code == 1
+        assert f"kb curate rebase {run} {original}" in error
+        assert git(root, "rev-parse", "origin/main").strip() == original
+        assert _refs(root, run) == {"base": mistaken, "upstream": mistaken}
+        code, _, error = _run(capsys, "rebase", run, original)
+        assert code == 1
+        assert "git rebase --continue" in error
+
+    (root / page).write_text(ARTICLE + "\nCurated resolution after review.\n")
+    git(root, "add", "--", page)
+    git(root, "-c", "core.editor=true", "rebase", "--continue")
+    code, _, error = _run(capsys, "finish", run)
+
+    assert code == 0, error
+    assert "Upstream mistake" not in git(root, "log", "--format=%s", "origin/main")
+    assert "Curated resolution after review." in git(root, "show", f"origin/main:{page}")
+
+
+def test_push_refuses_a_rewind_after_the_upstream_check(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = make_content()
+    writer = _writer(root)
+    original = git(writer, "rev-parse", "HEAD").strip()
+    run = _start_page(root, capsys, "knowledge/workflow.md")
+    upstream = _commit_page(writer, "knowledge/upstream.md", ARTICLE, "Upstream hand edit")
+    git(writer, "push", "-q", "origin", "main")
+    hook = root / ".git/hooks/post-rewrite"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f"git --git-dir=../origin.git update-ref refs/heads/main {original} {upstream}\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+
+    code, _, error = _run(capsys, "finish", run)
+
+    assert code == 1
+    assert "push origin/main failed" in error
+    assert git(writer, "ls-remote", "origin", "refs/heads/main").split()[0] == original
+    assert _refs(root, run) == {"base": upstream, "upstream": upstream}
+    hook.unlink()
+    code, _, error = _run(capsys, "finish", run)
+    assert code == 1
+    assert f"kb curate rebase {run} {original}" in error
+    code, _, error = _run(capsys, "rebase", run, original)
+    assert code == 0, error
+    code, _, error = _run(capsys, "finish", run)
+    assert code == 0, error
+    assert "Upstream hand edit" not in git(root, "log", "--format=%s", "origin/main")
