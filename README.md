@@ -1018,8 +1018,8 @@ keep them with `kb curate rebase RUN PARENT`. If it shows commits that origin
 dropped in a rewrite, run `git rebase --onto SHA PARENT`, then
 `kb curate rebase RUN SHA`. If the list mixes both kinds, or the keep path
 refuses because upstream also changed a batch page, take the drop path, finish
-the batch, then `git cherry-pick` your own commits from the list and run
-`kb sync`.
+the batch, then `git cherry-pick` your own commits from the list, oldest
+first (the list shows newest first), and run `kb sync`.
 
 If upstream history was rewritten, review the exact SHA printed by finish and
 run the printed rebase command. A rewrite refusal keeps the previous upstream
@@ -1507,11 +1507,14 @@ Before upgrading, use 0.6.6 to finish and publish every open batch.
 Upgrade every host that works on the same content repository together:
 
 - 0.6.6 cannot read schema-4 page manifests, which `kb curate start --pages`
-  and `--stale` write. Once such a batch is published, `kb curate status`,
-  `next`, and `start` fail on every 0.6.6 host.
-- 0.6.6 lint requires `ttl` and `verified`. Its pre-commit hook therefore
-  rejects commits that stage pages created with `kb new` or edited with
-  `kb edit meta FIELD --unset`.
+  and `--stale` write. Once such a batch is published, `kb curate start`
+  fails on every 0.6.6 host, and `status` and `next` fail for that batch.
+- 0.6.6 lint requires `verified`, and its pre-commit hook and finish also
+  require `ttl` on changed pages. They reject pages created with `kb new` or
+  edited with `kb edit meta FIELD --unset`.
+- 0.6.6 has no footnote support. Its lint and hook reject footnote citations
+  of `sources/` links and `Alex, YYYY-MM-DD`; only inline-code
+  `observations/archived/…` locators pass.
 
 Existing pages keep working: retired fields and section markers produce
 deprecation warnings, never errors. Run `kb lint --strict` to list the
