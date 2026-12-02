@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kb import git, git_paths, links, model, publish
+from kb import curation, git, git_paths, links, model, publish
 from kb.errors import KbError
 
 
@@ -26,6 +26,7 @@ class Conflict:
     sources: set[str] = field(default_factory=set)
     local: bool = False
     remote: bool = False
+    remote_paths: set[str] = field(default_factory=set)
 
 
 def refuse_overlaps(
@@ -35,58 +36,67 @@ def refuse_overlaps(
     *,
     run_id: str,
     batch_commit: str | None = None,
-    upstream_ref: str | None = None,
+    upstream_sha: str | None = None,
+    upstream_name: str | None = None,
+    check_local: bool = True,
 ) -> None:
     """Raise with changed pages and commits when a rebase would cross a batch page."""
-    if base_commit is None:
-        raise KbError("curate: batch has no base_commit; cannot check for overlapping changes")
-    _require_commit(root, base_commit)
-    head = _git_output(root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD").strip()
-    if not _is_ancestor(root, base_commit, head):
-        raise KbError(
-            f"curate: base_commit {base_commit} is not an ancestor of HEAD; "
-            "cannot check local changes"
-        )
-
-    local_ranges = _local_ranges(root, base_commit, head, batch_commit)
-    local_changes = [change for revision in local_ranges for change in _changes(root, *revision)]
-    remote_changes: list[publish.Change] = []
-    remote_ranges: list[tuple[str, str]] = []
-    if upstream_ref is not None:
-        if _is_ancestor(root, base_commit, upstream_ref):
-            remote_ranges = _remote_ranges(root, base_commit, upstream_ref, batch_commit)
-            remote_changes = [
-                change for revision in remote_ranges for change in _changes(root, *revision)
-            ]
-        elif _is_ancestor(root, upstream_ref, base_commit):
-            # The fetched branch is behind a local base, so it has no newer upstream changes.
-            remote_changes = []
-        else:
-            merge_base = git.run(
-                root, "merge-base", base_commit, upstream_ref, optional_locks=False
-            )
-            if merge_base.returncode != 0:
-                raise KbError(
-                    f"curate: base_commit {base_commit} has no common history with {upstream_ref}; "
-                    "the upstream history was rewritten, so finish cannot check it"
-                )
-            common_ancestor = merge_base.stdout.strip()
-            if batch_commit is not None and _is_ancestor(root, batch_commit, upstream_ref):
-                remote_ranges = _remote_ranges(root, base_commit, upstream_ref, batch_commit)
-            else:
-                remote_ranges = [(common_ancestor, upstream_ref)]
-            remote_changes = [
-                change for revision in remote_ranges for change in _changes(root, *revision)
-            ]
-
     batch_pages = _page_paths(batch_changes)
     if not batch_pages:
         return
+    if base_commit is None:
+        raise KbError(
+            f"curate: batch has no base_commit; cannot check for overlapping changes; "
+            f"recover with: kb curate rebase {run_id} SHA"
+        )
+    _require_commit(root, base_commit)
+    head = git_output(root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD").strip()
+    if check_local and not is_ancestor(root, base_commit, head):
+        raise KbError(
+            f"curate: base_commit {base_commit} is not an ancestor of HEAD; "
+            f"cannot check local changes; recover with: kb curate rebase {run_id} SHA"
+        )
+
+    local_ranges = (
+        _ranges(root, base_commit, head, batch_commit, side="before") if check_local else []
+    )
+    local_changes = [change for revision in local_ranges for change in _changes(root, *revision)]
+    remote_changes: list[publish.Change] = []
+    remote_ranges: list[tuple[str, str]] = []
+    if upstream_sha is not None:
+        if is_ancestor(root, upstream_sha, base_commit):
+            # The fetched branch is behind a local base, so it has no newer upstream changes.
+            pass
+        else:
+            remote_base = base_commit
+            if not is_ancestor(root, base_commit, upstream_sha):
+                merge_base = git.run(
+                    root, "merge-base", base_commit, upstream_sha, optional_locks=False
+                )
+                if merge_base.returncode != 0:
+                    raise KbError(
+                        f"curate: base_commit {base_commit} has no common history with "
+                        f"{upstream_name or upstream_sha}; the upstream history was rewritten; "
+                        f"recover with: kb curate rebase {run_id} {upstream_sha}"
+                    )
+                remote_base = merge_base.stdout.strip()
+            remote_ranges = _ranges(root, remote_base, upstream_sha, batch_commit, side="after")
+            remote_changes = [
+                change for revision in remote_ranges for change in _changes(root, *revision)
+            ]
+
     conflicts: dict[str, Conflict] = defaultdict(Conflict)
-    _add_direct_conflicts(conflicts, batch_pages, local_changes, local=True)
-    _add_direct_conflicts(conflicts, batch_pages, remote_changes, local=False)
+    _add_direct_conflicts(conflicts, batch_changes, local_changes, local=True)
+    _add_direct_conflicts(conflicts, batch_changes, remote_changes, local=False)
     if remote_changes:
-        _add_removed_link_conflicts(root, conflicts, batch_changes, remote_changes, batch_commit)
+        _add_link_conflicts(
+            root,
+            conflicts,
+            batch_changes,
+            remote_changes,
+            batch_revision=batch_commit,
+            remote_revision=upstream_sha,
+        )
     if conflicts:
         raise KbError(
             _format_conflicts(
@@ -96,7 +106,9 @@ def refuse_overlaps(
                 local_ranges,
                 remote_ranges,
                 run_id,
-                upstream_ref if remote_changes else None,
+                head,
+                upstream_sha if remote_changes else None,
+                upstream_name,
             )
         )
 
@@ -106,49 +118,96 @@ def page_changes(root: Path, base: str, head: str) -> tuple[publish.Change, ...]
     return tuple(_changes(root, base, head))
 
 
-def _local_ranges(
-    root: Path, base: str, head: str, batch_commit: str | None
+def unpublished_batch(root: Path, branch: str) -> str | None:
+    """Return a batch ID whose manifest was added by an unpublished local commit."""
+    prefix = git_paths.repository_prefix(root, "sync")
+    pathspec = f":(top,literal){prefix}observations/batches/"
+    result = git.run(
+        root,
+        "log",
+        "--diff-filter=A",
+        "--format=%H",
+        f"refs/remotes/origin/{branch}..HEAD",
+        "--",
+        pathspec,
+        optional_locks=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.rstrip("\n")
+        raise KbError(
+            "sync: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
+        )
+    for commit in result.stdout.splitlines():
+        added = git.run(
+            root,
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "--diff-filter=A",
+            "-r",
+            commit,
+            "--",
+            pathspec,
+            optional_locks=False,
+        )
+        if added.returncode != 0:
+            detail = added.stderr.rstrip("\n")
+            raise KbError(
+                "sync: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
+            )
+        for repository_path in added.stdout.splitlines():
+            content_path = git_paths.to_content_path(repository_path, prefix)
+            manifest = Path(content_path)
+            if manifest.suffix != ".json" or manifest.parent.as_posix() != "observations/batches":
+                continue
+            try:
+                curation.validate_run_id(manifest.stem)
+            except curation.StateError:
+                continue
+            return manifest.stem
+    return None
+
+
+def _ranges(
+    root: Path,
+    base: str,
+    endpoint: str,
+    batch_commit: str | None,
+    *,
+    side: str,
 ) -> list[tuple[str, str]]:
+    """Find changes before or after a batch commit without including the batch itself."""
     if batch_commit is None:
-        return [(base, head)]
-    parent = _git_output(
-        root, "rev-parse", "--verify", f"{batch_commit}^", message="cannot read batch commit parent"
+        if is_ancestor(root, endpoint, base):
+            return []
+        return [(base, endpoint)]
+
+    parent = git_output(
+        root,
+        "rev-parse",
+        "--verify",
+        f"{batch_commit}^",
+        message="cannot read batch commit parent",
     ).strip()
-    if not _is_ancestor(root, batch_commit, head):
-        raise KbError(f"curate: batch commit {batch_commit} is not an ancestor of HEAD")
-    ranges: list[tuple[str, str]] = []
-    if base != parent:
-        if not _is_ancestor(root, base, parent):
+    if side == "before":
+        if not is_ancestor(root, batch_commit, endpoint):
+            raise KbError(f"curate: batch commit {batch_commit} is not an ancestor of HEAD")
+        if base == parent:
+            return []
+        if not is_ancestor(root, base, parent):
             raise KbError(
                 f"curate: base_commit {base} is not an ancestor of the batch commit parent; "
                 "cannot check local changes"
             )
-        ranges.append((base, parent))
-    if batch_commit != head:
-        ranges.append((batch_commit, head))
-    return ranges
+        return [(base, parent)]
 
-
-def _remote_ranges(
-    root: Path, base: str, upstream: str, batch_commit: str | None
-) -> list[tuple[str, str]]:
-    """Exclude the batch's own commit after it has already reached the upstream branch."""
-    if batch_commit is None or not _is_ancestor(root, batch_commit, upstream):
-        return [(base, upstream)]
-    parent = _git_output(
-        root, "rev-parse", "--verify", f"{batch_commit}^", message="cannot read batch commit parent"
-    ).strip()
-    ranges: list[tuple[str, str]] = []
-    if base != parent:
-        if not _is_ancestor(root, base, parent):
-            raise KbError(
-                f"curate: base_commit {base} is not an ancestor of the batch commit parent; "
-                "cannot check upstream changes"
-            )
-        ranges.append((base, parent))
-    if batch_commit != upstream:
-        ranges.append((batch_commit, upstream))
-    return ranges
+    if is_ancestor(root, batch_commit, endpoint):
+        return [] if batch_commit == endpoint else [(batch_commit, endpoint)]
+    if is_ancestor(root, parent, endpoint):
+        return [] if parent == endpoint else [(parent, endpoint)]
+    if is_ancestor(root, endpoint, base):
+        return []
+    return [(base, endpoint)]
 
 
 def _require_commit(root: Path, revision: str) -> None:
@@ -157,7 +216,7 @@ def _require_commit(root: Path, revision: str) -> None:
         raise KbError(f"curate: base_commit {revision} is unavailable; cannot check changes")
 
 
-def _git_output(root: Path, *words: str, message: str) -> str:
+def git_output(root: Path, *words: str, message: str) -> str:
     result = git.run(root, *words, optional_locks=False)
     if result.returncode != 0:
         detail = result.stderr.rstrip("\n")
@@ -165,7 +224,7 @@ def _git_output(root: Path, *words: str, message: str) -> str:
     return result.stdout
 
 
-def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     result = git.run(
         root, "merge-base", "--is-ancestor", ancestor, descendant, optional_locks=False
     )
@@ -213,14 +272,45 @@ def _page_paths(changes: Sequence[publish.Change]) -> set[str]:
     }
 
 
+def direct_overlaps(
+    batch_changes: Sequence[publish.Change], other_changes: Sequence[publish.Change]
+) -> set[str]:
+    """Return overlapping paths, retaining both names when either side renamed a page."""
+    batch_pages = _page_paths(batch_changes)
+    other_pages = _page_paths(other_changes)
+    overlaps = batch_pages & other_pages
+    if not overlaps:
+        return overlaps
+    for change in (*batch_changes, *other_changes):
+        if change.status != "R" or change.old_path is None:
+            continue
+        renamed_pages = _page_paths((change,))
+        if overlaps & renamed_pages:
+            overlaps.update(renamed_pages)
+    for changes in (batch_changes, other_changes):
+        added = {
+            change.path
+            for change in changes
+            if change.status == "A" and publish.is_article(change.path)
+        }
+        deleted = {
+            change.path
+            for change in changes
+            if change.status == "D" and publish.is_article(change.path)
+        }
+        if len(added) == 1 and len(deleted) == 1 and overlaps & (added | deleted):
+            overlaps.update(added | deleted)
+    return overlaps
+
+
 def _add_direct_conflicts(
     conflicts: dict[str, Conflict],
-    batch_pages: set[str],
+    batch_changes: Sequence[publish.Change],
     other_changes: Sequence[publish.Change],
     *,
     local: bool,
 ) -> None:
-    for path in batch_pages & _page_paths(other_changes):
+    for path in direct_overlaps(batch_changes, other_changes):
         conflict = conflicts[path]
         if local:
             conflict.local = True
@@ -228,29 +318,49 @@ def _add_direct_conflicts(
             conflict.remote = True
 
 
-def _add_removed_link_conflicts(
+def _add_link_conflicts(
     root: Path,
     conflicts: dict[str, Conflict],
     batch_changes: Sequence[publish.Change],
     upstream_changes: Sequence[publish.Change],
-    batch_commit: str | None,
+    *,
+    batch_revision: str | None,
+    remote_revision: str | None,
 ) -> None:
-    removed = {
-        change.old_path if change.status == "R" else change.path
-        for change in upstream_changes
-        if change.status == "D" or change.status == "R"
+    remote_removed = _removed_pages(upstream_changes)
+    if remote_removed:
+        for change in batch_changes:
+            if change.status == "D" or not publish.is_article(change.path):
+                continue
+            text = _article_text(root, change.path, batch_revision)
+            document = model.parse(change.path, text)
+            for target_path in linked_targets(document) & remote_removed:
+                conflict = conflicts[target_path]
+                conflict.remote = True
+                conflict.sources.add(change.path)
+
+    batch_removed = _removed_pages(batch_changes)
+    if batch_removed:
+        for change in upstream_changes:
+            if change.status == "D" or not publish.is_article(change.path):
+                continue
+            text = _article_text(root, change.path, remote_revision)
+            document = model.parse(change.path, text)
+            for target_path in linked_targets(document) & batch_removed:
+                conflict = conflicts[target_path]
+                conflict.remote = True
+                conflict.sources.add(change.path)
+                conflict.remote_paths.add(change.path)
+
+
+def _removed_pages(changes: Sequence[publish.Change]) -> set[str]:
+    return {
+        path
+        for change in changes
+        if change.status in {"D", "R"}
+        for path in (change.path, change.old_path if change.status == "R" else None)
+        if path is not None and publish.is_article(path)
     }
-    removed.discard(None)
-    if not removed:
-        return
-    for change in batch_changes:
-        if change.status == "D" or not publish.is_article(change.path):
-            continue
-        text = _article_text(root, change.path, batch_commit)
-        document = model.parse(change.path, text)
-        for target_path in linked_targets(document) & removed:
-            conflicts[target_path].remote = True
-            conflicts[target_path].sources.add(change.path)
 
 
 def linked_targets(document: model.Document) -> set[str]:
@@ -275,10 +385,7 @@ def _article_text(root: Path, path: str, revision: str | None) -> str:
     if result.returncode != 0:
         detail = result.stderr.rstrip("\n")
         raise KbError(f"curate: cannot read changed page {path} from {revision}: {detail}")
-    try:
-        return result.stdout
-    except UnicodeError as error:
-        raise KbError(f"curate: changed page {path} is not UTF-8") from error
+    return result.stdout
 
 
 def _format_conflicts(
@@ -288,9 +395,15 @@ def _format_conflicts(
     local_ranges: Sequence[tuple[str, str]],
     remote_ranges: Sequence[tuple[str, str]],
     run_id: str,
-    upstream_ref: str | None,
+    head_sha: str,
+    upstream_sha: str | None,
+    upstream_name: str | None,
 ) -> str:
     lines = [f"curate: batch pages overlap changes since {base}; re-read and reconcile them:"]
+    if upstream_sha is not None:
+        label = upstream_name or "upstream"
+        lines.append(f"  checked {label}: {upstream_sha}")
+    review_sha = upstream_sha or head_sha
     for path, conflict in sorted(conflicts.items()):
         sources = (
             f" (linked from {', '.join(sorted(conflict.sources))})" if conflict.sources else ""
@@ -298,21 +411,30 @@ def _format_conflicts(
         lines.append(f"  {path}{sources}")
         path_argument = shlex.quote(path)
         if conflict.local:
+            lines.append(f"    local HEAD: {head_sha}")
             commits = _commits_for_path(root, local_ranges, path)
             lines.extend(
                 f"    local commit: {commit.short_id} {commit.subject}" for commit in commits
             )
-            lines.append(f"    see: git diff {base}..HEAD -- {path_argument}")
-        if conflict.remote and upstream_ref is not None:
-            commits = _commits_for_path(root, remote_ranges, path)
-            lines.extend(
-                f"    {upstream_ref}: {commit.short_id} {commit.subject}" for commit in commits
-            )
-            remote_base = remote_ranges[0][0] if remote_ranges else base
-            lines.append(f"    see: git diff {remote_base}..{upstream_ref} -- {path_argument}")
+            local_end = local_ranges[-1][1] if local_ranges else head_sha
+            lines.append(f"    see: git diff {base}..{local_end} -- {path_argument}")
+        if conflict.remote and upstream_sha is not None:
+            changed_paths = sorted(conflict.remote_paths or {path})
+            for changed_path in changed_paths:
+                commits = _commits_for_path(root, remote_ranges, changed_path)
+                lines.extend(
+                    f"    {upstream_name or 'upstream'} @ {upstream_sha}: "
+                    f"{commit.short_id} {commit.subject}"
+                    for commit in commits
+                )
+                remote_base = remote_ranges[0][0] if remote_ranges else base
+                changed_argument = shlex.quote(changed_path)
+                lines.append(
+                    f"    see: git diff {remote_base}..{upstream_sha} -- {changed_argument}"
+                )
     lines.append(
         "Review these upstream edits, reconcile the batch pages, then run: "
-        f"kb curate rebase {run_id}"
+        f"kb curate rebase {run_id} {review_sha}"
     )
     return "\n".join(lines)
 

@@ -610,7 +610,8 @@ def test_rebase_conflict_is_aborted_and_keeps_local_commit(
     result = remote_git_kb("sync")
 
     assert result.returncode == 1
-    assert "sync: rebase onto origin/main failed; local commits kept" in result.stderr
+    assert result.stderr.startswith("sync: rebase onto ")
+    assert result.stderr.endswith(" failed; local commits kept\n")
     assert remote_git_kb.git("rev-parse", "HEAD").strip() == local_head
     assert remote_git_kb.git("status", "--porcelain", "--untracked-files=all") == before_status
     assert not (remote_git_kb.content / ".git" / "rebase-merge").exists()

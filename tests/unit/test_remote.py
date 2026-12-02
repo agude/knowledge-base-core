@@ -133,7 +133,11 @@ def test_rebase_conflict_is_aborted_and_keeps_the_local_commit(
     commit(local, "seed.txt", "local\n", "Local edit")
     kept = local_head(local)
 
-    assert remote.synchronize(local, push=True) == remote.Result(errors=(CONFLICT,))
+    result = remote.synchronize(local, push=True)
+    checked = git(origin, "rev-parse", "refs/heads/main").strip()
+    assert result == remote.Result(
+        errors=(f"sync: rebase onto {checked} failed; local commits kept",)
+    )
     assert local_head(local) == kept
     assert not (local / ".git" / "rebase-merge").exists()
     assert not (local / ".git" / "rebase-apply").exists()
@@ -262,7 +266,9 @@ def test_fetch_status_counts_both_directions_without_moving_head(
     status, error = remote.fetch_status(local)
 
     assert error is None
-    assert status == remote.RemoteStatus("main", ahead=1, behind=1)
+    assert status == remote.RemoteStatus(
+        "main", ahead=1, behind=1, upstream_commit=origin_head(origin)
+    )
     assert local_head(local) == kept
 
 

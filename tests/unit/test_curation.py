@@ -335,6 +335,7 @@ def test_loader_rejects_invalid_synchronization_fields(field: str, value: object
 def test_a_version_two_manifest_loads_and_round_trips_without_shown_bytes() -> None:
     value = json.loads(curation.render_batch(make_batch(pending())))
     value["schema_version"] = 2
+    value.pop("last_upstream")
     del value["members"][0]["shown_bytes"]
     text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
@@ -359,6 +360,7 @@ def test_shown_bytes_follow_the_manifest_version(
 ) -> None:
     value = json.loads(curation.render_batch(make_batch(pending())))
     value["schema_version"] = version
+    value.pop("last_upstream")
     mutate(value["members"][0])
 
     with pytest.raises(curation.StateError, match=message):

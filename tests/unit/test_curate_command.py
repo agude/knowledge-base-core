@@ -15,7 +15,18 @@ from pathlib import Path
 
 import pytest
 
-from kb import archive, config, curation, curation_view, dates, lock, model, remote, secrets
+from kb import (
+    archive,
+    config,
+    curate_conflicts,
+    curation,
+    curation_view,
+    dates,
+    lock,
+    model,
+    remote,
+    secrets,
+)
 from kb.commands import curate
 from kb.commands import sync as sync_command
 from kb.context import Context
@@ -1135,7 +1146,13 @@ def test_synchronize_prints_the_remote_outcome(
 ) -> None:
     monkeypatch.setattr(config, "read_harvest_since", lambda _configuration: None)
     monkeypatch.setattr(sync_command, "recover_and_harvest", lambda *_args: ((), (), None))
-    monkeypatch.setattr(remote, "synchronize", lambda *_args, **_kwargs: outcome)
+    monkeypatch.setattr(
+        remote,
+        "fetch_status",
+        lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
+    )
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(remote, "integrate", lambda *_args, **_kwargs: outcome)
 
     curate._synchronize(tmp_path, tmp_path / ".git")
 
@@ -1158,7 +1175,13 @@ def test_synchronize_writes_harvest_warnings_and_errors_before_the_remote_step(
         ),
     )
     monkeypatch.setattr(
-        remote, "synchronize", lambda *_args, **_kwargs: remote.Result(already_in_sync=True)
+        remote,
+        "fetch_status",
+        lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
+    )
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(
+        remote, "integrate", lambda *_args, **_kwargs: remote.Result(already_in_sync=True)
     )
 
     curate._synchronize(tmp_path, tmp_path / ".git")
@@ -1191,7 +1214,13 @@ def test_synchronize_refuses_before_any_batch_is_created(
 ) -> None:
     monkeypatch.setattr(config, "read_harvest_since", lambda _configuration: None)
     monkeypatch.setattr(sync_command, "recover_and_harvest", lambda *_args: ((), (), None))
-    monkeypatch.setattr(remote, "synchronize", lambda *_args, **_kwargs: outcome)
+    monkeypatch.setattr(
+        remote,
+        "fetch_status",
+        lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
+    )
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(remote, "integrate", lambda *_args, **_kwargs: outcome)
 
     with pytest.raises(KbError) as refused:
         curate._synchronize(tmp_path, tmp_path / ".git")
@@ -1229,7 +1258,13 @@ def test_synchronized_start_takes_the_writer_lock_once(
     monkeypatch.setattr(config, "read_harvest_since", lambda _configuration: None)
     monkeypatch.setattr(sync_command, "recover_and_harvest", lambda *_args: ((), (), None))
     monkeypatch.setattr(
-        remote, "synchronize", lambda *_args, **_kwargs: remote.Result(already_in_sync=True)
+        remote,
+        "fetch_status",
+        lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
+    )
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(
+        remote, "integrate", lambda *_args, **_kwargs: remote.Result(already_in_sync=True)
     )
 
     assert curate.run(["start", "--max-bytes", "100000"]) == 0

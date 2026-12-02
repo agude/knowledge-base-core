@@ -1956,7 +1956,7 @@ def test_start_budgets_a_transcript_by_its_shown_bytes(git_kb: Kb) -> None:
         (git_kb.content / "observations/batches" / f"{_run_id(result)}.json").read_text("utf-8")
     )
     member = manifest["members"][0]
-    assert manifest["schema_version"] == 3
+    assert manifest["schema_version"] == 5
     assert member["original_bytes"] == len(content)
     assert member["shown_bytes"] == manifest["selected_bytes"] < 1000
     status = git_kb("curate", "status", _run_id(result))

@@ -16,6 +16,7 @@ from kb import (
     args,
     commit,
     config,
+    curate_conflicts,
     dates,
     git,
     git_paths,
@@ -273,6 +274,14 @@ def _integrate(
         sys.stderr.write(f"{fetch_error}\n")
         return False, [*errors, fetch_error], commit_warning
     assert status is not None
+    unpublished = curate_conflicts.unpublished_batch(root, status.branch)
+    if unpublished is not None:
+        sys.stdout.write(
+            f"Skipped integration: batch {unpublished} is committed locally but unpublished.\n"
+            f"run: kb curate finish {unpublished}\n"
+        )
+        _refresh_cache(root)
+        return False, list(errors), commit_warning
     actions, sync_errors = _sync_remote(root, status, no_push)
     for action in actions:
         sys.stdout.write(f"{action}\n")

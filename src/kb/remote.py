@@ -21,6 +21,7 @@ class RemoteStatus:
     branch: str
     ahead: int
     behind: int
+    upstream_commit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -74,7 +75,11 @@ def fetch_status(root: Path) -> tuple[RemoteStatus | None, str | None]:
     values = counts.stdout.split()
     if len(values) != 2 or not all(value.isascii() and value.isdigit() for value in values):
         return None, f"sync: git returned invalid ahead/behind counts for origin/{branch}"
-    return RemoteStatus(branch, int(values[0]), int(values[1])), None
+    upstream = git.run(root, "rev-parse", "--verify", remote_ref)
+    if upstream.returncode != 0:
+        detail = upstream.stderr.rstrip("\n")
+        return None, f"sync: cannot read origin/{branch}" + (f": {detail}" if detail else "")
+    return RemoteStatus(branch, int(values[0]), int(values[1]), upstream.stdout.strip()), None
 
 
 def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
@@ -83,7 +88,7 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
     The caller has checked that the worktree is clean. A rebase conflict is aborted, and
     no push follows it.
     """
-    target = f"origin/{remote.branch}"
+    target = remote.upstream_commit or f"origin/{remote.branch}"
     if remote.ahead == 0 and remote.behind == 0:
         return Result(already_in_sync=True)
     pulled = 0

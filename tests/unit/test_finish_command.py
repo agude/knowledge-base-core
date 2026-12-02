@@ -16,7 +16,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from kb import curation, lock, remote, secrets
+from kb import curate_conflicts, curation, lock, remote, secrets
 from kb.commands import curate, page
 from kb.errors import KbError
 
@@ -787,10 +787,11 @@ def test_committed_batch_is_found_in_full_history_when_its_base_is_not_an_ancest
 
 def test_git_queries_report_absence_outside_a_repository(tmp_path: Path) -> None:
     with pytest.raises(KbError, match="curate: cannot inspect Git status"):
-        curate._git_output(tmp_path, "status", message="cannot inspect Git status")
+        curate_conflicts.git_output(tmp_path, "status", message="cannot inspect Git status")
     assert curate._branch(tmp_path) is None
     assert curate._has_origin(tmp_path) is False
-    assert curate._is_ancestor(tmp_path, "a" * 40, "b" * 40) is False
+    with pytest.raises(KbError, match="curate: cannot compare"):
+        curate_conflicts.is_ancestor(tmp_path, "a" * 40, "b" * 40)
 
 
 @pytest.mark.parametrize(

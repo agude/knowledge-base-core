@@ -17,6 +17,7 @@ import pytest
 
 from kb import (
     config,
+    curate_conflicts,
     dates,
     harvest,
     lock,
@@ -46,6 +47,12 @@ GIT_ENV = {
     "GIT_COMMITTER_NAME": "Sync Test",
     "GIT_COMMITTER_EMAIL": "sync@example.invalid",
 }
+
+
+@pytest.fixture(autouse=True)
+def no_unpublished_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep sync tests focused on the behavior they stub around remote integration."""
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
 
 
 def git(root: Path, *args: str) -> str:
@@ -1734,10 +1741,14 @@ def test_fetch_status_parses_valid_counts(monkeypatch: pytest.MonkeyPatch) -> No
             completed(),
             completed(),
             completed(0, "2 4\n"),
+            completed(0, "a" * 40 + "\n"),
         )
     )
     git_fakes.install(monkeypatch).wrap(lambda *args: next(queued))
-    assert remote.fetch_status(Path()) == (sync.RemoteStatus("main", 2, 4), None)
+    assert remote.fetch_status(Path()) == (
+        sync.RemoteStatus("main", 2, 4, "a" * 40),
+        None,
+    )
 
 
 @pytest.mark.parametrize(

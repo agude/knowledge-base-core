@@ -55,7 +55,7 @@ def test_page_batch_commits_a_new_page_and_metadata_change_once(git_kb: Kb) -> N
     manifest = f"observations/batches/{run}.json"
     batch = json.loads((kb.content / manifest).read_text(encoding="utf-8"))
     assert batch["kind"] == "pages"
-    assert batch["schema_version"] == 4
+    assert batch["schema_version"] == 6
     assert batch["pages"] == [PAGE]
     assert batch["title"] == "Migrate pages"
     assert batch["members"] == []
