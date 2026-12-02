@@ -58,7 +58,7 @@ def render(context: Context, word: str) -> str:
     head = _header(document, name, heading, selection.section)
     selected = list(selection.lines)
     if corpus.is_curated(relpath) and selection.start is not None and selection.end is not None:
-        selected = question.cited_disputed_lines(document, selection.start, selection.end, disputes)
+        selected = locators.cited_disputed_lines(document, selection.start, selection.end, disputes)
     return locators.block(head, selected)
 
 
@@ -111,8 +111,8 @@ def _whole_file(
     if relpath.startswith("knowledge/"):
         source_lines: list[int | None] = [None] if document.title else []
         source_lines.extend(section.start for section in document.sections)
-        body = question.annotate_disputes(document, body, source_lines, disputes)
-        top = question.cited_disputed_lines(
+        body = locators.annotate_disputes(document, body, source_lines, disputes, indent=True)
+        top = locators.cited_disputed_lines(
             document, document.body_start, document.top_end, disputes
         )
     elif corpus.is_curated(relpath):

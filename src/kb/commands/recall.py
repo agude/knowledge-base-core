@@ -17,7 +17,7 @@ from kb.args import Spec
 from kb.context import Context, load
 from kb.entries import Entry
 from kb.errors import KbError
-from kb.model import Document, Section
+from kb.model import Document
 
 WHO = "kb recall"
 DEFAULT_LIMIT = 3
@@ -295,21 +295,14 @@ def section_block(
     section = None if candidate.fragment == "top" else document.section(candidate.fragment)
     if disputes is None:
         disputes = question.disputed_index(root)
-    lines = _cited_disputed_lines(document, section, disputes)
+    start, end = (
+        (document.body_start, document.top_end) if section is None else (section.start, section.end)
+    )
+    lines = locators.cited_disputed_lines(document, start, end, disputes)
     head = locators.article_header(
         document, f"{document.path}#{candidate.fragment}", candidate.heading, section
     )
     return locators.block(head, lines)
-
-
-def _cited_disputed_lines(
-    document: Document, section: Section | None, disputes: Mapping[str, tuple[str, ...]]
-) -> list[str]:
-    """Render a recalled section with conflict notices under their exact headings."""
-    start, end = (
-        (document.body_start, document.top_end) if section is None else (section.start, section.end)
-    )
-    return question.cited_disputed_lines(document, start, end, disputes)
 
 
 def _disputes(root: Path, documents: corpus.Documents) -> Mapping[str, tuple[str, ...]]:

@@ -284,10 +284,12 @@ must resolve to heading slugs in `knowledge/`, and claim sources can name
 `sources/` records, archived observation paths (including a matching pending
 copy), or `Alex, YYYY-MM-DD`. With PATH, lint checks only questions whose
 context or target is under the selected path. The content hook validates
-changed questions against the staged snapshot and reads only their named
-target and claim blobs. The
-retired front-matter `conflict` flag only warns; it no longer marks article
-headers as conflicted.
+changed questions against the staged snapshot and reads their named target and
+claim blobs. When a knowledge, source, or observation path is removed, the hook
+also validates open questions that cite it, including archived observation
+locators that relied on a pending copy. Moving a question to its resolved path
+does not trigger a content search. The retired front-matter `conflict` flag
+only warns; it no longer marks article headers as conflicted.
 
 Settle each item with exactly one outcome:
 

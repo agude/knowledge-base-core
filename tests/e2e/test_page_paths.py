@@ -232,6 +232,64 @@ def test_move_with_title_rewrites_a_conflict_target_on_the_h1(git_kb: Kb) -> Non
     )
 
 
+@pytest.mark.parametrize(
+    ("headings", "old_anchor", "new_title", "expected_anchor"),
+    [
+        pytest.param(
+            "# Foo\n\n```md\n## Foo\n```\n\n- Parent\n  - ## Foo\n\n| ## Foo |\n|---|\n\n## Foo\n",
+            "foo-1",
+            "Bar",
+            "foo",
+            id="duplicate-h1-h2-with-markdown-neighbors-and-crlf",
+        ),
+        pytest.param(
+            "# Foo\n\n## Bar\n",
+            "bar",
+            "Bar",
+            "bar-1",
+            id="renamed-h1-duplicates-following-h2",
+        ),
+        pytest.param(
+            "# Foo\n\n## Bar\n\n## Unaffected e.g. NAS\n",
+            "unaffected-eg-nas",
+            "Bar",
+            "unaffected-eg-nas",
+            id="unaffected-heading-keeps-its-anchor",
+        ),
+    ],
+)
+def test_move_with_title_preserves_conflict_heading_targets_by_position(
+    git_kb: Kb,
+    headings: str,
+    old_anchor: str,
+    new_title: str,
+    expected_anchor: str,
+) -> None:
+    old = "knowledge/user/old.md"
+    new = "knowledge/money/new.md"
+    article = ("---\ntitle: Foo\nupdated: 2026-10-20\n---\n\n" + headings).replace("\n", "\r\n")
+    _write(git_kb, old, article)
+    _write(
+        git_kb,
+        "questions/open/heading-conflict.md",
+        "---\ntitle: Heading conflict\ncontext: knowledge/infra\nkind: conflict\n"
+        f"target: {old}#{old_anchor}\nclaims:\n"
+        '  - {"text": "First", "source": "sources/vendor-guide.md"}\n'
+        '  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+        "---\n\nThe heading remains disputed.\n",
+    )
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", old)
+
+    _ok(git_kb, "mv", old, new, "--title", new_title)
+    _ok(git_kb, "curate", "finish")
+
+    moved_question = (git_kb.content / "questions/open/heading-conflict.md").read_text(
+        encoding="utf-8"
+    )
+    assert f'target: "{new}#{expected_anchor}"' in moved_question
+
+
 def test_remove_refuses_a_page_targeted_by_an_open_conflict(git_kb: Kb) -> None:
     page = "knowledge/user/targeted.md"
     _write(git_kb, page, _page("Targeted", "Status.\n"))

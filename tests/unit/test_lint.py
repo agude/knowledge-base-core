@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import lint, model, question
+from kb import corpus, lint, model, question, snapshot
 
 
 def inspect(text: str) -> list[tuple[int, str, str]]:
@@ -153,6 +153,64 @@ def test_open_question_context_paths_must_resolve(
         assert findings == []
     else:
         assert any(expected in finding.message for finding in findings)
+
+
+def test_question_validation_lists_markdown_once_for_many_questions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home.md", "# Home\n")
+    for number in range(25):
+        _write(
+            root,
+            f"questions/open/question-{number}.md",
+            "---\ntitle: Question\ncontext: knowledge/home/missing.md\n---\n\nWhy?\n",
+        )
+    original = corpus.markdown_files
+    all_markdown_calls = 0
+
+    def count_all_markdown(repository: Path, under: str) -> list[str]:
+        nonlocal all_markdown_calls
+        if under == ".":
+            all_markdown_calls += 1
+        return original(repository, under)
+
+    monkeypatch.setattr(corpus, "markdown_files", count_all_markdown)
+
+    findings = lint.question_findings(root, content=snapshot.Worktree(root))
+    assert len(findings) == 25
+    assert all("question context does not resolve" in item.message for item in findings)
+    assert all_markdown_calls == 1
+
+
+def test_conflict_claim_symlink_must_resolve_within_sources(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    question_path = "questions/open/conflict.md"
+    files = {
+        "knowledge/home.md": (
+            "100644",
+            b"# Home\n\n## Detail\n\nCurrent.\n",
+        ),
+        "knowledge/evidence.md": (
+            "100644",
+            b"# Evidence\n\n## Detail\n\nOutside the source area.\n",
+        ),
+        "sources": ("120000", b"knowledge"),
+        question_path: (
+            "100644",
+            _conflict_text(
+                "knowledge/home.md#detail",
+                ("sources/evidence.md#detail", "Alex, 2026-10-20"),
+            ).encode(),
+        ),
+    }
+    content = snapshot.GitFiles(root, files)
+
+    findings = lint.question_findings(root, content=content, paths=(question_path,))
+
+    assert any(
+        "conflict claim source resolves outside sources/" in item.message for item in findings
+    )
 
 
 @pytest.mark.parametrize(

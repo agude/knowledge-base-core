@@ -41,7 +41,7 @@ def move(
     linking_pages = {link.source.locator.path for link in index.inbound(old)}
     page_edits = []
     note = None
-    h1_target_mappings: dict[str, str] = {}
+    heading_target_mappings: dict[str, str] = {}
     for path in sorted(linking_pages | {old}):
         original = articles.page_path(root, path, "mv")
         article = articles.read(root, path, "mv")
@@ -50,16 +50,8 @@ def move(
         text = _rewrite_links(content, document, article.text, old, new)
         if moved and title is not None and title != document.title:
             text, note = _rename(text, document, title)
-            if document.h1_positions:
-                old_anchor = locators.heading_anchors(document).get(document.h1_positions[0])
-                renamed_document = model.parse(new, text)
-                new_anchor = (
-                    locators.heading_anchors(renamed_document).get(renamed_document.h1_positions[0])
-                    if renamed_document.h1_positions
-                    else None
-                )
-                if old_anchor is not None and new_anchor is not None:
-                    h1_target_mappings[old_anchor] = new_anchor
+            renamed_document = model.parse(new, text)
+            heading_target_mappings.update(_changed_heading_anchors(document, renamed_document))
         if moved or text != article.text:
             page_edits.append(
                 Edit(original, target if moved else original, (article.bom + text).encode())
@@ -79,7 +71,7 @@ def move(
             new,
             "mv",
             rewrite_links=True,
-            h1_target_mappings=h1_target_mappings,
+            heading_target_mappings=heading_target_mappings,
         ),
     )
     return note
@@ -193,6 +185,19 @@ def _rename(text: str, document: model.Document, title: str) -> tuple[str, str |
     return model.edit_front_matter(text, "title", title, quoted=True), note
 
 
+def _changed_heading_anchors(before: model.Document, after: model.Document) -> dict[str, str]:
+    """Map changed anchors for headings at the same body-relative line."""
+    old_anchors = locators.heading_anchors(before)
+    new_anchors = locators.heading_anchors(after)
+    new_by_body_line = {line - after.body_start: anchor for line, anchor in new_anchors.items()}
+    return {
+        old_anchor: new_anchor
+        for line, old_anchor in old_anchors.items()
+        if (new_anchor := new_by_body_line.get(line - before.body_start)) is not None
+        and old_anchor != new_anchor
+    }
+
+
 def questions_with_context(root: Path, page: str, who: str) -> list[str]:
     """List open questions whose stored context resolves to the page."""
     matching = []
@@ -230,7 +235,7 @@ def question_edits(
     rewrite_links: bool = False,
     rewrite_context: bool = True,
     target_mappings: Mapping[str, Mapping[str, str]] | None = None,
-    h1_target_mappings: Mapping[str, str] | None = None,
+    heading_target_mappings: Mapping[str, str] | None = None,
 ) -> list[Edit]:
     """Update matching contexts, conflict targets, and, for moves, question body links."""
     edits: list[Edit] = []
@@ -253,7 +258,7 @@ def question_edits(
             if mapped is not None:
                 updated = model.edit_front_matter(updated, "target", mapped, quoted=True)
             elif target_mappings is None and locator.path == old and locator.fragment is not None:
-                fragment = (h1_target_mappings or {}).get(locator.fragment, locator.fragment)
+                fragment = (heading_target_mappings or {}).get(locator.fragment, locator.fragment)
                 updated = model.edit_front_matter(
                     updated, "target", f"{new}#{fragment}", quoted=True
                 )

@@ -32,7 +32,7 @@ agree on these rules.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from functools import cached_property
@@ -181,21 +181,43 @@ class Document:
         """The body before the first H2, without leading or trailing blank lines."""
         return _trim(self.lines[self.body_start : self.top_end])
 
-    def cited_lines(self, section: Section | None) -> tuple[str, ...]:
-        """A section or the lead, followed by the definitions it cites."""
-        start, end = (
-            (self.body_start, self.top_end) if section is None else (section.start, section.end)
-        )
+    def cited_lines(
+        self,
+        section: Section | None,
+        *,
+        start: int | None = None,
+        end: int | None = None,
+        line_renderer: Callable[[int, str], Iterable[str]] | None = None,
+    ) -> tuple[str, ...]:
+        """A section or line range, followed by the definitions it cites."""
+        if (start is None) != (end is None):
+            raise ValueError("start and end must be supplied together")
+        if start is None:
+            assert end is None
+            start, end = (
+                (self.body_start, self.top_end) if section is None else (section.start, section.end)
+            )
+        assert end is not None
         notes = self.footnotes
-        body = _trim(
-            [
-                line
-                for index, line in enumerate(self.lines[start:end], start)
-                if index not in notes.definition_lines
-            ]
-        )
+        body = [
+            (index, line)
+            for index, line in enumerate(self.lines[start:end], start)
+            if index not in notes.definition_lines
+        ]
+        while body and not body[0][1].strip(" \t"):
+            body.pop(0)
+        while body and not body[-1][1].strip(" \t"):
+            body.pop()
         definitions = notes.cited_lines(self.lines, start, end)
-        return (*body, "", *definitions) if definitions else body
+        rendered: list[str] = []
+        for line_index, line in body:
+            if line_renderer is None:
+                rendered.append(line)
+            else:
+                rendered.extend(line_renderer(line_index, line))
+        if definitions:
+            rendered.extend(("", *definitions))
+        return tuple(rendered)
 
     @cached_property
     def footnotes(self) -> footnotes.Footnotes:

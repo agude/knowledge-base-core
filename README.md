@@ -959,9 +959,11 @@ three-line script that calls this command by its absolute path. See
 - Changes under `knowledge/` run full validation. Source-only changes run V5
   and check references to removed paths. Changed open questions validate their
   contexts, conflict targets, and claim sources against the staged snapshot;
-  question-only checks load only the changed questions and the blobs they name.
-  The hook also checks references to removed paths and allows an open question
-  to move to its resolved path.
+  question-only checks load the changed questions and the blobs they name. If
+  a knowledge, source, or observation path is removed, the hook also validates
+  open questions that cite that path, including archived observation locators
+  that relied on a pending copy. Moving a question to its resolved path does
+  not trigger a content search.
 - New source entries must be regular files. A type change to a symlink is
   rejected for any `sources/` path, including non-Markdown entries such as
   `.gitkeep`. New Markdown records under `sources/` need closed front matter

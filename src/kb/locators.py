@@ -10,7 +10,7 @@ system. This module parses locators, selects text, and formats headers.
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import PurePosixPath
@@ -99,6 +99,55 @@ def section_slugs(document: Document) -> dict[str, str]:
         for section in document.sections
         if section.start in anchors
     }
+
+
+def cited_disputed_lines(
+    document: Document,
+    start: int,
+    end: int,
+    disputes: Mapping[str, tuple[str, ...]],
+) -> list[str]:
+    """Render a line range with its cited notes and dispute notices under headings."""
+    notices = _dispute_notices(document, disputes, indent=False)
+
+    def render_line(source_line: int, line: str) -> tuple[str, ...]:
+        return (line, *notices.get(source_line, ()))
+
+    return list(document.cited_lines(None, start=start, end=end, line_renderer=render_line))
+
+
+def annotate_disputes(
+    document: Document,
+    lines: list[str],
+    source_lines: list[int | None],
+    disputes: Mapping[str, tuple[str, ...]],
+    *,
+    indent: bool = False,
+) -> list[str]:
+    """Insert conflict notices directly after their target headings."""
+    notices = _dispute_notices(document, disputes, indent=indent)
+    annotated: list[str] = []
+    for line, source_line in zip(lines, source_lines, strict=True):
+        annotated.append(line)
+        if source_line is not None:
+            annotated.extend(notices.get(source_line, ()))
+    return annotated
+
+
+def _dispute_notices(
+    document: Document, disputes: Mapping[str, tuple[str, ...]], *, indent: bool
+) -> dict[int, tuple[str, ...]]:
+    """The rendered notices keyed by the source line of each targeted heading."""
+    notices = {}
+    for line, slug in heading_anchors(document).items():
+        titles = disputes.get(f"{document.path}#{slug}", ())
+        if not titles:
+            continue
+        heading = parse_heading(document.lines[line])
+        level = 1 if heading is None else heading[0]
+        prefix = "  " * (level - 1) if indent else ""
+        notices[line] = tuple(f"{prefix}Disputed: {title}" for title in titles)
+    return notices
 
 
 def heading_anchor(document: Document, fragment: str) -> str | None:

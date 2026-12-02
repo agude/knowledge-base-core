@@ -217,10 +217,8 @@ def _has_heading_line(text: str) -> bool:
 
 def _validate_citation_target(relpath: str, target: str) -> None:
     """Accept one of the three documented footnote target forms."""
-    if target.startswith("Alex, "):
-        supplied_date = target.removeprefix("Alex, ")
-        if dates.ISO_DATE.fullmatch(supplied_date) and dates.parse_date(supplied_date) is not None:
-            return
+    if footnotes.is_personal_date(target):
+        return
     if target.startswith("`") and target.endswith("`"):
         raw_locator = target[1:-1]
         locator = parse_locator(raw_locator)

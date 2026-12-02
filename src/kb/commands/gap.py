@@ -13,6 +13,7 @@ from kb import (
     args,
     corpus,
     dates,
+    footnotes,
     lint,
     locators,
     lock,
@@ -91,7 +92,7 @@ def run(words: Sequence[str]) -> int:
 
 
 def _arguments(values: Mapping[str, str], supplied_claims: Sequence[str]) -> GapArguments:
-    """Validate the question text and conflict options, with stdin support for the body."""
+    """Validate inputs before resolving the repository or taking its write lock."""
     title = values.get("--title")
     text = values.get("--body")
     context = values.get("--context")
@@ -102,6 +103,7 @@ def _arguments(values: Mapping[str, str], supplied_claims: Sequence[str]) -> Gap
         raise KbError(f"{WHO}: --kind must be gap or conflict")
     target = values.get("--target")
     if kind == "conflict" and (target is None or len(supplied_claims) < 2):
+        # Reject malformed invocations before acquiring the writer lock; V6 checks stored files.
         raise KbError(f"{WHO}: conflicts need --target and at least two --claim values")
     if kind == "gap" and (target is not None or supplied_claims):
         raise KbError(f"{WHO}: --target and --claim require --kind conflict")
@@ -119,6 +121,7 @@ def _arguments(values: Mapping[str, str], supplied_claims: Sequence[str]) -> Gap
         if "\n" in claim_text or "\r" in claim_text:
             raise KbError(f"{WHO}: claim text must be one line")
         claims.append(question.Claim(claim_text.strip(), source.strip()))
+    # This catches literal duplicates before locking; V6 also catches paths that canonicalize alike.
     if len(set(claims)) != len(claims):
         raise KbError(f"{WHO}: claims must not repeat the same text and source")
     return GapArguments(title, body, context, target, tuple(claims))
@@ -164,9 +167,11 @@ def _record(
     labels = question.scan_labels(target, claims)
 
     def prepare() -> str:
-        canonical_context = areas.for_storage(root, context, WHO)
         content = snapshot.read_index(root, lazy=True)
-        canonical_target = None if target is None else _canonical_target(content, target)
+        resolver = areas.ContextResolver(content)
+        canonical_context = resolver.storage_area(context, WHO)
+        canonical_target = None if target is None else _canonical_target(resolver, content, target)
+        canonical_claims = _canonical_claims(resolver, claims)
         text = question.render(
             title,
             canonical_context,
@@ -175,10 +180,10 @@ def _record(
             observation.short_host(socket.gethostname()),
             when,
             target=canonical_target,
-            claims=claims,
+            claims=canonical_claims,
         )
         document = model.parse_front_matter(f"{OPEN_QUESTIONS}/new.md", text)
-        findings = lint.question_document_findings(root, document, content=content)
+        findings = lint.question_document_findings(document, content=content)
         errors = [finding.message for finding in findings if finding.severity == "error"]
         if errors:
             raise KbError("\n".join(f"{WHO}: {message}" for message in errors))
@@ -198,18 +203,21 @@ def _record(
     )
 
 
-def _canonical_target(content: snapshot.Content, value: str) -> str:
+def _canonical_target(
+    resolver: areas.ContextResolver, content: snapshot.Content, value: str
+) -> str:
     """Store a staged article path and convert a numbered target to its heading slug."""
     locator = locators.parse_locator(value)
     if locator.fragment is None:
         return value
     try:
-        path = content.resolve(locator.path)
-        if (
-            not path.startswith("knowledge/")
-            or not path.endswith(".md")
-            or not content.is_file(path)
-        ):
+        path = resolver.canonical_file(
+            locator.path,
+            allowed_areas=("knowledge",),
+            default_area="knowledge",
+            who=WHO,
+        )
+        if path is None:
             return value
         document = model.parse(path, corpus.decode_text(content.read_bytes(path)))
     except (OSError, RuntimeError, ValueError):
@@ -218,3 +226,27 @@ def _canonical_target(content: snapshot.Content, value: str) -> str:
     if locators.NUMBERED.fullmatch(fragment):
         fragment = locators.heading_anchor(document, fragment) or fragment
     return f"{path}#{fragment}"
+
+
+def _canonical_claims(
+    resolver: areas.ContextResolver, claims: Sequence[question.Claim]
+) -> tuple[question.Claim, ...]:
+    """Store source paths in their canonical indexed area while preserving locators."""
+    canonical: list[question.Claim] = []
+    for claim in claims:
+        if footnotes.is_personal_date(claim.source):
+            canonical.append(claim)
+            continue
+        locator = locators.parse_locator(claim.source)
+        path = resolver.canonical_file(
+            locator.path,
+            allowed_areas=("sources", "observations/archived"),
+            default_area="sources",
+            who=WHO,
+        )
+        if path is None:
+            canonical.append(claim)
+        else:
+            suffix = "" if locator.fragment is None else f"#{locator.fragment}"
+            canonical.append(question.Claim(claim.text, f"{path}{suffix}"))
+    return tuple(canonical)

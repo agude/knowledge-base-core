@@ -7,10 +7,9 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import cast
 
 import pytest
 
@@ -264,6 +263,106 @@ def test_conflict_claims_split_at_the_last_equals_and_numbered_targets_store_slu
     )
 
 
+@pytest.mark.parametrize(
+    ("target", "first_claim", "expected_target", "expected_source"),
+    [
+        pytest.param(
+            "infra/nas.md#restart-order",
+            "First=sources/vendor-guide.md#1",
+            "knowledge/infra/nas.md#restart-order",
+            "sources/vendor-guide.md#1",
+            id="knowledge-relative-target",
+        ),
+        pytest.param(
+            "nas.md#restart-order",
+            "First=sources/vendor-guide.md#1",
+            "knowledge/infra/nas.md#restart-order",
+            "sources/vendor-guide.md#1",
+            id="unique-target-basename",
+        ),
+        pytest.param(
+            "knowledge/infra/nas.md#restart-order",
+            "First=vendor-guide.md",
+            "knowledge/infra/nas.md#restart-order",
+            "sources/vendor-guide.md",
+            id="unique-claim-basename",
+        ),
+        pytest.param(
+            "knowledge/infra/nas.md#restart-order",
+            "First=./sources/vendor-guide.md",
+            "knowledge/infra/nas.md#restart-order",
+            "sources/vendor-guide.md",
+            id="dot-source-path",
+        ),
+    ],
+)
+def test_conflict_paths_store_canonical_index_paths(
+    content: Path,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    first_claim: str,
+    expected_target: str,
+    expected_source: str,
+) -> None:
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Canonical paths",
+        "--body",
+        "The sources disagree.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        target,
+        "--claim",
+        first_claim,
+        "--claim",
+        "Second=Alex, 2026-11-01",
+    )
+
+    assert (status, err) == (0, "")
+    path = out.removeprefix("Wrote: ").strip()
+    document = model.parse_front_matter(path, (content / path).read_text(encoding="utf-8"))
+    assert document.scalar("target") == expected_target
+    assert question.read_claims(document)[0].source == expected_source
+
+
+def test_ambiguous_target_basename_lists_the_indexed_candidates(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for area in ("left", "right"):
+        target = content / "knowledge" / area / "same.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# Same\n\n## Detail\n\nText.\n", encoding="utf-8")
+    git(content, "add", "knowledge/left/same.md", "knowledge/right/same.md")
+
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Ambiguous target",
+        "--body",
+        "The sources disagree.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        "same.md#detail",
+        "--claim",
+        "First=sources/vendor-guide.md",
+        "--claim",
+        "Second=Alex, 2026-11-01",
+    )
+
+    assert status == 1
+    assert out == ""
+    assert 'gap: "same.md" matches 2 files:' in err
+    assert "  knowledge/left/same.md" in err
+    assert "  knowledge/right/same.md" in err
+
+
 def test_gap_validates_conflict_targets_against_the_index_snapshot(
     content: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -330,16 +429,18 @@ def test_identical_claims_are_refused_before_writing(
     )
 
 
-def test_gap_scans_supplied_text_once_in_private_git_scratch(
+def test_gap_scans_supplied_text_once_and_cleans_private_git_scratch(
     content: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     original = secrets.findings
     directories: list[Path] = []
+    texts: list[str] = []
 
     def track(directory: Path, text: str) -> list[tuple[str, int]]:
         directories.append(directory)
+        texts.append(text)
         return original(directory, text)
 
     monkeypatch.setattr(secrets, "findings", track)
@@ -350,16 +451,8 @@ def test_gap_scans_supplied_text_once_in_private_git_scratch(
 
     assert (status, err) == (0, "")
     assert directories == [content / ".git" / "kb-tmp"]
+    assert texts == ["title: One scan\ncontext: infra\n\nOrdinary text.\n"]
     assert list(directories[0].iterdir()) == []
-
-
-def test_record_requires_an_explicit_timestamp(content: Path) -> None:
-    before = open_questions(content)
-    record = cast(Callable[..., object], gap._record)
-    with pytest.raises(TypeError, match="missing 1 required keyword-only argument: 'when'"):
-        record(content, "Timestamp required", "infra", "Body", 0)
-
-    assert open_questions(content) == before
 
 
 def test_non_git_content_root_is_reported_with_the_gap_prefix(

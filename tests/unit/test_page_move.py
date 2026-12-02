@@ -166,7 +166,38 @@ def test_move_rewrites_a_conflict_target_for_a_renamed_h1(tmp_path: Path) -> Non
         old,
         new,
         "mv",
-        h1_target_mappings={old_anchor: "new-title"},
+        heading_target_mappings={old_anchor: "new-title"},
     )
 
     assert 'target: "knowledge/new.md#new-title"' in edits[0].content.decode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("headings", "expected"),
+    [
+        pytest.param(
+            "# Foo\n\n## Foo\n",
+            {"foo": "bar", "foo-1": "foo"},
+            id="duplicate-h1-and-h2",
+        ),
+        pytest.param(
+            "# Foo\n\n## Bar\n",
+            {"foo": "bar", "bar": "bar-1"},
+            id="new-h1-collides-with-following-heading",
+        ),
+        pytest.param(
+            "# Foo\n\n```md\n## Bar\n```\n\n- Parent\n  - ## Bar\n\n"
+            "| ## Bar |\n|---|\n\n## Bar\n\n## Unaffected e.g. NAS\n",
+            {"foo": "bar", "bar": "bar-1"},
+            id="code-nested-list-table-abbreviation-and-unaffected-anchor",
+        ),
+    ],
+)
+def test_heading_anchor_changes_follow_line_positions(
+    headings: str, expected: dict[str, str]
+) -> None:
+    old_text = headings.replace("\n", "\r\n")
+    before = model.parse("knowledge/a.md", old_text)
+    after = model.parse("knowledge/a.md", old_text.replace("# Foo", "# Bar", 1))
+
+    assert page_move._changed_heading_anchors(before, after) == expected

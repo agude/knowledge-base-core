@@ -137,12 +137,12 @@ def test_adding_a_question_validates_its_context_in_the_staged_snapshot(
     assert capsys.readouterr().err == ""
 
 
-def test_adding_a_question_does_not_read_the_snapshots(
+def test_adding_a_question_reads_only_its_question_and_context_symlink_blobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     question_path = "questions/open/question.md"
     question_text = (
-        "---\ntitle: Question\ncontext: knowledge/a.md\n---\n\nThe question context is valid.\n"
+        "---\ntitle: Question\ncontext: knowledge/alias.md\n---\n\nThe question context is valid.\n"
     )
     root = repo(
         tmp_path / "content",
@@ -152,11 +152,15 @@ def test_adding_a_question_does_not_read_the_snapshots(
             "questions/open/existing.md": question_text.replace("Question", "Existing").encode(),
         },
     )
+    alias = root / "knowledge/alias.md"
+    alias.symlink_to("unrelated.md")
+    git(root, "add", "knowledge/alias.md")
+    git(root, "commit", "-q", "-m", "Add the context symlink")
     stage_text(root, question_path, question_text)
     original_index = snapshot.read_index
     original_head = snapshot.read_head
-    original_read = snapshot.GitFiles.read_bytes
-    read_paths: list[str] = []
+    original_blob = snapshot.GitFiles._blob
+    blob_paths: list[str] = []
 
     def require_lazy_index(path: Path, *, lazy: bool = False) -> snapshot.GitFiles:
         assert lazy
@@ -166,21 +170,21 @@ def test_adding_a_question_does_not_read_the_snapshots(
         assert lazy
         return original_head(path, command, lazy=lazy)
 
-    def guarded_read(content: snapshot.GitFiles, path: str) -> bytes:
-        read_paths.append(path)
-        assert path != "knowledge/unrelated.md"
-        return original_read(content, path)
+    def guarded_blob(content: snapshot.GitFiles, path: str, contents: bytes) -> bytes:
+        blob_paths.append(path)
+        assert path in {question_path, "knowledge/alias.md"}
+        return original_blob(content, path, contents)
 
     def forbidden_reference_pass(*args: object, **kwargs: object) -> list[lint.Finding]:
         pytest.fail("a question-only hook ran the full Markdown reference pass")
 
     monkeypatch.setattr(snapshot, "read_index", require_lazy_index)
     monkeypatch.setattr(snapshot, "read_head", require_lazy_head)
-    monkeypatch.setattr(snapshot.GitFiles, "read_bytes", guarded_read)
+    monkeypatch.setattr(snapshot.GitFiles, "_blob", guarded_blob)
     monkeypatch.setattr(lint, "reference_findings", forbidden_reference_pass)
 
     assert hook.pre_commit(root, NOW) == 0
-    assert set(read_paths) == {question_path}
+    assert set(blob_paths) == {question_path, "knowledge/alias.md"}
 
 
 def test_resolving_a_question_does_not_search_the_content(
@@ -274,6 +278,34 @@ def test_question_validation_includes_existing_questions_when_another_path_vanis
 
     assert hook.pre_commit(root, NOW) == 1
     assert "questions/open/existing.md" in capsys.readouterr().err
+
+
+def test_question_only_commit_rejects_conflict_when_its_pending_copy_vanishes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pending = "observations/pending/X.md"
+    question = "questions/open/conflict.md"
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/a.md": ARTICLE.encode(),
+            pending: b"# Observation\n\n## Detail\n\nPending evidence.\n",
+            question: (
+                b"---\ntitle: Conflict\ncontext: knowledge/a.md\nkind: conflict\n"
+                b"target: knowledge/a.md#1-schedule\nclaims:\n"
+                b'  - {"text": "First", "source": "observations/archived/X.md#detail"}\n'
+                b'  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+                b"---\n\nThe records disagree.\n"
+            ),
+        },
+    )
+    (root / pending).unlink()
+    git(root, "add", "--all")
+
+    assert hook.pre_commit(root, NOW) == 1
+    err = capsys.readouterr().err
+    assert question in err
+    assert "conflict claim source does not resolve: observations/archived/X.md#detail" in err
 
 
 def test_a_blocking_finding_rejects_the_commit_and_changes_nothing(

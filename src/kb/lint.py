@@ -90,7 +90,7 @@ def question_findings(
     question_paths = (
         content.markdown_files("questions/open") if paths is None else sorted(set(paths))
     )
-    all_markdown = set(content.markdown_files("."))
+    context_resolver = areas.ContextResolver(content)
     cached_documents = {} if documents is None else dict(documents)
     findings: list[Finding] = []
     for path in question_paths:
@@ -98,23 +98,23 @@ def question_findings(
         if document is None:
             continue
         if related_to is not None and not _question_matches_scope(
-            root, document, content, related_to
+            document, context_resolver, content, related_to
         ):
             continue
         findings.extend(
-            _question_document_findings(root, document, content, cached_documents, all_markdown)
+            _question_document_findings(document, content, cached_documents, context_resolver)
         )
     return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
 
 
 def _question_matches_scope(
-    root: Path,
     document: Document,
+    context_resolver: areas.ContextResolver,
     content: snapshot.Content,
     scopes: frozenset[str],
 ) -> bool:
     """Whether a question's context or target is inside any selected lint path."""
-    context = _question_context_target(root, document.scalar("context"), content)
+    context = context_resolver.canonical_area(document.scalar("context"))
     if context is not None and _path_under(context, scopes):
         return True
     target = document.scalar("target")
@@ -133,7 +133,6 @@ def _path_under(path: str, scopes: frozenset[str]) -> bool:
 
 
 def question_document_findings(
-    root: Path,
     document: Document,
     *,
     content: snapshot.Content,
@@ -141,21 +140,20 @@ def question_document_findings(
 ) -> list[Finding]:
     """Validate one question with the same V6 rules used for snapshots."""
     cached_documents = {} if documents is None else dict(documents)
-    all_markdown = set(content.markdown_files("."))
-    findings = _question_document_findings(root, document, content, cached_documents, all_markdown)
+    context_resolver = areas.ContextResolver(content)
+    findings = _question_document_findings(document, content, cached_documents, context_resolver)
     return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
 
 
 def _question_document_findings(
-    root: Path,
     document: Document,
     content: snapshot.Content,
     documents: dict[str, Document],
-    all_markdown: set[str],
+    context_resolver: areas.ContextResolver,
 ) -> list[Finding]:
     """Check the shared metadata, context, target, and claims of one question."""
     findings = _question_field_findings(document)
-    findings.extend(_question_context_findings(root, document, content, all_markdown))
+    findings.extend(_question_context_findings(document, context_resolver))
     fields = {field.name for field in document.front_fields}
     kind_value = document.scalar("kind")
     kind = "gap" if "kind" not in fields else (kind_value or "(missing)")
@@ -211,16 +209,14 @@ def _question_field_findings(document: Document) -> list[Finding]:
 
 
 def _question_context_findings(
-    root: Path,
     document: Document,
-    content: snapshot.Content,
-    all_markdown: set[str],
+    context_resolver: areas.ContextResolver,
 ) -> list[Finding]:
     """Require a question context to resolve in the selected content snapshot."""
     context = document.scalar("context")
-    if context is not None and _question_context_resolves(root, context, content, all_markdown):
+    if context_resolver.context_resolves(context):
         return []
-    suggestion = _nearest_question_area(root, context, content, all_markdown)
+    suggestion = context_resolver.nearest_area(context)
     message = f"question context does not resolve: {context or '(missing)'}"
     if suggestion is not None:
         message += f"; use {suggestion}"
@@ -230,7 +226,7 @@ def _question_context_findings(
             model.front_field_line(document, "context") or 1,
             "error",
             message,
-            _question_context_target(root, context, content),
+            context_resolver.canonical_area(context),
             None if context is None else ("question-context", context),
         )
     ]
@@ -379,61 +375,6 @@ def _has_duplicate_claim(claims: Sequence[question.Claim]) -> bool:
     return False
 
 
-def _question_context_target(
-    root: Path, value: str | None, content: snapshot.Content | None = None
-) -> str | None:
-    """The content-relative context path named by a stored question value."""
-    if value is None:
-        return None
-    area = areas.canonical_area(root, value, content=content)
-    return area if area is not None and areas.is_area_path(area) else None
-
-
-def _question_context_resolves(
-    root: Path,
-    value: str,
-    content: snapshot.Content,
-    all_markdown: set[str],
-) -> bool:
-    """Whether a stored context names an indexed file or a Markdown-backed area."""
-    area = _question_context_target(root, value, content)
-    if area is None:
-        return False
-    try:
-        resolved = content.resolve(area)
-    except (ValueError, RuntimeError):
-        return False
-    if not areas.is_area_path(resolved):
-        return False
-    if resolved in areas.AREAS:
-        return True
-    if content.is_file(resolved):
-        return True
-    prefix = resolved.rstrip("/") + "/"
-    return any(path.startswith(prefix) for path in all_markdown)
-
-
-def _nearest_question_area(
-    root: Path,
-    value: str | None,
-    content: snapshot.Content,
-    all_markdown: set[str],
-) -> str | None:
-    """Find the nearest existing parent area for a missing context suggestion."""
-    target = _question_context_target(root, value, content)
-    if target is None:
-        return None
-    parts = target.split("/")
-    while len(parts) > 1:
-        parts.pop()
-        candidate = "/".join(parts)
-        if candidate in areas.AREAS or content.is_file(candidate):
-            return candidate
-        if any(path.startswith(candidate.rstrip("/") + "/") for path in all_markdown):
-            return candidate
-    return None
-
-
 def _question_target_document(
     value: str, content: snapshot.Content, documents: dict[str, Document]
 ) -> QuestionReference:
@@ -473,6 +414,8 @@ def _question_claim_document(
             resolved = content.resolve(path)
         except (ValueError, RuntimeError):
             return QuestionReference(None, path, "path does not resolve")
+        if not resolved.startswith("sources/"):
+            return QuestionReference(None, resolved, "resolves outside sources/")
     else:
         return QuestionReference(
             None, path or None, "must name a source record or archived observation"
