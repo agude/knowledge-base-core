@@ -132,12 +132,13 @@ def _command_shape_errors(command_line: str) -> list[str]:
     errors = []
 
     if root == "curate" and subcommand == "start":
-        has_pages = "--pages" in options
-        has_budget = "--max-bytes" in options
-        if has_pages == has_budget:
-            errors.append("start needs exactly one of --pages and --max-bytes")
-        if has_pages and "--no-sync" in options:
-            errors.append("--no-sync is only valid with --max-bytes")
+        modes = options & {"--pages", "--max-bytes", "--stale", "--observation"}
+        if len(modes) != 1:
+            errors.append(
+                "start needs exactly one of --pages, --max-bytes, --stale, and --observation"
+            )
+        if modes & {"--pages", "--stale"} and "--no-sync" in options:
+            errors.append("--no-sync is only valid with --max-bytes or --observation")
     elif root == "curate" and subcommand == "complete":
         if "--disposition" not in options:
             errors.append("complete requires --disposition")
@@ -233,7 +234,7 @@ def test_documented_commands_match_registered_cli_specs(name: str) -> None:
         ),
         (
             "kb curate start --pages ARTICLE --max-bytes 100",
-            "start needs exactly one of --pages and --max-bytes",
+            "start needs exactly one of --pages, --max-bytes, --stale, and --observation",
         ),
         ("kb curate complete RUN FILE", "complete requires --disposition"),
     ],

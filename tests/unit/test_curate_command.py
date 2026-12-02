@@ -244,6 +244,70 @@ def test_start_with_no_fit_or_empty_queue_writes_no_manifest(
     assert not (empty_root / "observations" / "batches").exists()
 
 
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "request.md",
+        "request",
+        "observations/pending/request.md",
+    ],
+)
+def test_observation_identifier_accepts_filename_stem_and_pending_path(
+    tmp_path: Path, identifier: str
+) -> None:
+    root = _make_repo(tmp_path / "content", {"request.md": _observation("Request", None)})
+    entries = curate._with_shown_bytes(curate.pending_entries(root))
+
+    assert curate._resolve_pending_observation(root, identifier, entries) == "request.md"
+
+
+def test_observation_identifier_refuses_archived_unknown_and_ambiguous_ids(
+    tmp_path: Path,
+) -> None:
+    root = _make_repo(
+        tmp_path / "content",
+        {
+            "request.md": _observation("Request", None),
+            "request.md.md": _observation("Second request", None),
+        },
+    )
+    archived = root / "observations" / "archived"
+    archived.mkdir(parents=True)
+    (archived / "old.md").write_text(_observation("Old", None), encoding="utf-8")
+    entries = curate._with_shown_bytes(curate.pending_entries(root))
+
+    with pytest.raises(KbError, match=r"observation is not pending: observations/archived/old\.md"):
+        curate._resolve_pending_observation(root, "old", entries)
+    with pytest.raises(KbError, match="pending observation not found: missing"):
+        curate._resolve_pending_observation(root, "missing", entries)
+    with pytest.raises(KbError, match=r"ambiguous observation 'request\.md'"):
+        curate._resolve_pending_observation(root, "request.md", entries)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["--stale", "1", "--observation", "request"],
+        ["--stale", "1", "--pages", "knowledge/a.md"],
+        ["--stale", "1", "request.md"],
+        ["--observation", "request", "--pages", "knowledge/a.md"],
+        ["--observation", "request", "request.md"],
+        ["--observation", "request", "--max-bytes", "100"],
+        ["--pages", "knowledge/a.md", "--max-bytes", "100"],
+        ["--pages", "knowledge/a.md", "--max-bytes", "100", "request.md"],
+    ],
+)
+def test_start_modes_and_explicit_names_are_mutually_exclusive(words: list[str]) -> None:
+    with pytest.raises(KbError, match="Usage: kb curate start"):
+        curate._start_command(words)
+
+
+@pytest.mark.parametrize("limit", ["0", "-1", "many"])
+def test_stale_start_requires_a_positive_integer(limit: str) -> None:
+    with pytest.raises(KbError, match="Option --stale must be a positive integer"):
+        curate._start_command(["--stale", limit])
+
+
 def test_dispatch_and_nested_command_usage(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

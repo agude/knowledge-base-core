@@ -1129,15 +1129,26 @@ def test_rewrite_detection_survives_a_fetch_by_another_command(
     assert _origin_head(kb) == rewritten
 
 
-@pytest.mark.parametrize("start_mode", ["pages", "no-sync", "sync"])
+@pytest.mark.parametrize(
+    "start_mode",
+    ["pages", "no-sync", "sync", "stale", "observation-no-sync", "observation-sync"],
+)
 def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
     remote_git_kb: Kb, start_mode: str
 ) -> None:
     kb = remote_git_kb
     _seed_workflow_page(kb)
     other = kb.content / "knowledge/other.md"
-    other.write_text("---\ntitle: Other\nupdated: 2026-10-20\n---\n# Other\n\nOther page.\n")
-    run_git(kb.content, "add", "--", "knowledge/other.md")
+    other.write_text(
+        "---\ntitle: Other\nupdated: 2026-10-20\n---\n# Other\n\n"
+        "## Status\n\nCurrent as of 2020-01-01.\n"
+    )
+    request = kb.content / "observations/pending/request.md"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text(
+        "---\ntitle: Request\ncreated: 2026-10-20\n---\n\nRequest.\n", encoding="utf-8"
+    )
+    run_git(kb.content, "add", "--", "knowledge/other.md", "observations/pending/request.md")
     run_git(kb.content, "commit", "-q", "-m", "Add other page")
     run_git(kb.content, "push", "-q", "origin", "main")
     run = _page_batch(kb, "knowledge/workflow.md")
@@ -1154,6 +1165,12 @@ def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
         started = kb("curate", "start", "--pages", "knowledge/other.md")
     elif start_mode == "no-sync":
         started = kb("curate", "start", "--no-sync", "--max-bytes", "1000000")
+    elif start_mode == "stale":
+        started = kb("curate", "start", "--no-sync", "--stale", "1")
+    elif start_mode == "observation-no-sync":
+        started = kb("curate", "start", "--no-sync", "--observation", "request.md")
+    elif start_mode == "observation-sync":
+        started = kb("curate", "start", "--observation", "request.md")
     else:
         started = kb("curate", "start", "--max-bytes", "1000000")
 

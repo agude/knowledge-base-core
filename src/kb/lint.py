@@ -81,6 +81,14 @@ class StaleDate:
 
 
 @dataclass(frozen=True)
+class StalePage:
+    """A knowledge page grouped with every dated fact in its Status and Open items."""
+
+    path: str
+    dates: tuple[StaleDate, ...]
+
+
+@dataclass(frozen=True)
 class QuestionReference:
     """A resolved question locator or the reason it could not be resolved."""
 
@@ -511,7 +519,9 @@ def name_findings(page_names: Iterable[names.PageName]) -> list[Finding]:
     return findings
 
 
-def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT) -> list[StaleDate]:
+def stale_dates(
+    documents: Iterable[Document], limit: int | None = DEFAULT_STALE_LIMIT
+) -> list[StaleDate]:
     """Return up to limit dates, oldest first, from Status and Open items sections."""
     found: list[StaleDate] = []
     for document in documents:
@@ -531,7 +541,21 @@ def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT)
                         StaleDate(mention.date, f"{document.path}#{section.key}", section.heading)
                     )
                     break
-    return sorted(found)[:limit]
+    ordered = sorted(found)
+    return ordered if limit is None else ordered[:limit]
+
+
+def stale_pages(documents: Iterable[Document], limit: int) -> list[StalePage]:
+    """Return pages ordered by their oldest dated fact, with all their dates grouped."""
+    dates_by_page: dict[str, list[StaleDate]] = {}
+    page_order: list[str] = []
+    for entry in stale_dates(documents, limit=None):
+        path = entry.locator.partition("#")[0]
+        if path not in dates_by_page:
+            dates_by_page[path] = []
+            page_order.append(path)
+        dates_by_page[path].append(entry)
+    return [StalePage(path, tuple(dates_by_page[path])) for path in page_order[:limit]]
 
 
 def fragment_resolves(document: Document, fragment: str) -> bool:

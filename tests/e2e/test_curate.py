@@ -125,6 +125,8 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
     assert help_result.returncode == 0
     assert help_result.stdout.startswith(
         "Usage: kb curate start [--no-sync] --max-bytes N [FILENAME...]\n"
+        "       kb curate start [--no-sync] --observation ID\n"
+        "       kb curate start [--no-sync] --stale N\n"
         "       kb curate start --pages PATH... [--title TEXT]\n\n"
     )
     assert git_kb("curate").stdout.startswith(
@@ -136,6 +138,8 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
     assert missing.stdout == ""
     assert missing.stderr == (
         "Usage: kb curate start [--no-sync] --max-bytes N [FILENAME...]\n"
+        "       kb curate start [--no-sync] --observation ID\n"
+        "       kb curate start [--no-sync] --stale N\n"
         "       kb curate start --pages PATH... [--title TEXT]\n"
     )
     for budget in ("-1", "1.5", chr(0x661)):

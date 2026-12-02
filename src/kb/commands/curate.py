@@ -59,16 +59,19 @@ MAX_REPORT_ITEMS = curation.MAX_REPORT_ITEMS
 START_SPEC = Spec(
     usage=(
         "curate start [--no-sync] --max-bytes N [FILENAME...]\n"
+        "       kb curate start [--no-sync] --observation ID\n"
+        "       kb curate start [--no-sync] --stale N\n"
         "       kb curate start --pages PATH... [--title TEXT]"
     ),
     summary=(
-        "Synchronize with origin, then create a local batch from pending observations. "
-        "N counts the UTF-8 bytes that next shows, so a transcript counts its curation view; "
-        "selection is bounded. --no-sync skips "
-        "synchronization for offline work and records the batch as local. "
+        "--max-bytes synchronizes with origin, then selects pending observations using a byte "
+        "budget. N counts the UTF-8 bytes that next shows, so a transcript counts its curation "
+        "view. --no-sync skips synchronization for offline work and records the batch as local. "
+        "--observation selects one pending item without a byte budget. "
+        "--stale opens a local page batch over the oldest dated pages. "
         "--pages opens a local batch scoped to existing Markdown pages under knowledge/."
     ),
-    valued=frozenset({"--max-bytes", "--title"}),
+    valued=frozenset({"--max-bytes", "--observation", "--stale", "--title"}),
     switches=frozenset({"--no-sync", "--pages"}),
 )
 STATUS_SPEC = Spec(
@@ -189,15 +192,29 @@ def _start_command(words: Sequence[str]) -> int:
         sys.stdout.write(START_SPEC.help_text())
         return 0
     raw_budget = parsed.values.get("--max-bytes")
+    observation_id = parsed.values.get("--observation")
+    raw_stale_limit = parsed.values.get("--stale")
     page_batch = "--pages" in parsed.switches
     title = parsed.values.get("--title")
+    modes = sum(value is not None for value in (raw_budget, observation_id, raw_stale_limit))
+    if page_batch:
+        modes += 1
+    if modes != 1:
+        raise START_SPEC.usage_error()
+
     if page_batch:
         if not parsed.words or raw_budget is not None or "--no-sync" in parsed.switches:
+            raise START_SPEC.usage_error()
+    elif observation_id is not None or raw_stale_limit is not None:
+        if parsed.words or title is not None:
             raise START_SPEC.usage_error()
     elif raw_budget is None or title is not None:
         raise START_SPEC.usage_error()
     if raw_budget is not None and (not raw_budget.isascii() or not raw_budget.isdigit()):
         raise KbError(f"{WHO}: --max-bytes must be a nonnegative ASCII decimal integer")
+    stale_limit = (
+        args.positive_int(raw_stale_limit, "--stale") if raw_stale_limit is not None else None
+    )
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:
@@ -210,7 +227,17 @@ def _start_command(words: Sequence[str]) -> int:
         synchronize = "--no-sync" not in parsed.switches
         with lock.write_lock(git_directory, wait, backend):
             if raw_budget is None:
-                return _start_pages(context.root, git_directory, tuple(parsed.words), title)
+                if page_batch:
+                    return _start_pages(context.root, git_directory, tuple(parsed.words), title)
+                if observation_id is not None:
+                    return _start_observation(
+                        context,
+                        git_directory,
+                        observation_id,
+                        synchronize="--no-sync" not in parsed.switches,
+                    )
+                assert stale_limit is not None
+                return _start_stale(context.root, git_directory, stale_limit)
             return _start(
                 context,
                 git_directory,
@@ -549,12 +576,42 @@ def _start(
 
 
 def _start_pages(root: Path, git_directory: Path, pages: tuple[str, ...], title: str | None) -> int:
-    require_clean_tree(root)
-    check_existing_batches(root)
-    _refuse_unpublished_batch(root)
+    _check_page_start(root)
     for page in pages:
         if not articles.page_path(root, page, WHO).is_file():
             raise KbError(f"{WHO}: no such page: {page}")
+    return _open_page_batch(root, git_directory, pages, title)
+
+
+def _start_stale(root: Path, git_directory: Path, limit: int) -> int:
+    """Open a local page batch over the oldest pages with dated Status or Open items."""
+    _check_page_start(root)
+    documents = [
+        corpus.read_document(root, path) for path in corpus.markdown_files(root, "knowledge")
+    ]
+    stale_pages = lint.stale_pages(documents, limit)
+    if not stale_pages:
+        sys.stdout.write("No dated pages in Status or Open items.\n")
+        return 0
+    return _open_page_batch(
+        root,
+        git_directory,
+        tuple(page.path for page in stale_pages),
+        "Recheck stale facts",
+    )
+
+
+def _check_page_start(root: Path) -> None:
+    """Apply the gates shared by local page batch start modes."""
+    require_clean_tree(root)
+    check_existing_batches(root)
+    _refuse_unpublished_batch(root)
+
+
+def _open_page_batch(
+    root: Path, git_directory: Path, pages: tuple[str, ...], title: str | None
+) -> int:
+    """Create a local page batch after its pages and start gates have been checked."""
     now = dates.now(os.environ)
     batch = curation.make_batch(
         curation.make_run_id(now, os.urandom(4).hex()),
@@ -568,8 +625,143 @@ def _start_pages(root: Path, git_directory: Path, pages: tuple[str, ...], title:
     _scan_message(git_directory, "\n".join([*pages, title or ""]), supplied=True)
     _save_new_batch(root, git_directory, batch)
     sys.stdout.write(f"Created batch: {batch.id}\n")
-    sys.stdout.write(_page_batch_scope(batch) + "\n")
+    sys.stdout.write(_page_batch_scope(batch, root) + "\n")
     return 0
+
+
+def _start_observation(
+    context: Context,
+    git_directory: Path,
+    observation_id: str,
+    *,
+    synchronize: bool,
+) -> int:
+    """Create a normal observation batch containing one explicit pending item."""
+    root = context.root
+    require_clean_tree(root)
+    check_existing_batches(root)
+    if synchronize:
+        _synchronize(root, git_directory)
+    else:
+        _refuse_unpublished_batch(root)
+
+    base_commit = head_commit(root)
+    entries = _with_shown_bytes(pending_entries(root))
+    filename = _resolve_pending_observation(root, observation_id, entries)
+    entry = next(item for item in entries if item.snapshot.filename == filename)
+    if entry.document.scalar("source") == "session-transcript":
+        from kb.commands import curate_triage
+
+        plan = curate_triage._triage_plan(root, store=False)
+        if any(item.snapshot.filename == filename for item, _rule in plan.chosen):
+            raise KbError(
+                f"{WHO}: {PENDING}/{filename} is selected by kb curate triage; "
+                "triage it instead of opening a curation batch"
+            )
+
+    selection = curation.select(
+        [item.snapshot for item in entries],
+        entry.snapshot.size,
+        [filename],
+    )
+    now = dates.now(os.environ)
+    members = [
+        curation.make_member(item.filename, item.content, item.size) for item in selection.selected
+    ]
+    batch = curation.make_batch(
+        curation.make_run_id(now, os.urandom(4).hex()),
+        now,
+        selection.selected_bytes,
+        members,
+        synchronized=synchronize,
+        base_commit=base_commit,
+    )
+    _save_new_batch(root, git_directory, batch)
+    if not synchronize:
+        sys.stdout.write("Not synchronized: local batch\n")
+    sys.stdout.write(
+        _start_report(
+            batch.id,
+            selection.selected_bytes,
+            len(entries),
+            selection,
+            entries,
+            len(corpus.markdown_files(root, "questions/open")),
+            show_budget=False,
+        )
+    )
+    return 0
+
+
+def _resolve_pending_observation(root: Path, identifier: str, entries: Sequence[QueueEntry]) -> str:
+    """Resolve a filename, stem, or pending path to one eligible observation."""
+    pending_names = {entry.snapshot.filename for entry in entries}
+    if identifier.startswith(f"{PENDING}/"):
+        filename = identifier.removeprefix(f"{PENDING}/")
+        if not _valid_observation_filename(filename):
+            raise KbError(f"{WHO}: pending observation not found: {identifier}")
+        if filename in pending_names:
+            return filename
+        archived_path = f"{ARCHIVED}/{filename}"
+        if _member_file_exists(root, ARCHIVED, filename):
+            raise KbError(f"{WHO}: observation is not pending: {archived_path}")
+        raise KbError(f"{WHO}: pending observation not found: {identifier}")
+    if identifier.startswith(f"{ARCHIVED}/"):
+        filename = identifier.removeprefix(f"{ARCHIVED}/")
+        if not _valid_observation_filename(filename):
+            raise KbError(f"{WHO}: pending observation not found: {identifier}")
+        archived_path = f"{ARCHIVED}/{filename}"
+        if _member_file_exists(root, ARCHIVED, filename):
+            raise KbError(f"{WHO}: observation is not pending: {archived_path}")
+        raise KbError(f"{WHO}: pending observation not found: {identifier}")
+    if "/" in identifier or "\\" in identifier:
+        raise KbError(f"{WHO}: pending observation not found: {identifier}")
+
+    pending_matches = [
+        filename
+        for filename in sorted(pending_names)
+        if identifier == filename or identifier == Path(filename).stem
+    ]
+    archived_names = _archived_observation_names(root)
+    archived_matches = [
+        filename
+        for filename in archived_names
+        if identifier == filename or identifier == Path(filename).stem
+    ]
+    if len(pending_matches) + len(archived_matches) > 1:
+        candidates = [
+            *(f"{PENDING}/{filename}" for filename in pending_matches),
+            *(f"{ARCHIVED}/{filename}" for filename in archived_matches),
+        ]
+        raise KbError(f"{WHO}: ambiguous observation {identifier!r}: " + ", ".join(candidates))
+    if pending_matches:
+        return pending_matches[0]
+    if archived_matches:
+        raise KbError(f"{WHO}: observation is not pending: {ARCHIVED}/{archived_matches[0]}")
+    raise KbError(f"{WHO}: pending observation not found: {identifier}")
+
+
+def _valid_observation_filename(filename: str) -> bool:
+    """Whether the identifier names one direct Markdown observation file."""
+    try:
+        curation.validate_filename(filename)
+    except curation.StateError:
+        return False
+    return True
+
+
+def _archived_observation_names(root: Path) -> list[str]:
+    """List regular archived observations without following file symlinks."""
+    directory = _fixed_directory(root, ARCHIVED, create=False, optional=True)
+    if directory is None:
+        return []
+    names: list[str] = []
+    for path in sorted(directory.glob("*.md")):
+        if path.is_symlink():
+            raise KbError(f"{WHO}: unsafe symlink: {ARCHIVED}/{path.name}")
+        if path.is_file():
+            names.append(path.name)
+    return names
 
 
 def _save_new_batch(root: Path, git_directory: Path, batch: curation.Batch) -> None:
@@ -614,9 +806,18 @@ def _refuse_unpublished_batch(root: Path, *, open_run: str | None = None) -> Non
         raise KbError(f"{WHO}: batch {unpublished} is committed locally but unpublished; {hint}")
 
 
-def _page_batch_scope(batch: curation.Batch) -> str:
+def _page_batch_scope(batch: curation.Batch, root: Path) -> str:
     label = f"Page batch: {batch.title}" if batch.title else "Page batch"
-    return "\n".join([label, *(f"  {page}" for page in batch.pages)])
+    documents = [corpus.read_document(root, page) for page in batch.pages]
+    stale_dates = {page.path: page.dates for page in lint.stale_pages(documents, len(batch.pages))}
+    lines = [label]
+    for page in batch.pages:
+        lines.append(f"  {page}")
+        lines.extend(
+            f"    {entry.locator} | {entry.heading} | as of {entry.date}"
+            for entry in stale_dates.get(page, ())
+        )
+    return "\n".join(lines)
 
 
 def _synchronize(root: Path, git_directory: Path) -> None:
@@ -1691,7 +1892,7 @@ def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
     """Format progress, checking pending inputs and archives without mutations."""
     if batch.pages:
         return (
-            f"Batch {batch.id}\n{_page_batch_scope(batch)}\n"
+            f"Batch {batch.id}\n{_page_batch_scope(batch, root)}\n"
             f"Base commit: {batch.base_commit}\n{_publication_line(root, batch)}\n",
             0,
         )
@@ -1763,7 +1964,7 @@ def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
 def _next(context: Context, batch: curation.Batch, query_override: str | None) -> tuple[str, int]:
     """Render the first pending member with recall context, without changing state."""
     if batch.pages:
-        return f"{_page_batch_scope(batch)}\nNo observations in this batch.\n", 0
+        return f"{_page_batch_scope(batch, context.root)}\nNo observations in this batch.\n", 0
     recoverable = [member for member in batch.members if member.status == "archiving"]
     if recoverable:
         commands = [
@@ -2354,6 +2555,8 @@ def _start_report(
     selection: curation.Selection,
     entries: Sequence[QueueEntry],
     open_question_count: int,
+    *,
+    show_budget: bool = True,
 ) -> str:
     """Render the bounded queue and selection report."""
     lines = []
@@ -2364,10 +2567,11 @@ def _start_report(
             f"Selected: {len(selection.selected)} observation(s)",
             f"Selected bytes: {selection.selected_bytes}",
             f"Eligible pending observations: {eligible_count}",
-            f"Input budget: {max_bytes} bytes",
-            f"Open questions: {open_question_count}",
         ]
     )
+    if show_budget:
+        lines.append(f"Input budget: {max_bytes} bytes")
+    lines.append(f"Open questions: {open_question_count}")
     if selection.skipped:
         skipped_bytes = sum(item.size for item in selection.skipped)
         lines.append(f"Skipped: {len(selection.skipped)} observation(s), {skipped_bytes} bytes")

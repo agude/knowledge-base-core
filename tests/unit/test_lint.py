@@ -850,3 +850,106 @@ def test_historical_links_skip_only_missing_target_and_anchor_checks(
         f"local Markdown link escapes content root: {escape}",
         "unresolved footnote observation: observations/archived/missing.md#1",
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "expected_dates", "crlf"),
+    [
+        pytest.param(
+            "knowledge/table.md",
+            "## Status\n\n"
+            "| Fact | Value |\n| --- | --- |\n"
+            "| Network | Current as of 2020-01-02, e.g. checked |\n\n"
+            "- Parent\n  - Nested fact as of 2021-02-03.\n\n"
+            "Inline `as of 1900-01-01` is code.\n\n"
+            "```text\nCurrent as of 1900-01-02.\n```\n\n"
+            "## Open items\n\n- Follow-up as of 2022-03-04.\n",
+            ("2020-01-02", "2021-02-03", "2022-03-04"),
+            False,
+            id="tables-nested-lists-code-abbreviations",
+        ),
+        pytest.param(
+            "knowledge/crlf.md",
+            "## Status\n\nCurrent as of 2023-04-05.\n",
+            ("2023-04-05",),
+            True,
+            id="crlf",
+        ),
+        pytest.param(
+            "knowledge/malformed.md",
+            "## Status\n\n"
+            "Impossible as of 2026-02-30.\n"
+            "Non-ISO as of February 3, 2026.\n"
+            "Short month as of 2026-2-03.\n",
+            (),
+            False,
+            id="malformed-dates",
+        ),
+        pytest.param(
+            "knowledge/other-sections.md",
+            "## Decisions\n\nDecision as of 2010-01-01.\n\n"
+            "## Status e.g. NAS\n\nNot the Status section as of 2011-01-01.\n\n"
+            "## Related\n\nRelated as of 2012-01-01.\n",
+            (),
+            False,
+            id="other-sections-and-heading-abbreviation",
+        ),
+        pytest.param(
+            "knowledge/code-heading.md",
+            "```markdown\n## Status\n\nCurrent as of 2010-01-01.\n```\n",
+            (),
+            False,
+            id="code-heading",
+        ),
+    ],
+)
+def test_stale_pages_use_only_valid_as_of_dates_in_status_and_open_items(
+    path: str, body: str, expected_dates: tuple[str, ...], crlf: bool
+) -> None:
+    article = valid_article(f"# Example\n\n{body}")
+    if crlf:
+        article = article.replace("\n", "\r\n")
+    document = model.parse(path, article)
+
+    pages = lint.stale_pages([document], 10)
+
+    assert len(pages) == bool(expected_dates)
+    if pages:
+        assert tuple(str(entry.date) for entry in pages[0].dates) == expected_dates
+
+
+def test_stale_pages_count_unique_pages_and_keep_stale_listing_order() -> None:
+    documents = [
+        model.parse(
+            "knowledge/z.md",
+            valid_article("# Z\n\n## Status\n\nZ as of 2020-01-01.\n"),
+        ),
+        model.parse(
+            "knowledge/a.md",
+            valid_article(
+                "# A\n\n## Open items\n\nOld as of 2020-01-01.\n\n"
+                "## Status\n\nNew as of 2022-01-01.\n"
+            ),
+        ),
+        model.parse(
+            "knowledge/m.md",
+            valid_article("# M\n\n## Status\n\nM as of 2021-01-01.\n"),
+        ),
+    ]
+
+    selected = lint.stale_pages(documents, 2)
+    all_pages = lint.stale_pages(documents, 20)
+    listed_order = list(
+        dict.fromkeys(
+            entry.locator.partition("#")[0] for entry in lint.stale_dates(documents, None)
+        )
+    )
+
+    assert [page.path for page in selected] == ["knowledge/a.md", "knowledge/z.md"]
+    assert [str(entry.date) for entry in selected[0].dates] == ["2020-01-01", "2022-01-01"]
+    assert [page.path for page in all_pages] == [
+        "knowledge/a.md",
+        "knowledge/z.md",
+        "knowledge/m.md",
+    ]
+    assert [page.path for page in all_pages] == listed_order

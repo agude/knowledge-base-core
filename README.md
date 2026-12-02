@@ -765,6 +765,8 @@ store a JSON manifest. The curator edits articles in the working tree, then
 ```sh
 kb curate start --max-bytes 65536 [FILENAME...]
 kb curate start --no-sync --max-bytes 65536 [FILENAME...]
+kb curate start [--no-sync] --observation ID
+kb curate start [--no-sync] --stale N
 kb curate start --pages knowledge/a.md [PATH...] [--title TEXT]
 kb curate status RUN
 kb curate next RUN [--query TEXT]
@@ -806,6 +808,26 @@ pending observation and keeps the batch open.
 It pushes when `origin` is configured, unless you pass `--no-push`. Page batch
 manifests use schema version 4 and record the scope and title. The commit
 message lists the scope and changed pages.
+
+`start --stale N` opens a local page batch for the N pages with the oldest
+valid `as of` dates in Status and Open items. N must be positive, counts pages
+once even when a page has several dates, and takes every dated page when N is
+larger than the number available. Page order and date ties match
+`kb lint --stale`; `curate next` lists each selected page's section locators
+and dates. The mode does not synchronize. `--no-sync` is accepted but
+redundant because the mode never synchronizes. If no page has a valid date, the
+command prints `No dated pages in Status or Open items.` and exits 0 without
+creating a batch.
+
+`start --observation ID` opens a normal observation batch with exactly one
+pending observation and does not require a byte budget. ID may be the filename,
+its stem, or `observations/pending/NAME.md`. This differs from explicit
+`FILENAME...` with `--max-bytes`, which selects one or more observations subject
+to the supplied budget. The request mode accepts an item larger than the usual
+budget. It refuses an archived or unknown ID and a pending transcript selected
+by triage; run `kb curate triage` for those transcripts. It synchronizes by
+default; pass `--no-sync` for offline work. `--stale`, `--observation`,
+`--pages`, and explicit observation filenames are separate start modes.
 
 Upgrade every host before using `kb new` or `kb edit meta --unset`.
 v0.6.6 lint rejects pages created with `kb new` or edited with

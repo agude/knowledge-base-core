@@ -147,6 +147,19 @@ before selecting pending observations. Use `--no-sync` for offline work.
 Use the RUN printed by the command in later commands. The budget counts the
 UTF-8 bytes shown by `next`; supplied filenames keep their order.
 
+### Stale and request batches
+
+- `kb curate start --stale N` — open a local page batch over up to N pages with the oldest `as of` dates in Status and Open items.
+- `kb curate start --observation ID [--no-sync]` — open a batch with exactly one pending observation, without a byte budget.
+
+Use `--stale N` for a freshness sweep: `curate next` lists each page's dated
+section locators; re-check each fact and supersede or re-date it. Use
+`--observation ID` when Alex's request was recorded as an observation and
+should be handled in the same session. ID is a filename, stem, or
+`observations/pending/NAME.md`; archived observations and transcripts selected
+by triage are refused. `--stale`, `--observation`, `--pages`, and explicit
+filenames are mutually exclusive.
+
 Use `kb curate status RUN` to inspect progress and publication state, and
 `kb curate next RUN [--query TEXT]` to read the next observation with related
 KB context. A title such as `Session transcript (2 messages)` matches nothing
