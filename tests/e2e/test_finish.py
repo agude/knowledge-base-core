@@ -1166,7 +1166,7 @@ def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
     elif start_mode == "no-sync":
         started = kb("curate", "start", "--no-sync", "--max-bytes", "1000000")
     elif start_mode == "stale":
-        started = kb("curate", "start", "--no-sync", "--stale", "1")
+        started = kb("curate", "start", "--stale", "1")
     elif start_mode == "observation-no-sync":
         started = kb("curate", "start", "--no-sync", "--observation", "request.md")
     elif start_mode == "observation-sync":
@@ -1178,7 +1178,7 @@ def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
     assert f"batch {run} is committed locally but unpublished" in started.stderr
     assert f"kb curate finish {run}" in started.stderr
     assert "skipping integration" not in started.stderr
-    if start_mode == "sync":
+    if start_mode in {"sync", "observation-sync"}:
         assert "refusing to start" in started.stderr
     assert len(list((kb.content / "observations/batches").glob("*.json"))) == before
 

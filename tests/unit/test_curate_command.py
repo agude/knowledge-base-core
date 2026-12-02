@@ -290,6 +290,7 @@ def test_observation_identifier_refuses_archived_unknown_and_ambiguous_ids(
         ["--stale", "1", "--observation", "request"],
         ["--stale", "1", "--pages", "knowledge/a.md"],
         ["--stale", "1", "request.md"],
+        ["--no-sync", "--stale", "1"],
         ["--observation", "request", "--pages", "knowledge/a.md"],
         ["--observation", "request", "request.md"],
         ["--observation", "request", "--max-bytes", "100"],

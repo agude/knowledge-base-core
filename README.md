@@ -766,7 +766,7 @@ store a JSON manifest. The curator edits articles in the working tree, then
 kb curate start --max-bytes 65536 [FILENAME...]
 kb curate start --no-sync --max-bytes 65536 [FILENAME...]
 kb curate start [--no-sync] --observation ID
-kb curate start [--no-sync] --stale N
+kb curate start --stale N
 kb curate start --pages knowledge/a.md [PATH...] [--title TEXT]
 kb curate status RUN
 kb curate next RUN [--query TEXT]
@@ -814,8 +814,8 @@ valid `as of` dates in Status and Open items. N must be positive, counts pages
 once even when a page has several dates, and takes every dated page when N is
 larger than the number available. Page order and date ties match
 `kb lint --stale`; `curate next` lists each selected page's section locators
-and dates. The mode does not synchronize. `--no-sync` is accepted but
-redundant because the mode never synchronizes. If no page has a valid date, the
+and dates. The mode does not synchronize, and `--no-sync` is a usage error.
+Run `kb sync` first to refresh local pages. If no page has a valid date, the
 command prints `No dated pages in Status or Open items.` and exits 0 without
 creating a batch.
 

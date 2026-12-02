@@ -119,6 +119,46 @@ def test_page_batch_commits_a_new_page_and_metadata_change_once(git_kb: Kb) -> N
     assert kb.git("rev-parse", "HEAD^") == before
 
 
+@pytest.mark.parametrize("start_mode", ["pages", "stale"])
+@pytest.mark.parametrize("action", ["mv", "rm"])
+def test_page_batch_status_and_next_report_pages_moved_or_removed_during_and_after_publish(
+    git_kb: Kb, action: str, start_mode: str
+) -> None:
+    kb = git_kb
+    _prepare(kb)
+    if start_mode == "pages":
+        run = _start(kb)
+    else:
+        (kb.content / PAGE).write_text(
+            "---\ntitle: A\nupdated: 2026-10-20\n---\n\n# A\n\n"
+            "## Status\n\nCurrent as of 2020-01-01.[^checked]\n\n"
+            "[^checked]: Alex, 2026-10-26\n",
+            encoding="utf-8",
+        )
+        kb.git("add", "--", PAGE)
+        kb.git("commit", "-q", "-m", "Prepare stale page fixture", "--", PAGE)
+        started = _ok(kb, "curate", "start", "--stale", "1")
+        run = started.splitlines()[0].removeprefix("Created batch: ")
+
+    if action == "mv":
+        moved = _ok(kb, "mv", PAGE, "knowledge/moved.md")
+        assert f"Moved: {PAGE} -> knowledge/moved.md" in moved
+    else:
+        removed = _ok(kb, "rm", PAGE)
+        assert f"Removed: {PAGE}" in removed
+
+    for command in ("status", "next"):
+        report = _ok(kb, "curate", command, run)
+        assert f"  {PAGE}\n    No longer present (moved or removed)" in report
+
+    finished = _ok(kb, "curate", "finish", run, "--no-push")
+    assert "Published locally; no origin configured" in finished
+
+    for command in ("status", "next"):
+        report = _ok(kb, "curate", command, run)
+        assert f"  {PAGE}\n    No longer present (moved or removed)" in report
+
+
 def test_meta_edits_keep_title_and_h1_in_sync_and_preserve_bom_and_crlf(git_kb: Kb) -> None:
     kb = git_kb
     _prepare(kb)

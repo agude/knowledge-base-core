@@ -6,7 +6,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from .harness import Kb
+from .harness import Kb, run_git
 
 RUN_RE = re.compile(r"Created batch: ([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\n")
 
@@ -68,7 +68,7 @@ def test_stale_start_selects_oldest_unique_pages_and_next_lists_sections(
     )
     _commit(kb, "knowledge/a.md", "knowledge/b.md", "knowledge/c.md")
 
-    started = kb("curate", "start", "--stale", str(limit), "--no-sync")
+    started = kb("curate", "start", "--stale", str(limit))
 
     assert started.returncode == 0, started.stderr
     run = _run_id(started)
@@ -153,19 +153,39 @@ def test_observation_start_opens_a_request_larger_than_the_usual_budget(git_kb: 
     assert manifest["members"][0]["shown_bytes"] > 65_536
 
 
-def test_observation_start_synchronizes_by_default(remote_git_kb: Kb) -> None:
+@pytest.mark.parametrize("no_sync", [False, True], ids=["sync", "no-sync"])
+def test_observation_start_integrates_new_origin_observation(
+    remote_git_kb: Kb, no_sync: bool
+) -> None:
     kb = remote_git_kb
-    _write(
-        kb,
-        "observations/pending/request.md",
+    before = kb.git("rev-parse", "HEAD").strip()
+    writer = kb.home / "writer"
+    assert kb.origin is not None
+    run_git(kb.home, "clone", "-q", str(kb.origin), str(writer))
+    request = writer / "observations" / "pending" / "request.md"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text(
         "---\ntitle: Alex request\ncreated: 2026-10-20\n---\n\nPlease update the page.\n",
+        encoding="utf-8",
     )
-    _commit(kb, "observations/pending/request.md")
-    kb.git("push", "-q", "origin", "main")
+    run_git(writer, "add", "--", "observations/pending/request.md")
+    run_git(writer, "commit", "-q", "-m", "Add request observation")
+    run_git(writer, "push", "-q", "origin", "main")
 
-    started = kb("curate", "start", "--observation", "request")
+    options = ("--no-sync",) if no_sync else ()
+    started = kb("curate", "start", *options, "--observation", "request")
+
+    if no_sync:
+        assert started.returncode == 1
+        assert "pending observation not found: request" in started.stderr
+        assert kb.git("rev-parse", "HEAD").strip() == before
+        assert not (kb.content / "observations/pending/request.md").exists()
+        assert not (kb.content / "observations/batches").exists()
+        return
 
     assert started.returncode == 0, started.stderr
+    assert "Pulled: 1 commit(s)" in started.stdout
+    assert kb.git("rev-parse", "HEAD").strip() != before
     run = _run_id(started)
     manifest = json.loads(
         (kb.content / "observations" / "batches" / f"{run}.json").read_text(encoding="utf-8")
@@ -261,6 +281,25 @@ def test_observation_start_refuses_a_transcript_selected_by_triage(git_kb: Kb) -
     assert not (kb.content / "observations" / "batches").exists()
 
 
+def test_observation_start_accepts_a_transcript_not_selected_by_triage(git_kb: Kb) -> None:
+    kb = git_kb
+    _write(
+        kb,
+        "observations/pending/ordinary.md",
+        "---\ntitle: Ordinary transcript\nsource: session-transcript\n"
+        "app: claude-code\nsession: ordinary-session\ncreated: 2026-10-20\n---\n\nTranscript.\n",
+    )
+    _commit(kb, "observations/pending/ordinary.md")
+
+    triage = kb("curate", "triage", "--dry-run")
+    started = kb("curate", "start", "--no-sync", "--observation", "ordinary")
+
+    assert triage.returncode == 0, triage.stderr
+    assert "Would triage: 0 session transcript(s)" in triage.stdout
+    assert started.returncode == 0, started.stderr
+    assert _run_id(started)
+
+
 @pytest.mark.parametrize(
     ("identifier", "expected"),
     [
@@ -300,6 +339,54 @@ def test_observation_start_refuses_archived_unknown_and_ambiguous_ids(
 
 
 @pytest.mark.parametrize(
+    "identifier",
+    [
+        "request",
+        "request.md",
+        "observations/pending/request.md",
+        "observations/archived/request.md",
+    ],
+)
+def test_observation_start_refuses_an_archived_copy_in_every_id_form(
+    git_kb: Kb, identifier: str
+) -> None:
+    kb = git_kb
+    observation = "---\ntitle: Request\ncreated: 2026-10-20\n---\n\nRequest.\n"
+    _write(kb, "observations/pending/request.md", observation)
+    _write(kb, "observations/archived/request.md", observation)
+    _commit(kb, "observations/pending/request.md", "observations/archived/request.md")
+
+    result = kb("curate", "start", "--no-sync", "--observation", identifier)
+
+    assert result.returncode == 1
+    assert "observation is not pending: observations/archived/request.md" in result.stderr
+    if identifier == "observations/archived/request.md":
+        assert "use observations/pending/request.md or request" in result.stderr
+    assert not (kb.content / "observations" / "batches").exists()
+
+
+def test_observation_start_ignores_an_unrelated_archived_symlink(git_kb: Kb) -> None:
+    kb = git_kb
+    _write(
+        kb,
+        "observations/pending/request.md",
+        "---\ntitle: Request\ncreated: 2026-10-20\n---\n\nRequest.\n",
+    )
+    archived = kb.content / "observations" / "archived"
+    archived.mkdir(parents=True, exist_ok=True)
+    try:
+        (archived / "unrelated.md").symlink_to("missing.md")
+    except OSError as error:
+        pytest.skip(f"symlinks unavailable: {error}")
+    _commit(kb, "observations/pending/request.md", "observations/archived/unrelated.md")
+
+    started = kb("curate", "start", "--no-sync", "--observation", "request")
+
+    assert started.returncode == 0, started.stderr
+    assert _run_id(started)
+
+
+@pytest.mark.parametrize(
     "arguments",
     [
         ("--stale", "0"),
@@ -308,6 +395,7 @@ def test_observation_start_refuses_archived_unknown_and_ambiguous_ids(
         ("--stale", "1", "--observation", "request"),
         ("--stale", "1", "--pages", "knowledge/a.md"),
         ("--stale", "1", "request.md"),
+        ("--no-sync", "--stale", "1"),
         ("--observation", "request", "--pages", "knowledge/a.md"),
         ("--observation", "request", "request.md"),
         ("--observation", "request", "--max-bytes", "100"),

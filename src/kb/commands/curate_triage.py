@@ -49,6 +49,12 @@ class TriagePlan:
     unreadable: tuple[tuple[str, str], ...] = ()
 
 
+def would_select(root: Path, filename: str) -> bool:
+    """Whether triage would archive one pending observation."""
+    plan = _triage_plan(root, store=False)
+    return any(entry.snapshot.filename == filename for entry, _rule in plan.chosen)
+
+
 def run(words: Sequence[str]) -> int:
     """Run kb curate triage and return its exit status."""
     parsed = args.parse(SPEC, words)

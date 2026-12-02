@@ -152,13 +152,14 @@ UTF-8 bytes shown by `next`; supplied filenames keep their order.
 - `kb curate start --stale N` — open a local page batch over up to N pages with the oldest `as of` dates in Status and Open items.
 - `kb curate start --observation ID [--no-sync]` — open a batch with exactly one pending observation, without a byte budget.
 
-Use `--stale N` for a freshness sweep: `curate next` lists each page's dated
-section locators; re-check each fact and supersede or re-date it. Use
-`--observation ID` when Alex's request was recorded as an observation and
-should be handled in the same session. ID is a filename, stem, or
-`observations/pending/NAME.md`; archived observations and transcripts selected
-by triage are refused. `--stale`, `--observation`, `--pages`, and explicit
-filenames are mutually exclusive.
+Run `kb sync` before `--stale`; it does not synchronize, and `--no-sync` is a
+usage error. `next` shows current dates, so a superseded fact drops off the
+list. When `kb links ARTICLE --mentions` reports claims on pages outside the
+stale batch, note them and update them in a following `--pages` batch after
+finishing. Use `--observation ID` for a request recorded as an observation;
+ID is a filename, stem, or `observations/pending/NAME.md`. Archived
+observations and transcripts selected by triage are refused. These start modes
+are separate from `--pages` and explicit filenames.
 
 Use `kb curate status RUN` to inspect progress and publication state, and
 `kb curate next RUN [--query TEXT]` to read the next observation with related
