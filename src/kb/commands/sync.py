@@ -237,7 +237,8 @@ def _sync(
         _record_outcome(git_directory, now, "error", failures[0])
         return 1
     outcome = "held" if held_message is not None else ("dirty" if dirty else "ok")
-    _record_outcome(git_directory, now, outcome, held_message or commit_warning)
+    messages = [message for message in (held_message, commit_warning) if message is not None]
+    _record_outcome(git_directory, now, outcome, "; ".join(messages) or None)
     return 0
 
 

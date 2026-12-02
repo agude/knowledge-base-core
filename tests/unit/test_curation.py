@@ -381,17 +381,6 @@ def test_budgets_count_shown_bytes() -> None:
         replace(batch, schema_version=2)
 
 
-def test_retired_upstream_manifest_field_warns_and_is_ignored() -> None:
-    value = json.loads(curation.render_batch(make_batch(pending())))
-    value["last_upstream"] = "not-a-commit"
-
-    with pytest.warns(FutureWarning, match="last_upstream.*deprecated"):
-        loaded = curation.load_batch(json.dumps(value))
-
-    assert loaded.schema_version == 3
-    assert "last_upstream" not in curation.render_batch(loaded)
-
-
 @pytest.mark.parametrize("version", [5, 6])
 def test_unreleased_manifest_versions_are_not_supported(version: int) -> None:
     value = json.loads(curation.render_batch(make_batch(pending())))

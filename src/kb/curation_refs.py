@@ -32,8 +32,7 @@ def write(root: Path, run_id: str, *, base: str | None, upstream: str | None) ->
         name = refname(run_id, kind)
         if not curation.is_commit_id(commit):
             raise KbError(f"curate: invalid commit for {name}: {commit}")
-        available = git.run(root, "cat-file", "-e", f"{commit}^{{commit}}", optional_locks=False)
-        if available.returncode != 0:
+        if not git.commit_exists(root, commit):
             raise KbError(f"curate: commit is unavailable for {name}: {commit}")
         commands.append(f"update {name} {commit}")
     if commands:

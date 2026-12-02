@@ -485,16 +485,15 @@ def test_finish_without_origin_requires_no_push(git_kb: Kb) -> None:
     assert _batch_ref(git_kb, run, "base") is None
 
 
-@pytest.mark.parametrize("command", ["abandon", "drop"])
 def test_abandon_removes_an_untouched_batch_and_both_review_refs(
-    remote_git_kb: Kb, command: str
+    remote_git_kb: Kb,
 ) -> None:
     kb = remote_git_kb
     _seed_workflow_page(kb)
     run = _page_batch(kb, "knowledge/workflow.md")
     assert _batch_ref(kb, run, "upstream") == _origin_head(kb)
 
-    removed = kb("curate", command, run)
+    removed = kb("curate", "abandon", run)
 
     assert removed.returncode == 0, removed.stderr
     assert f"Abandoned batch {run}." in removed.stdout
@@ -1130,7 +1129,7 @@ def test_rewrite_detection_survives_a_fetch_by_another_command(
     assert _origin_head(kb) == rewritten
 
 
-@pytest.mark.parametrize("start_mode", ["pages", "no-sync"])
+@pytest.mark.parametrize("start_mode", ["pages", "no-sync", "sync"])
 def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
     remote_git_kb: Kb, start_mode: str
 ) -> None:
@@ -1153,12 +1152,17 @@ def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
     before = len(list((kb.content / "observations/batches").glob("*.json")))
     if start_mode == "pages":
         started = kb("curate", "start", "--pages", "knowledge/other.md")
-    else:
+    elif start_mode == "no-sync":
         started = kb("curate", "start", "--no-sync", "--max-bytes", "1000000")
+    else:
+        started = kb("curate", "start", "--max-bytes", "1000000")
 
     assert started.returncode == 1
     assert f"batch {run} is committed locally but unpublished" in started.stderr
     assert f"kb curate finish {run}" in started.stderr
+    assert "skipping integration" not in started.stderr
+    if start_mode == "sync":
+        assert "refusing to start" in started.stderr
     assert len(list((kb.content / "observations/batches").glob("*.json"))) == before
 
 
@@ -1526,6 +1530,13 @@ def test_open_batch_review_rebase_and_finish_preserves_the_hand_edit(remote_git_
     assert _batch_ref(kb, run, "upstream") == reviewed_sha
     conflict = (kb.content / "knowledge/workflow.md").read_text(encoding="utf-8")
     assert "<<<<<<<" in conflict, rebased.stderr
+
+    stopped = kb("curate", "finish", run)
+
+    assert stopped.returncode == 1
+    assert "a rebase is in progress" in stopped.stderr
+    assert "git rebase --continue" in stopped.stderr
+    assert "git rebase --abort" in stopped.stderr
     _resolve_rebase(kb, "knowledge/workflow.md", merged)
 
     repeated = kb("curate", "rebase", run, reviewed_sha)

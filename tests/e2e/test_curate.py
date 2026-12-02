@@ -143,6 +143,55 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
         _failure(invalid, "nonnegative ASCII decimal integer")
 
 
+def test_drop_requires_a_filename_and_help_shows_drop_usage(git_kb: Kb) -> None:
+    missing = git_kb("curate", "drop", "20261026T120000-deadbeef")
+    help_result = git_kb("curate", "drop", "--help")
+
+    assert missing.returncode == 1
+    assert missing.stderr == "Usage: kb curate drop RUN FILENAME --reason TEXT\n"
+    assert help_result.returncode == 0
+    assert help_result.stdout.startswith("Usage: kb curate drop RUN FILENAME --reason TEXT\n\n")
+
+
+@pytest.mark.parametrize("decision", ["complete", "defer", "drop"])
+def test_abandon_refuses_a_batch_with_a_recorded_member_decision(git_kb: Kb, decision: str) -> None:
+    filename = "selected.md"
+    pending = _pending(git_kb, filename)
+    pending.write_text(
+        "---\ntitle: Selected\ncreated: 2026-10-26\n---\n\nSelected observation.\n",
+        encoding="utf-8",
+    )
+    _commit(git_kb, f"observations/pending/{filename}")
+    started = git_kb("curate", "start", "--no-sync", "--max-bytes", "100000", filename)
+    assert started.returncode == 0, started.stderr
+    run = _run_id(started)
+
+    if decision == "complete":
+        recorded = git_kb(
+            "curate",
+            "complete",
+            run,
+            filename,
+            "--disposition",
+            "ephemeral",
+            "--reason",
+            "Not durable",
+        )
+    elif decision == "defer":
+        recorded = git_kb("curate", "defer", run, filename, "--reason", "Need more evidence")
+    else:
+        pending.write_text(pending.read_text(encoding="utf-8") + "Changed outside the batch.\n")
+        recorded = git_kb("curate", "drop", run, filename, "--reason", "Input changed")
+    assert recorded.returncode == 0, recorded.stderr
+
+    refused = git_kb("curate", "abandon", run)
+
+    assert refused.returncode == 1
+    assert "batch has recorded member decisions" in refused.stderr
+    assert f"kb curate finish {run}" in refused.stderr
+    assert (git_kb.content / "observations/batches" / f"{run}.json").is_file()
+
+
 def test_start_snapshots_date_ordered_inputs(git_kb: Kb) -> None:
     names = [path.name for path in (git_kb.content / "observations/pending").glob("*.md")]
     contents = {name: _pending(git_kb, name).read_bytes() for name in names}

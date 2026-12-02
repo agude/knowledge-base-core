@@ -98,9 +98,7 @@ DEFER_SPEC = Spec(
 )
 DROP_SPEC = Spec(
     usage="curate drop RUN FILENAME --reason TEXT",
-    summary=(
-        "Drop a pending member whose input is missing or changed, or abandon an untouched batch."
-    ),
+    summary="Drop a pending member whose input is missing or changed.",
     valued=frozenset({"--reason"}),
 )
 ABANDON_SPEC = Spec(
@@ -173,8 +171,6 @@ def run(words: Sequence[str]) -> int:
     if command == "defer":
         return _defer_command(arguments)
     if command == "drop":
-        if len(arguments) == 1:
-            return _abandon_command(arguments)
         return _drop_command(arguments)
     if command == "abandon":
         return _abandon_command(arguments)
@@ -395,6 +391,11 @@ def _abandon_command(words: Sequence[str]) -> int:
             if _committed_batch(root, batch) is not None:
                 raise KbError(
                     f"{WHO}: batch is committed; publish it with kb curate finish {batch.id}"
+                )
+            if any(member.status != "pending" for member in batch.members):
+                raise KbError(
+                    f"{WHO}: batch has recorded member decisions; settle remaining members and "
+                    f"finish it with kb curate finish {batch.id}"
                 )
             _require_index_clean(root)
             manifest = f"{BATCHES}/{batch.id}.json"
@@ -637,7 +638,7 @@ def _synchronize(root: Path, git_directory: Path) -> None:
     if unpublished is not None:
         raise KbError(
             f"{WHO}: no batch created; batch {unpublished} is committed locally but unpublished; "
-            f"skipping integration; run: kb curate finish {unpublished}"
+            f"refusing to start; run: kb curate finish {unpublished}"
         )
     result = remote.integrate(root, status, push=True)
     if result.errors:
@@ -954,6 +955,11 @@ def _finish(
             raise KbError(f"{WHO}: archive is interrupted for {member.filename}; resume: {resume}")
     if not curation.is_settled(batch):
         raise KbError(f"{WHO}: batch has pending work; run: kb curate status {batch.id}")
+    if _rebase_in_progress(root):
+        raise KbError(
+            f"{WHO}: a rebase is in progress; resolve conflicts, then run git rebase --continue, "
+            "or run git rebase --abort"
+        )
     branch = _branch(root)
     if branch is None:
         raise KbError(f"{WHO}: HEAD is detached; check out a branch before finishing")
@@ -1026,10 +1032,10 @@ def _finish(
         return 0
     if fetch_error is not None:
         return _defer_publication(commit, batch.id, fetch_error, new_commit=True)
-    if remote_status is not None:
-        # The checked snapshot predates this publication commit. Account for the new
-        # commit without fetching again and opening a window before the guarded rebase.
-        remote_status = dataclasses.replace(remote_status, ahead=remote_status.ahead + 1)
+    assert remote_status is not None
+    # The checked snapshot predates this publication commit. Account for the new
+    # commit without fetching again and opening a window before the guarded rebase.
+    remote_status = dataclasses.replace(remote_status, ahead=remote_status.ahead + 1)
     return _publish(root, commit, branch, run_ids, new_commit=True, remote_status=remote_status)
 
 
@@ -1190,7 +1196,7 @@ def _publication_message(
 
 def _require_commit_id(root: Path, commit_id: str) -> None:
     """Require the curator-supplied full commit ID to name a commit in this repository."""
-    if not curate_conflicts.commit_exists(root, commit_id):
+    if not git.commit_exists(root, commit_id):
         raise KbError(f"{WHO}: reviewed commit is unavailable: {commit_id}")
 
 
@@ -1285,13 +1291,11 @@ def _resume_publication(
 ) -> int:
     """Publish a batch commit that already exists, without making another commit."""
     if not no_push:
+        assert remote_status is not None
         return _publish(root, commit, branch, run_ids, remote_status=remote_status)
     if _is_published(root, commit, branch):
         curation_refs.delete(root, run_ids[0])
         sys.stdout.write(f"Already published: {commit}\n")
-    elif not _has_origin(root):
-        curation_refs.delete(root, run_ids[0])
-        sys.stdout.write(f"Published locally: {commit}\n")
     else:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
     return 0
@@ -1316,7 +1320,7 @@ def _publish(
     run_ids: tuple[str, ...],
     *,
     new_commit: bool = False,
-    remote_status: remote.RemoteStatus | None = None,
+    remote_status: remote.RemoteStatus,
 ) -> int:
     """Rebase and push a checked remote snapshot, then report whether origin has the commit.
 
@@ -1334,8 +1338,6 @@ def _publish(
             curation_refs.delete(root, run_id)
         sys.stdout.write(f"Already published: {commit}\n")
         return 0
-    if remote_status is None:
-        raise KbError(f"{WHO}: missing checked upstream status; run finish again")
 
     def record_rebase(upstream: str) -> None:
         for run_id in run_ids:
@@ -1610,12 +1612,12 @@ def _committed_batch(root: Path, batch: curation.Batch) -> str | None:
     """
     relative = f"{BATCHES}/{batch.id}.json"
     revision = "HEAD"
-    if batch.base_commit is not None:
-        available = git.run(
-            root, "cat-file", "-e", f"{batch.base_commit}^{{commit}}", optional_locks=False
-        )
-        if available.returncode == 0 and _is_ancestor(root, batch.base_commit, "HEAD"):
-            revision = f"{batch.base_commit}..HEAD"
+    if (
+        batch.base_commit is not None
+        and git.commit_exists(root, batch.base_commit)
+        and _is_ancestor(root, batch.base_commit, "HEAD")
+    ):
+        revision = f"{batch.base_commit}..HEAD"
     result = git.run(
         root,
         "log",
@@ -2555,9 +2557,9 @@ def check_existing_batches(root: Path) -> None:
 
 
 def doctor_findings(root: Path) -> tuple[str, ...]:
-    """Read-only findings for doctor: unsettled and unpublished batches, and malformed manifests.
+    """Read-only findings for doctor: batch state, retained refs, and malformed manifests.
 
-    Each finding names its batch and the command that settles it. Nothing is written.
+    Batch findings name the command that settles or publishes them. Nothing is written.
     """
     directory = _fixed_directory(root, BATCHES, create=False, optional=True)
     findings: list[str] = []
@@ -2567,10 +2569,13 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
         else sorted(directory.iterdir(), key=lambda candidate: candidate.name)
     )
     manifests = {path.stem for path in paths if path.suffix == ".json"}
+    ref_names: tuple[str, ...] = ()
     if git.run(root, "rev-parse", "--git-dir", optional_locks=False).returncode == 0:
+        ref_names = curation_refs.refs(root)
+        manifests = _worktree_manifest_ids(root)
         findings.extend(
             f"orphaned curation ref {name}; batch manifest is missing"
-            for name in curation_refs.refs(root)
+            for name in ref_names
             if _ref_batch_id(name) not in manifests
         )
     for path in paths:
@@ -2587,8 +2592,39 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
                     f"batch {batch.id} has unsettled work; run: kb curate status {batch.id}"
                 )
             else:
+                commit = _committed_batch(root, batch)
+                batch_refs = [name for name in ref_names if _ref_batch_id(name) == batch.id]
+                if commit is not None and batch_refs:
+                    findings.append(
+                        f"batch {batch.id} has curation refs {', '.join(batch_refs)}; run: "
+                        f"kb curate finish {batch.id}"
+                    )
                 findings.extend(_settled_finding(root, batch))
     return tuple(findings)
+
+
+def _worktree_manifest_ids(root: Path) -> set[str]:
+    """Find batch manifests in every linked worktree before calling a ref orphaned."""
+    result = git.run(root, "worktree", "list", "--porcelain", optional_locks=False)
+    if result.returncode != 0:
+        detail = result.stderr.rstrip("\n")
+        raise KbError("curate: cannot list worktrees" + (f": {detail}" if detail else ""))
+    worktrees = [
+        Path(line.removeprefix("worktree "))
+        for line in result.stdout.splitlines()
+        if line.startswith("worktree ")
+    ]
+    manifests: set[str] = set()
+    for worktree in worktrees:
+        directory = _fixed_directory(worktree, BATCHES, create=False, optional=True)
+        if directory is None:
+            continue
+        manifests.update(
+            path.stem
+            for path in directory.iterdir()
+            if path.suffix == ".json" and not path.is_symlink() and path.is_file()
+        )
+    return manifests
 
 
 def _ref_batch_id(name: str) -> str | None:

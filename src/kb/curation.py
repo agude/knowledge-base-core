@@ -3,7 +3,6 @@
 import hashlib
 import json
 import re
-import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -301,13 +300,6 @@ def load_batch(text: str) -> Batch:
         fields = _PAGE_FIELDS
         if "questions" in value:
             fields = (*fields, "questions")
-    if version in {3, 4} and "last_upstream" in value:
-        warnings.warn(
-            "batch manifest field 'last_upstream' is deprecated and ignored",
-            FutureWarning,
-            stacklevel=2,
-        )
-        fields = (*fields, "last_upstream")
     _exact_fields(value, fields, "batch")
     members_value = value["members"]
     if not isinstance(members_value, list):

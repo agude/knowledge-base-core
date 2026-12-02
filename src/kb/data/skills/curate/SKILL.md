@@ -156,9 +156,12 @@ stores that state in `refs/kb/curate/RUN/upstream` and
 updates both refs together when both commits are available. Observation
 manifests use schema version 3. Page manifests use version 4. Refs keep their
 commits alive until publication or abandonment.
-`kb curate abandon RUN` (also `kb curate drop RUN`) removes an
-untouched open batch; it refuses if files other than the manifest changed.
-Dropping a member with `drop RUN FILENAME --reason TEXT` keeps the batch open.
+`kb curate abandon RUN` removes an uncommitted batch only when the index is
+clean, every observation member is still pending, and the manifest is the only
+dirty worktree path. It refuses if any member has a recorded completion
+(including an interrupted completion), defer, or drop decision; finish that
+batch instead. `drop` always
+requires `RUN FILENAME --reason TEXT` and keeps the batch open.
 
 Harvest skips Codex auto-approval reviewer sessions.
 
@@ -331,10 +334,13 @@ is needed and the input is unchanged. Use `drop` only when another writer
 removed or changed the selected input; explain what happened. Defer and drop
 reasons and completion destinations are checked for possible secrets.
 
-An untouched batch can be abandoned with `kb curate abandon RUN` or
-`kb curate drop RUN`. The command removes its manifest and local review refs;
-it refuses when page or observation files changed. Dropping one member does
-not abandon the batch or remove its review refs.
+An untouched batch can be abandoned with `kb curate abandon RUN`. The command
+removes its manifest and local review refs only when the index is clean, every
+observation member is still pending, and the manifest is the only dirty
+worktree path. A batch with a
+recorded member decision must be finished after its remaining members are
+settled. `kb curate drop RUN FILENAME --reason TEXT` drops one changed or
+missing input and does not abandon the batch or remove its review refs.
 
 Resolve an open question with `kb resolve QUESTION --answer TEXT
 --destination LOCATOR` when evidence supports an answer, or use `--obsolete`
@@ -410,8 +416,12 @@ later `finish` checks upstream changes before publishing the local commit.
 Without origin, `finish --no-push` is publication and there are no unpublished
 batches. A failed fetch still checks local commits, then leaves the batch commit
 unpublished. `kb sync` records a held outcome and does not integrate while a
-batch commit is unpublished; `kb doctor` names that batch. Every `kb curate
-start` mode refuses and prints `run: kb curate finish RUN`. Repeat
+batch commit is unpublished; `kb doctor` names that batch and points to
+`kb curate finish RUN`. Doctor uses the same finish hint for a held sync. It
+also names curation refs retained by a committed
+batch; finish checks publication and clears those refs when the batch is
+published. A ref is orphaned only when no linked worktree has its manifest.
+Every `kb curate start` mode refuses and prints `run: kb curate finish RUN`. Repeat
 `kb curate finish RUN` when the remote is reachable; it checks upstream changes
 before rebasing. If publication fails after the local commit, resolve the reported cause and repeat
 `kb curate finish RUN`; it checks again and resumes the existing commit without

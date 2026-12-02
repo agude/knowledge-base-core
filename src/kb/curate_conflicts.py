@@ -70,7 +70,7 @@ def refuse_overlaps(
         local_changes
         and creation_base is not None
         and creation_base != base_commit
-        and commit_exists(root, creation_base)
+        and git.commit_exists(root, creation_base)
     ):
         # Rebasing also replays local commits that were already in the batch's starting tree.
         since_creation = _page_paths(_changes(root, creation_base, local_ranges[-1][1]))
@@ -249,14 +249,8 @@ def _ranges(
 
 
 def _require_commit(root: Path, revision: str) -> None:
-    if not commit_exists(root, revision):
+    if not git.commit_exists(root, revision):
         raise KbError(f"curate: base_commit {revision} is unavailable; cannot check changes")
-
-
-def commit_exists(root: Path, revision: str) -> bool:
-    """Whether a full revision resolves to a commit object."""
-    result = git.run(root, "cat-file", "-e", f"{revision}^{{commit}}", optional_locks=False)
-    return result.returncode == 0
 
 
 def commit_parent(root: Path, commit: str) -> str:
@@ -341,10 +335,11 @@ def direct_overlaps(
         renamed_pages = _page_paths((change,))
         if overlaps & renamed_pages:
             overlaps.update(renamed_pages)
+    # A worktree move can arrive as separate add/delete changes when Git cannot infer a rename.
     for changes in (batch_changes, other_changes):
         deleted = {change.path for change in changes if change.status == "D"}
         added = {change.path for change in changes if change.status == "A"}
-        if overlaps & deleted & batch_pages:
+        if overlaps & deleted:
             overlaps.update(added)
     return overlaps
 

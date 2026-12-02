@@ -151,3 +151,22 @@ def test_direct_file_contexts_do_not_list_all_markdown_files(
     assert calls == 1
     assert path_resolver.canonical_area("knowledge/infra") == "knowledge/infra"
     assert calls == 1
+
+
+def test_directory_context_checks_only_and_caches_its_subtree(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    original = snapshot.Worktree.markdown_files
+
+    def record_listing(content: snapshot.Worktree, under: str = "knowledge") -> list[str]:
+        calls.append(under)
+        return original(content, under)
+
+    monkeypatch.setattr(snapshot.Worktree, "markdown_files", record_listing)
+    path_resolver = resolver(root)
+
+    assert path_resolver.canonical_area("knowledge/infra") == "knowledge/infra"
+    assert path_resolver.canonical_area("knowledge/infra") == "knowledge/infra"
+
+    assert calls == ["knowledge/infra"]

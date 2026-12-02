@@ -311,9 +311,9 @@ def test_doctor_warns_when_sync_is_held_by_an_unpublished_batch(remote_git_kb: K
     checked, lines = doctor(kb, env)
     assert checked == 0
     assert any(f"WARN sync: last run ended held: batch {run}" in line for line in lines)
-    assert any(
-        f"WARN curation: batch {run} is committed but not published" in line for line in lines
-    )
+    assert any(f"fix: run kb curate finish {run}" in line for line in lines)
+    curation_warning = next(line for line in lines if f"WARN curation: batch {run}" in line)
+    assert f"kb curate finish {run}" in curation_warning
 
 
 def test_doctor_reports_a_curation_ref_without_a_manifest(remote_git_kb: Kb) -> None:
@@ -329,3 +329,64 @@ def test_doctor_reports_a_curation_ref_without_a_manifest(remote_git_kb: Kb) -> 
         f"WARN curation: orphaned curation ref refs/kb/curate/{run}/upstream" in line
         for line in lines
     )
+
+
+def test_doctor_does_not_call_a_batch_in_another_worktree_orphaned(
+    remote_git_kb: Kb,
+) -> None:
+    kb = remote_git_kb
+    env = configured(kb)
+    page = kb.content / "knowledge/workflow.md"
+    page.write_text(
+        "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n# Workflow\n\nOriginal.\n",
+        encoding="utf-8",
+    )
+    run_git(kb.content, "add", "--", "knowledge/workflow.md")
+    run_git(kb.content, "commit", "-q", "-m", "Add workflow page")
+    run_git(kb.content, "push", "-q", "origin", "main")
+    started = kb("curate", "start", "--pages", "knowledge/workflow.md")
+    assert started.returncode == 0, started.stderr
+    run = started.stdout.splitlines()[0].removeprefix("Created batch: ")
+    second = kb.home / "second-worktree"
+    run_git(kb.content, "worktree", "add", "-q", "-b", "side", str(second), "HEAD")
+
+    checked, lines = doctor(kb, {**env, "KB_CONTENT": str(second)})
+
+    assert checked == 0
+    assert not any(f"orphaned curation ref refs/kb/curate/{run}/" in line for line in lines)
+
+
+def test_doctor_names_refs_left_after_a_plain_push_and_finish_clears_them(
+    remote_git_kb: Kb,
+) -> None:
+    kb = remote_git_kb
+    env = configured(kb)
+    page = kb.content / "knowledge/workflow.md"
+    page.write_text(
+        "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n# Workflow\n\nOriginal.\n",
+        encoding="utf-8",
+    )
+    run_git(kb.content, "add", "--", "knowledge/workflow.md")
+    run_git(kb.content, "commit", "-q", "-m", "Add workflow page")
+    run_git(kb.content, "push", "-q", "origin", "main")
+    started = kb("curate", "start", "--pages", "knowledge/workflow.md")
+    assert started.returncode == 0, started.stderr
+    run = started.stdout.splitlines()[0].removeprefix("Created batch: ")
+    page.write_text(page.read_text(encoding="utf-8") + "\nBatch change.\n", encoding="utf-8")
+    committed = kb("curate", "finish", run, "--no-push")
+    assert committed.returncode == 0, committed.stderr
+    run_git(kb.content, "push", "-q", "origin", "main")
+
+    checked, lines = doctor(kb, env)
+
+    assert checked == 0
+    ref_warning = next(line for line in lines if f"batch {run} has curation refs" in line)
+    assert f"refs/kb/curate/{run}/base" in ref_warning
+    assert f"refs/kb/curate/{run}/upstream" in ref_warning
+    assert f"kb curate finish {run}" in ref_warning
+
+    finished = kb("curate", "finish", run)
+
+    assert finished.returncode == 0, finished.stderr
+    remaining = run_git(kb.content, "for-each-ref", "--format=%(refname)", f"refs/kb/curate/{run}")
+    assert remaining == ""

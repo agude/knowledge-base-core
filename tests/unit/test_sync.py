@@ -270,6 +270,23 @@ def test_sync_without_harvesting_runs_recovery_and_syncs_remote(
     assert "Already in sync" in capsys.readouterr().out
 
 
+def test_held_sync_keeps_the_harvest_commit_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_repo(tmp_path / "content")
+    run = "20261026T120000-deadbeef"
+    held = f"batch {run} is committed locally but unpublished"
+    warning = "committed, but Git reported an error: reported failure"
+    monkeypatch.setattr(sync, "_integrate", lambda *_args: (False, [], warning, held))
+
+    assert sync._sync(root, root / ".git", {}, "test-host", NOW, None, False) == 0
+
+    state = sync_state.read(root / ".git")
+    assert state is not None
+    assert state.last_outcome == "held"
+    assert state.message == f"{held}; {warning}"
+
+
 def test_sync_reports_dirty_paths_and_recovery_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

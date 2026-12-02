@@ -155,7 +155,7 @@ def test_open_question_context_paths_must_resolve(
         assert any(expected in finding.message for finding in findings)
 
 
-def test_question_validation_lists_markdown_once_for_many_questions(
+def test_question_validation_lists_only_each_context_subtree_for_many_questions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "content"
@@ -168,11 +168,14 @@ def test_question_validation_lists_markdown_once_for_many_questions(
         )
     original = corpus.markdown_files
     all_markdown_calls = 0
+    context_subtrees: list[str] = []
 
     def count_all_markdown(repository: Path, under: str) -> list[str]:
         nonlocal all_markdown_calls
         if under == ".":
             all_markdown_calls += 1
+        elif under.startswith("knowledge/"):
+            context_subtrees.append(under)
         return original(repository, under)
 
     monkeypatch.setattr(corpus, "markdown_files", count_all_markdown)
@@ -180,7 +183,12 @@ def test_question_validation_lists_markdown_once_for_many_questions(
     findings = lint.question_findings(root, content=snapshot.Worktree(root))
     assert len(findings) == 25
     assert all("question context does not resolve" in item.message for item in findings)
-    assert all_markdown_calls == 1
+    assert all_markdown_calls == 0
+    assert context_subtrees == [
+        "knowledge/home/missing.md",
+        "knowledge/knowledge/home/missing.md",
+        "knowledge/home",
+    ]
 
 
 def test_conflict_claim_symlink_must_resolve_within_sources(tmp_path: Path) -> None:

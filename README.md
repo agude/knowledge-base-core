@@ -690,10 +690,13 @@ batch, it commits the changes to the named pages, new pages, files updated by
 If no pages changed, it deletes the local manifest and closes the batch
 without a commit or push.
 Every start mode refuses while another batch commit is unpublished and names
-the required `kb curate finish RUN` command. An untouched open batch can be
-removed with `kb curate abandon RUN` (or `kb curate drop RUN`); the command
-refuses if page or observation files have changed. `drop RUN FILENAME
---reason TEXT` still drops one pending observation and keeps the batch open.
+the required `kb curate finish RUN` command. `kb curate abandon RUN` removes an
+uncommitted batch only when the index is clean, every observation member is
+still pending, and the manifest is the only dirty worktree path. If any member
+has a recorded completion (including an interrupted completion), defer, or
+drop decision, settle the remaining members and finish the batch.
+`kb curate drop` always requires `RUN FILENAME --reason TEXT`; it drops one
+pending observation and keeps the batch open.
 It pushes when `origin` is configured, unless you pass `--no-push`. Page batch
 manifests use schema version 4 and record the scope and title. The commit
 message lists the scope and changed pages.
@@ -906,8 +909,9 @@ published later. Without origin, `finish --no-push` is publication and there
 are no unpublished batches. A failed fetch still checks local commits, then
 leaves the publication commit unpublished. `kb sync` records a held outcome and
 does not integrate while a batch commit is unpublished; `kb doctor` names that
-batch. Every `kb curate start` mode refuses and prints `run: kb curate finish
-RUN`. Repeat finish after connectivity returns; it checks upstream changes
+batch and points to `kb curate finish RUN`. Every `kb curate start` mode refuses
+and prints `run: kb curate finish RUN`. Repeat finish after connectivity
+returns; it checks upstream changes
 before any rebase. Finish fetches before making a new publication commit, so an
 overlap leaves an open, uncommitted batch.
 
@@ -1299,12 +1303,13 @@ pull and push for a later run.
 
 A regular `kb sync` also records its outcome in `<git dir>/kb/sync-state.json`,
 in the common Git directory, where Git never commits it. The record names the
-run's outcome (`ok`, `dirty`, or `error`), the time of the last successful
-exchange with `origin`, and the first line of any failure, or of a warning that
-a commit succeeded although Git reported an error, unredacted. That line may
-contain a local path. The record stays in the common Git directory and is never
-committed. `kb sync --status` and `kb sync --dry-run` write nothing.
-`kb doctor` reads this record.
+run's outcome (`ok`, `dirty`, `held`, or `error`), the time of the last
+successful exchange with `origin`, and the first diagnostic line. A held run
+records the unpublished batch and preserves any harvest commit warning. Other
+messages may contain a local path. The record stays in the common Git
+directory and is never committed. `kb sync --status` and `kb sync --dry-run`
+write nothing.
+`kb doctor` reads this record and points a held run to `kb curate finish RUN`.
 
 #### Install the user timer
 
@@ -1435,7 +1440,10 @@ units in `~/.config/systemd/user/`, as the install section below describes.
 
 `kb doctor` prints one line per check, `PASS`, `WARN`, or `FAIL`, with the
 check's name and message. Each `WARN` or `FAIL` line is followed by a `fix:`
-line. Doctor exits 1 when a check fails. It only reads: it takes no lock, sets
+line. The curation check names refs retained by a committed batch and points
+to `kb curate finish RUN`; it calls a ref orphaned only when no linked worktree
+has that batch's manifest. Doctor exits 1 when a check fails. It only reads: it
+takes no lock, sets
 `GIT_OPTIONAL_LOCKS=0`, never fetches, and writes no file. A check that cannot
 gather its facts reports why, and the other checks still run.
 
@@ -1446,8 +1454,8 @@ gather its facts reports why, and the other checks still run.
 | `content` | a Git repository on a branch, with `origin`, a clean tree, and level with the last fetched `origin` | the tree is dirty, or the branch is ahead or behind | it is not a repository, HEAD is detached, or there is no `origin` |
 | `gitattributes` | `* text=auto eol=lf` is in effect | the attributes differ | |
 | `hook` | kb installed it, and its `kb` runs `--version` | | the hook is absent or foreign, or its `kb` is missing |
-| `curation` | no unsettled batch | a batch is unsettled, or committed but not published | |
-| `sync` | the last exchange was within 60 minutes | the last run ended `dirty` or `error`, or the exchange is older | there is no record |
+| `curation` | no unsettled batch or leftover refs | a batch is unsettled, committed but not published, has refs to clear, or has an orphaned ref | |
+| `sync` | the last exchange was within 60 minutes | the last run ended `dirty`, `held`, or `error`, or the exchange is older | there is no record |
 | `cache` | the token cache matches the evidence files or caching is disabled | the cache is missing or stale | |
 | `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the Windows task is missing or disabled, or the platform is not checked | |
 | `capture` | `harvest_since` is set, the transcript roots are readable, and no ready transcript is older than 20 days | capture is disabled, a root is unreadable, or old ready transcripts exist | |

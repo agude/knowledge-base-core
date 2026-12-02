@@ -24,6 +24,12 @@ def run(
     )
 
 
+def commit_exists(root: Path, revision: str) -> bool:
+    """Whether a revision resolves to a commit object in this repository."""
+    result = run(root, "cat-file", "-e", f"{revision}^{{commit}}", optional_locks=False)
+    return result.returncode == 0
+
+
 def run_bytes(
     root: Path,
     *words: str,

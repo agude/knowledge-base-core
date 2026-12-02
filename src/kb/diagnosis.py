@@ -25,6 +25,9 @@ PATTERN = re.compile(r"pattern\s*=\s*\[([^\]]*)\]")
 DECISION = re.compile(r'decision\s*=\s*"(\w+)"')
 QUOTED = re.compile(r'"([^"]*)"')
 CONFIG_FIX = "set content to an existing content repository, with kb setup --content PATH"
+HELD_BATCH = re.compile(
+    r"^batch ([0-9]{8}T[0-9]{6}-[0-9a-f]{8}) is committed locally but unpublished(?:;|$)"
+)
 
 
 @dataclass(frozen=True)
@@ -130,7 +133,12 @@ def sync_check(state: SyncState | None, problem: str | None, now: datetime) -> C
         return Check("sync", "fail", "No record", "run kb sync")
     if state.last_outcome != "ok":
         detail = f": {state.message}" if state.message else ""
-        return Check("sync", "warn", f"last run ended {state.last_outcome}{detail}", "run kb sync")
+        fix = "run kb sync"
+        if state.last_outcome == "held" and state.message is not None:
+            match = HELD_BATCH.match(state.message)
+            if match is not None:
+                fix = f"run kb curate finish {match.group(1)}"
+        return Check("sync", "warn", f"last run ended {state.last_outcome}{detail}", fix)
     if state.message:
         return Check(
             "sync", "warn", f"last run ended ok with a warning: {state.message}", "run kb sync"

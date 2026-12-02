@@ -77,7 +77,7 @@ def test_linked_targets_uses_markdown_links(name: str, body: str, expected: set[
             {"knowledge/old.md", "knowledge/new.md"},
         ),
         (
-            "batch add and delete pair only through a batch page deletion",
+            "batch add and delete pair when the deleted path overlaps",
             (
                 publish.Change("A", "knowledge/new.md"),
                 publish.Change("D", "knowledge/old.md"),
@@ -92,7 +92,7 @@ def test_linked_targets_uses_markdown_links(name: str, body: str, expected: set[
             {"knowledge/old.md", "knowledge/new.md"},
         ),
         (
-            "upstream add and delete pair when the deleted path is in the batch",
+            "upstream add and delete pair when the deleted path overlaps",
             (publish.Change("M", "knowledge/old.md"),),
             (
                 publish.Change("A", "knowledge/new.md"),

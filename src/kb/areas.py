@@ -26,10 +26,11 @@ class PathResolver:
 
     def __init__(self, content: ContentPaths) -> None:
         self.content = content
+        self._directory_has_markdown: dict[str, bool] = {}
 
     @cached_property
     def markdown(self) -> frozenset[str]:
-        """All Markdown paths, loaded only when basename or directory matching needs them."""
+        """All Markdown paths, loaded only when basename matching needs them."""
         return frozenset(self.content.markdown_files("."))
 
     def canonical_area(self, value: str | None) -> str | None:
@@ -56,10 +57,8 @@ class PathResolver:
         path = self._resolve_context_path(normalized)
         if path is None:
             matches = self._area_basename_matches(normalized)
-            if matches:
-                if len(matches) > 1:
-                    raise corpus.ambiguous_path_error(value, matches, who)
-                return matches[0]
+            if len(matches) > 1:
+                raise corpus.ambiguous_path_error(value, matches, who)
             return _literal_area(normalized)
         if not is_area_path(path):
             raise KbError(f"{who}: context must be under knowledge/ or sources/")
@@ -84,7 +83,7 @@ class PathResolver:
                 continue
             if resolved in AREAS or self.content.is_file(resolved):
                 return resolved
-            if any(path.startswith(resolved.rstrip("/") + "/") for path in self.markdown):
+            if self._has_markdown_files(resolved):
                 return resolved
         if "/" not in normalized:
             matches = [
@@ -109,8 +108,7 @@ class PathResolver:
             return False
         if resolved in AREAS or self.content.is_file(resolved):
             return True
-        prefix = resolved.rstrip("/") + "/"
-        return any(path.startswith(prefix) for path in self.markdown)
+        return self._has_markdown_files(resolved)
 
     def nearest_area(self, value: str | None) -> str | None:
         """Find the nearest indexed parent area for a missing context."""
@@ -123,10 +121,15 @@ class PathResolver:
             candidate = "/".join(parts)
             if candidate in AREAS or self.content.is_file(candidate):
                 return candidate
-            prefix = candidate.rstrip("/") + "/"
-            if any(path.startswith(prefix) for path in self.markdown):
+            if self._has_markdown_files(candidate):
                 return candidate
         return None
+
+    def _has_markdown_files(self, directory: str) -> bool:
+        """Check one directory through its own subtree and reuse that result."""
+        if directory not in self._directory_has_markdown:
+            self._directory_has_markdown[directory] = bool(self.content.markdown_files(directory))
+        return self._directory_has_markdown[directory]
 
     def canonical_file(
         self,

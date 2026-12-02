@@ -1,8 +1,9 @@
 """The outcome of the last regular `kb sync`, kept in the common Git directory.
 
 `kb sync` replaces <git dir>/kb/sync-state.json while it holds the writer lock. Git never
-commits the file. The message is the first line of the failure that sync printed, so it can
-contain a path that Git or the operating system reported.
+commits the file. The message is the first diagnostic line, so it can contain a path that Git or
+the operating system reported. A held outcome can include both its batch and a harvest commit
+warning separated by a semicolon.
 """
 
 import json
