@@ -4,6 +4,7 @@ import importlib
 import re
 import shlex
 from importlib import resources
+from pathlib import Path
 
 import pytest
 
@@ -64,6 +65,7 @@ def command_examples(text: str) -> list[str]:
         " ".join(match.group(1).split())
         for match in INLINE_CODE.finditer(text)
         if match.group(1).strip().startswith("kb ")
+        and not match.group(1).strip().startswith("kb propose")
     )
     return commands
 
@@ -71,6 +73,9 @@ def command_examples(text: str) -> list[str]:
 def _nested_specs(root_name: str, module: object) -> dict[str, args.Spec]:
     """Map a dispatcher's subcommand words to their argument specs."""
     values = list(vars(module).values())
+    if root_name == "curate":
+        triage = importlib.import_module("kb.commands.curate_triage")
+        values.append(triage.SPEC)
     if root_name == "edit":
         page = importlib.import_module("kb.commands.page")
         values.extend((page.META_SPEC, page.EXTRACT_SPEC, page.MERGE_SPEC))
@@ -114,6 +119,53 @@ def _check_command(command_line: str) -> None:
         args.parse(spec, normalized)
     except KbError as error:
         pytest.fail(f"{command_line!r} does not match the CLI spec: {error}")
+
+
+def _command_shape_errors(command_line: str) -> list[str]:
+    """Check required and mutually exclusive options documented for a command."""
+    words = shlex.split(command_line)
+    if len(words) < 3 or words[0] != "kb":
+        return []
+
+    root = words[1]
+    subcommand = words[2] if root in {"curate", "edit"} else ""
+    options = {word for word in words if word.startswith("--")}
+    errors = []
+
+    if root == "curate" and subcommand == "start":
+        has_pages = "--pages" in options
+        has_budget = "--max-bytes" in options
+        if has_pages == has_budget:
+            errors.append("start needs exactly one of --pages and --max-bytes")
+        if has_pages and "--no-sync" in options:
+            errors.append("--no-sync is only valid with --max-bytes")
+    elif root == "curate" and subcommand == "complete":
+        if "--disposition" not in options:
+            errors.append("complete requires --disposition")
+    elif root == "edit" and subcommand == "supersede":
+        missing = {"--text", "--history", "--cite"} - options
+        if missing:
+            errors.append(f"supersede is missing {', '.join(sorted(missing))}")
+    elif root == "edit" and subcommand in {"insert", "move"}:
+        placements = options & {"--after", "--before"}
+        if len(placements) != 1:
+            errors.append(f"{subcommand} needs exactly one of --after and --before")
+    elif root == "edit" and subcommand == "extract" and "--to" not in options:
+        errors.append("extract requires --to")
+    elif root == "resolve":
+        if "--answer" not in options:
+            errors.append("resolve requires --answer")
+        if ("--destination" in options) == ("--obsolete" in options):
+            errors.append("resolve needs exactly one of --destination and --obsolete")
+    elif root == "gap" and "--context" not in options:
+        errors.append("gap requires --context")
+
+    return errors
+
+
+def _skill_command_lines(text: str) -> list[str]:
+    """Return command forms listed as skill bullets."""
+    return re.findall(r"(?m)^- `(kb [^`\n]+)` —", text)
 
 
 def registered_options() -> set[str]:
@@ -169,6 +221,50 @@ def test_documented_commands_match_registered_cli_specs(name: str) -> None:
         _check_command(command)
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            "kb edit supersede ARTICLE#1 --text NEW_TEXT --cite LABEL=TARGET",
+            "supersede is missing --history",
+        ),
+        (
+            "kb curate start --pages ARTICLE --max-bytes 100",
+            "start needs exactly one of --pages and --max-bytes",
+        ),
+        ("kb curate complete RUN FILE", "complete requires --disposition"),
+    ],
+)
+def test_command_shape_check_catches_missing_and_conflicting_options(
+    command: str, expected: str
+) -> None:
+    assert expected in _command_shape_errors(command)
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_documented_command_forms_have_required_and_exclusive_options(name: str) -> None:
+    for command in _skill_command_lines(skill_text(name)):
+        errors = _command_shape_errors(command)
+        assert not errors, f"{command!r} has invalid syntax: {errors}"
+
+
+@pytest.mark.parametrize(
+    ("root", "module_name"),
+    [
+        ("curate", "kb.commands.curate"),
+        ("edit", "kb.commands.edit"),
+    ],
+)
+def test_every_curate_and_edit_help_command_is_mentioned(root: str, module_name: str) -> None:
+    module = importlib.import_module(module_name)
+    match = re.search(r"\{([^}]+)\}", module.SPEC.usage)
+    assert match is not None
+
+    text = skill_text("curate")
+    for subcommand in match.group(1).split(","):
+        assert f"`kb {root} {subcommand}" in text
+
+
 @pytest.mark.parametrize("name", DOCUMENTS)
 def test_documented_options_are_registered(name: str) -> None:
     assert kb_options(document_text(name)) <= registered_options()
@@ -215,61 +311,31 @@ def test_documents_do_not_teach_retired_rules(name: str, pattern: str) -> None:
 
 
 RULE_OWNERS = (
-    (
-        "knowledge-base",
-        "The KB is a wiki for Alex and agents. Give each project, system or device, person, organization, place, or recurring topic its own page when two or more pages reference it or when it has changing state. Otherwise, keep it in a section of its parent page.",
-    ),
-    ("knowledge-base", "Summarize an entity in one sentence of context and a link to its page."),
-    ("knowledge-base", "Give each mutable fact exactly one home."),
-    ("knowledge-base", "Write `as of YYYY-MM-DD` beside facts that change"),
-    ("knowledge-base", "Do not record counts or other facts that decay silently."),
-    ("curate", "Project and system pages have a lead followed by these sections"),
-    (
-        "curate",
-        "`## Status`, `## Open items`, `## Decisions`, `## History`, and `## Related`. Keep `## Related` last.",
-    ),
-    (
-        "curate",
-        "Replace Status and Open items with `kb edit supersede` when their values change; it moves the superseded value to History as a dated, cited entry.",
-    ),
-    ("curate", "Cite each Decisions and History entry and each fact with an `as of` date"),
-    ("curate", "Date each top-level Decisions and History entry."),
-    ("curate", "A Markdown link to a `sources/` record, relative to the article"),
-    (
-        "curate",
-        "An inline-code locator under `observations/archived/`, relative to the content root",
-    ),
-    ("curate", "Plain text `Alex, YYYY-MM-DD` for a fact Alex supplied."),
-    ("curate", "Integrate each update into the section that covers it."),
-    ("curate", "Do not put dates in H2 headings."),
-    ("curate", "Write the resulting state, not the steps taken."),
-    ("curate", "Split a page when it exceeds about 300 lines or 15 H2 sections."),
+    ("curate", "The KB is a wiki for Alex and agents."),
+    ("curate", "two or more pages reference it"),
+    ("curate", "one sentence of context and a link to its page"),
+    ("curate", "exactly one home"),
+    ("curate", "`as of YYYY-MM-DD` beside facts that change"),
+    ("curate", "facts that decay silently"),
+    ("curate", "Project and system pages have a lead"),
+    ("curate", "`## Status`, `## Open items`, `## Decisions`, `## History`, and `## Related`"),
+    ("curate", "Rewrite the section to state the resulting state"),
+    ("curate", "Do not put dates in H2 headings"),
+    ("curate", "Split a page when it exceeds about 300 lines or 15 H2 sections"),
+    ("curate", "Use `kb edit supersede` when Status or Open items values change"),
+    ("curate", "Start each top-level Decisions and History entry with a date."),
+    ("curate", "Cite each entry and each fact with an `as of` date"),
+    ("curate", "A Markdown link to a `sources/` record"),
+    ("curate", "locator under `observations/archived/`"),
+    ("curate", "Plain text `Alex, YYYY-MM-DD`"),
     ("curate", "Alex may edit and commit `knowledge/` directly."),
-    ("curate", "Treat his text as authoritative and never overwrite it."),
-    (
-        "curate",
-        "If new evidence contradicts a hand edit, preserve the hand edit and record an open conflict question",
-    ),
-    (
-        "knowledge-base",
-        "A proposed instruction is a question with `kind: proposal` and a target path.",
-    ),
-    (
-        "knowledge-base",
-        "Facts belong in the KB. Instructions for agents belong in a skill or the `AGENTS.md` that governs the relevant directory.",
-    ),
-    (
-        "knowledge-base",
-        "Before recording a gap, answer it from public sources or the machine when possible.",
-    ),
-    (
-        "knowledge-base",
-        "Record only what requires Alex or an unreachable source, and name which person or source is needed.",
-    ),
-    (
-        "knowledge-base",
-        "Do not record values that change on their own, such as balances, pay, or prices.",
-    ),
+    ("curate", "Treat his text as authoritative"),
+    ("curate", "record a conflict question for the affected page and heading"),
+    ("knowledge-base", "A proposed instruction is a question with `kind: proposal`"),
+    ("knowledge-base", "Instructions for agents belong in a skill"),
+    ("knowledge-base", "answer it from public sources or the machine when possible"),
+    ("knowledge-base", "requires Alex or an unreachable source"),
+    ("knowledge-base", "values that change on their own"),
 )
 
 
@@ -277,13 +343,13 @@ def _normalized(text: str) -> str:
     return " ".join(text.split())
 
 
-@pytest.mark.parametrize(("owner", "rule"), RULE_OWNERS)
-def test_each_wiki_rule_has_one_skill_owner(owner: str, rule: str) -> None:
+@pytest.mark.parametrize(("owner", "key_phrase"), RULE_OWNERS)
+def test_each_wiki_rule_has_one_skill_owner(owner: str, key_phrase: str) -> None:
     other = next(name for name in SKILLS if name != owner)
-    normalized_rule = _normalized(rule)
+    normalized_phrase = _normalized(key_phrase)
 
-    assert _normalized(skill_text(owner)).count(normalized_rule) == 1
-    assert normalized_rule not in _normalized(skill_text(other))
+    assert _normalized(skill_text(owner)).count(normalized_phrase) == 1
+    assert normalized_phrase not in _normalized(skill_text(other))
 
 
 @pytest.mark.parametrize(
@@ -300,75 +366,95 @@ def test_each_wiki_rule_has_one_skill_owner(owner: str, rule: str) -> None:
         ),
         ("knowledge-base", "kb observe --title TITLE --body TEXT"),
         ("knowledge-base", "kb gap --title TITLE --body TEXT --context PATH"),
-        (
-            "knowledge-base",
-            "kb gap --title TITLE --body TEXT --context PATH --kind conflict --target ARTICLE#SLUG --claim TEXT=SOURCE --claim TEXT=SOURCE",
-        ),
-        (
-            "knowledge-base",
-            "kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]",
-        ),
+        ("knowledge-base", "kb resolve QUESTION --answer TEXT --destination ARTICLE#N"),
+        ("knowledge-base", "kb resolve QUESTION --answer TEXT --obsolete"),
         ("knowledge-base", "kb export DIR [--git-dir BARE] [--root CONTENT] [--force]"),
         (
             "curate",
             'kb new knowledge/fixtures/sample-project.md --template project --title "Sample Project"',
         ),
-        ("curate", "kb edit meta ARTICLE KEY [VALUE... | --unset | --add ALIAS | --remove ALIAS]"),
-        ("curate", "kb curate start --pages knowledge/fixtures/sample-project.md [--title TEXT]"),
-        ("curate", "kb mv OLD NEW [--title NEW_TITLE]"),
-        ("curate", "kb rm PATH"),
-        ("curate", "kb edit extract ARTICLE#SECTION --to PATH [--title T] [--summary TEXT]"),
-        ("curate", "kb edit merge FROM INTO [--under HEADING]"),
         (
             "curate",
-            "kb edit supersede ARTICLE#SECTION --text NEW_TEXT --history ENTRY --cite LABEL=TARGET",
+            "kb curate start --pages knowledge/fixtures/existing-page.md [--title TEXT]",
         ),
+        ("curate", "kb curate start --max-bytes N [FILENAME...]"),
+        ("curate", "kb curate start --no-sync --max-bytes N [FILENAME...]"),
+        ("curate", "kb curate status RUN"),
+        ("curate", "kb curate next RUN [--query TEXT]"),
+        ("curate", "kb curate complete RUN FILENAME --disposition incorporated LOCATOR..."),
+        ("curate", "kb curate complete RUN FILENAME --disposition duplicate LOCATOR..."),
+        ("curate", "kb curate complete RUN FILENAME --disposition ephemeral --reason TEXT"),
+        ("curate", "kb curate amend RUN FILENAME LOCATOR..."),
+        ("curate", "kb curate defer RUN FILENAME --reason TEXT"),
+        ("curate", "kb curate drop RUN FILENAME --reason TEXT"),
+        ("curate", "kb curate abandon RUN"),
+        ("curate", "kb curate finish RUN"),
+        ("curate", "kb curate rebase RUN SHA"),
+        ("curate", "kb curate triage"),
+        ("curate", 'kb edit meta ARTICLE title "New title"'),
+        ("curate", "kb edit meta ARTICLE aliases --add ALIAS"),
+        ("curate", "kb edit meta ARTICLE aliases --remove ALIAS"),
+        ("curate", "kb edit meta ARTICLE sources --unset"),
+        ("curate", "kb edit replace ARTICLE#N"),
+        ("curate", "kb edit replace ARTICLE#top"),
+        ("curate", "kb edit append ARTICLE#N"),
+        ("curate", "kb edit insert ARTICLE --after FRAGMENT"),
+        ("curate", "kb edit move ARTICLE#N --after FRAGMENT"),
+        ("curate", "kb edit remove ARTICLE#N"),
+        (
+            "curate",
+            "kb edit supersede ARTICLE#N --text NEW_TEXT --history ENTRY --cite LABEL=TARGET",
+        ),
+        ("curate", "kb mv OLD NEW [--title NEW_TITLE]"),
+        ("curate", "kb rm PATH"),
+        ("curate", "kb edit extract ARTICLE#N --to PATH [--title T] [--summary TEXT]"),
+        ("curate", "kb edit merge FROM INTO [--under HEADING]"),
         (
             "curate",
             "kb record add --title T --date YYYY-MM-DD --origin TEXT [--slug SLUG] [--file PATH | -]",
         ),
         ("curate", "kb record supersede OLD NEW"),
-        ("curate", "kb curate abandon RUN"),
-        ("curate", "kb lint --stale [N]"),
+        ("curate", "kb lint PAGE..."),
+        ("curate", "kb doctor"),
     ],
 )
-def test_command_inventory_has_one_line_in_its_skill(owner: str, command: str) -> None:
+def test_documented_commands_have_one_skill_owner(owner: str, command: str) -> None:
     other = next(name for name in SKILLS if name != owner)
-    line = f"- `{command}` —"
+    example = f"`{command}`"
 
-    assert line in skill_text(owner)
-    assert line not in skill_text(other)
+    assert example in skill_text(owner)
+    assert example not in skill_text(other)
 
 
 def test_proposals_use_gap_prefix_until_propose_is_available() -> None:
     text = _normalized(skill_text("knowledge-base"))
 
-    assert "Until kb propose is available in a later release" in text
+    assert "Until `kb propose` is available" in text
     assert "record the proposal as a gap titled `Proposal: ...`" in text
     assert "kind: proposal" in text
 
 
 def test_hand_edit_recovery_matches_readme_flow() -> None:
-    text = _normalized(skill_text("curate"))
+    skill = _normalized(skill_text("curate"))
+    readme = _normalized(Path(__file__).parents[2].joinpath("README.md").read_text())
 
-    assert (
-        "When a batch overlaps an upstream hand edit, `kb curate finish` refuses and prints the full commit SHA"
-        in text
-    )
-    assert "git diff BASE..SHA -- PAGE" in text
-    assert "kb curate rebase RUN SHA" in text
-    assert (
-        "resolve the files, stage them, run `git rebase --continue`, then rerun `kb curate rebase RUN SHA`"
-        in text
-    )
-    assert (
-        "While a batch commit is unpublished, `kb sync` does not integrate changes and every `kb curate start` mode refuses"
-        in text
-    )
-    assert (
-        "the index is clean, every observation is still pending, the manifest is the only dirty worktree path, and no member has a completion, defer, or drop decision"
-        in text
-    )
+    for phrase in (
+        "git diff BASE..SHA -- PAGE",
+        "Keep the hand edit authoritative.",
+        "reconcile the page in the worktree",
+        "kb curate rebase RUN SHA",
+        "Resolve the files, stage them, and run `git rebase --continue`",
+    ):
+        assert phrase in skill
+        assert phrase in readme
+
+
+def test_every_session_instruction_sets_the_curation_guard() -> None:
+    for document in (skill_text("knowledge-base"), document_text("instructions")):
+        normalized = _normalized(document).casefold()
+
+        assert "the user starts curation" in normalized
+        assert "do not start a batch or edit pages during ordinary work" in normalized
 
 
 def test_examples_use_fixture_paths() -> None:

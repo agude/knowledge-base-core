@@ -1,38 +1,47 @@
 ---
 name: curate
-description: Write knowledge pages and source records in a curation batch, then validate and publish them.
+description: Curate pending observations and edit knowledge pages in a curation batch, then validate and publish them.
 ---
 
 # Curate the knowledge base
 
-Use this skill when the user asks you to curate observations or edit named
-pages. The user starts curation. Page edits write to the worktree; `kb curate
-finish` validates and publishes the batch. Use the `knowledge-base` skill for
-the wiki model, reading, recording facts, and recording gaps or proposals.
+Use this skill when the user asks you to curate pending observations or edit
+named pages. The user starts curation. Do not start a batch or edit pages
+during ordinary work. Page edits stay in the worktree until
+`kb curate finish` validates, commits, and publishes the batch. Use the
+`knowledge-base` skill for reading, recording facts and gaps, and proposals.
 
-## Write pages
+## Page model and writing rules
 
-Project and system pages have a lead followed by these sections, in order:
-`## Status`, `## Open items`, `## Decisions`, `## History`, and `## Related`.
-Keep `## Related` last. Replace Status and Open items with `kb edit
-supersede` when their values change; it moves the superseded value to History
-as a dated, cited entry.
+The KB is a wiki for Alex and agents. Give each project, system or device,
+person, organization, place, or recurring topic its own page when two or more
+pages reference it or when it has changing state. Otherwise, keep it in a
+section of its parent page. Summarize an entity in one sentence of context and
+a link to its page. Give each mutable fact exactly one home.
 
-Integrate each update into the section that covers it. Rewrite that section;
-do not append a dated update. Write the resulting state, not the steps taken.
+Write `as of YYYY-MM-DD` beside facts that change. Readers use the date to
+judge freshness. Do not record counts or other facts that decay silently.
+
+Project and system pages have a lead followed by `## Status`,
+`## Open items`, `## Decisions`, `## History`, and `## Related`, in that
+order. Keep `## Related` last. Put each update in the section that covers it.
+Rewrite the section to state the resulting state; do not append a dated update.
 Do not put dates in H2 headings. Split a page when it exceeds about 300 lines
 or 15 H2 sections.
+Use `kb edit supersede` when Status or Open items values change and the old
+value should remain in History.
 
 Use the page template for a lead and Related, or the project template for the
 full project and system structure. Replace template placeholders before
 finishing; lint treats them as errors. Use `kb edit` to place supplied text in
-sections. Do not edit article files by hand.
+sections. Do not edit article files by hand, except to resolve conflict markers
+during a stopped rebase.
 
-### Citations
+## Citations
 
-Cite each Decisions and History entry and each fact with an `as of` date using
-a named footnote, such as `[^fixture-status]`. Date each top-level Decisions
-and History entry. Put the reference beside the claim and include its
+Start each top-level Decisions and History entry with a date. Cite each entry
+and each fact with an `as of` date using a named footnote, such as
+`[^fixture-status]`. Put the reference beside the claim and include its
 definition in the text passed to `kb edit`.
 
 Use one of these definition forms:
@@ -44,103 +53,175 @@ Use one of these definition forms:
   `` `observations/archived/20260101T000000-00000000.md#2` ``.
 - Plain text `Alex, YYYY-MM-DD` for a fact Alex supplied.
 
-Lint checks that the named footnote exists and that each dated entry or `as of`
-sentence cites it. Fenced and indented code blocks are skipped.
+Use the archived observation locator while the observation is still pending.
+Lint checks the pending copy until completion moves it to the archive. Do not
+cite a pending path. Use a section number or heading slug in source and
+observation locators.
 
-### Page commands
+Lint checks that each named footnote exists and that dated entries and
+`as of` sentences cite it. Fenced and indented code blocks are skipped.
+Include definitions for new references in the text passed to `kb edit`; it
+stores definitions after the last section and removes definitions whose last
+reference is deleted.
 
-- `kb new knowledge/fixtures/sample-project.md --template project --title "Sample Project"` — create a project page in an open page batch.
-- `kb edit meta ARTICLE KEY [VALUE... | --unset | --add ALIAS | --remove ALIAS]` — change a page title or aliases.
-- `kb curate start --pages knowledge/fixtures/sample-project.md [--title TEXT]` — open a batch scoped to named pages.
-- `kb edit replace ARTICLE#SECTION` — replace a complete section with text from standard input.
-- `kb edit supersede ARTICLE#SECTION --text NEW_TEXT --history ENTRY --cite LABEL=TARGET` — replace a value and add its dated citation to History.
-- `kb mv OLD NEW [--title NEW_TITLE]` — move a page and update its links and open-question references.
-- `kb rm PATH` — remove a page after clearing inbound links and open-question references.
-- `kb edit extract ARTICLE#SECTION --to PATH [--title T] [--summary TEXT]` — move a section to a new page and leave a linked summary.
-- `kb edit merge FROM INTO [--under HEADING]` — combine two pages and update links and open-question references.
-- `kb record add --title T --date YYYY-MM-DD --origin TEXT [--slug SLUG] [--file PATH | -]` — add an immutable source record to the batch.
-- `kb record supersede OLD NEW` — mark an older source record as replaced by a new one in the batch.
-- `kb curate status RUN` — inspect batch progress and publication state.
-- `kb curate next RUN [--query TEXT]` — inspect the next selected observation and related context.
-- `kb curate complete RUN FILENAME --disposition incorporated LOCATOR...` — record where an observation was incorporated.
-- `kb curate defer RUN FILENAME --reason TEXT` — defer an unchanged observation for later review.
-- `kb curate drop RUN FILENAME --reason TEXT` — drop an observation another writer changed or removed.
-- `kb curate abandon RUN` — remove an untouched batch or clear refs left by a skipped batch commit.
-- `kb lint --stale [N]` — list the oldest dated facts in Status and Open items.
-- `kb curate finish [RUN] [--no-push]` — validate, commit, and publish a settled batch.
-- `kb curate rebase RUN SHA` — put a reviewed batch on the exact commit named by its full SHA.
+## Page commands
 
-`kb curate start --pages` requires a clean worktree, selects no observations,
-and does not synchronize with origin. Include each existing page you plan to
-edit; `kb new`, `kb mv`, `kb rm`, `kb edit extract`, and `kb edit merge` add
-their affected pages to the batch. `finish` commits the page changes once.
+- `kb curate start --pages knowledge/fixtures/existing-page.md [--title TEXT]` — open a page batch. The example path must already exist.
+- `kb new knowledge/fixtures/sample-project.md --template project --title "Sample Project"` — create a project page in the open batch.
+- `kb edit meta ARTICLE title "New title"` — change a page title.
+- `kb edit meta ARTICLE aliases --add ALIAS` — add an alias.
+- `kb edit meta ARTICLE aliases --remove ALIAS` — remove an alias.
+- `kb edit meta ARTICLE sources --unset` — remove legacy source metadata after converting its citations to footnotes.
+- `kb edit replace ARTICLE#N` — replace a numbered section with text from standard input.
+- `kb edit replace ARTICLE#top` — replace the lead between the H1 and first H2.
+- `kb edit append ARTICLE#N` — append paragraphs to a numbered section.
+- `kb edit insert ARTICLE --after FRAGMENT` — insert sections after an anchor; use `--before` to insert before it.
+- `kb edit move ARTICLE#N --after FRAGMENT` — move a section; use `--before` to move it before an anchor.
+- `kb edit remove ARTICLE#N` — remove a section.
+- `kb edit supersede ARTICLE#N --text NEW_TEXT --history ENTRY --cite LABEL=TARGET` — replace a value and record the old value in cited History.
+- `kb mv OLD NEW [--title NEW_TITLE]` — move a page and update references.
+- `kb rm PATH` — remove a page after clearing references to it.
+- `kb edit extract ARTICLE#N --to PATH [--title T] [--summary TEXT]` — move a section to a new page and leave a linked summary.
+- `kb edit merge FROM INTO [--under HEADING]` — combine two pages.
+- `kb record add --title T --date YYYY-MM-DD --origin TEXT [--slug SLUG] [--file PATH | -]` — add a source record.
+- `kb record supersede OLD NEW` — mark one source record as replaced by another.
 
-Use `kb edit replace ARTICLE#top` to replace the lead between the H1 and the
-first H2. `kb edit supersede` requires an open batch and a numbered section;
-use `--text -` to read the replacement text from standard input. It creates
-the History entry and footnote definition in the same edit. Keep each label's
-definition stable so earlier citations retain their meaning.
+The `--pages` path must name an existing page. Start a page batch before
+creating a new page; `kb new` adds the new page to the batch. A page batch
+requires a clean worktree, selects no observations, and does not synchronize.
+Do not combine `--pages` with `--max-bytes` or `--no-sync`.
 
-Source records live under `sources/`. Use `record add` for a new dated record
-and `record supersede` to link its replacement. `record supersede` does not
-edit either record's content. Keep observations and facts in their proper
-places as described in the `knowledge-base` skill.
+Include every existing page that a command will touch in `kb curate start
+--pages`. This includes both pages for `merge`; `mv`, `rm`, `extract`,
+and `merge` refuse pages outside the batch scope. A move destination must be
+unused. Before `rm`, clear inbound links and open-question contexts or targets.
 
-To correct a source record from the latest commit, verify that the commit has
-never been pushed and that the index has no unrelated changes. Run
-`git reset --soft HEAD~1`, edit and stage the correction, then commit again.
-The hook checks the correction during `git commit --amend`.
+Extract and merge refuse pages whose front matter has the legacy `sources`
+field. Convert its provenance to footnotes, then run
+`kb edit meta ARTICLE sources --unset` before extracting or merging. For
+merge, do this for both pages when needed. Review any open questions whose
+contexts or conflict targets the commands report.
+
+For `replace`, the locator is a numbered section (`ARTICLE#N` or
+`ARTICLE#N.M`). The replacement text must start with a heading at the
+section's level. For `ARTICLE#top`, supply lead prose without H2 or H3
+headings. `append` adds paragraphs before any H3 in the selected section.
+`insert` and `move` take exactly one of `--after` or `--before`; their
+anchor is a section number, or `top` with `--after` for a new first H2.
+
+For a source-record correction in the latest commit, verify that the commit
+has never been pushed and that the index has no unrelated changes. Run
+`git reset --soft HEAD~1`, edit and stage the correction, then run
+`git commit --amend`. The hook checks the correction during the amend.
+`kb record supersede` writes front-matter fields to both records.
+
+## Supersede a value
+
+Use `kb edit supersede` when a value changed and its old value belongs in
+History. It replaces the section body with `--text` (without a heading),
+appends the agent-written `--history ENTRY` under `## History`, adds
+`[^LABEL]` to that entry, and prunes the old value's footnote when no
+reference remains. `ENTRY` must start with `YYYY-MM-DD` and state the old
+value. Use `kb edit replace` when no old value needs to be preserved.
+
+Supersede requires an open batch and a numbered section; it refuses `#top`
+and the `## History` section itself. Use `--text -` to read the replacement
+from standard input. `--cite LABEL=TARGET` uses one of the citation forms
+above. An existing label can be reused only when its definition is identical.
+Each edit prints the locators it wrote and any section it renumbered. Use the
+printed locator for completion.
+
+Run `kb lint PAGE...` on every changed page after editing and before
+`kb curate finish`. Also run lint after `mv`, `rm`, `extract`, or
+`merge`.
 
 ## Curate observations
 
-For a pending-observation run, start with a byte budget. Use `status` to inspect
-progress and `next` to read the selected observation with matching KB context.
-Research and record durable state using the `knowledge-base` skill. Complete
-each item with its destination, defer it when more information is needed, or
-drop it when another writer changed or removed it. A batch can hold only part
-of the queue; after finishing, start another batch until the queue is empty or
-all remaining items need later work.
+Start the normal observation batch with a byte budget. This synchronizes
+before selecting pending observations. Use `--no-sync` for offline work.
 
-## Hand edits and publication
+- `kb curate start --max-bytes N [FILENAME...]` — select pending observations up to the byte budget.
+- `kb curate start --no-sync --max-bytes N [FILENAME...]` — select locally without synchronizing.
+
+Use the RUN printed by the command in later commands. The budget counts the
+UTF-8 bytes shown by `next`; supplied filenames keep their order.
+
+Use `kb curate status RUN` to inspect progress and publication state, and
+`kb curate next RUN [--query TEXT]` to read the next observation with related
+KB context. A title such as `Session transcript (2 messages)` matches nothing
+without a useful `--query`; supply a query that describes the transcript's
+work.
+
+For a transcript, `next` replaces shell-command blocks with stubs. Read a
+stub with the printed locator, for example
+`kb read observations/pending/FILE.md#N`, to display that message with its
+commands in full. Read it only when a command contains a fact the transcript
+text relies on. The stub locator is pending; read that path as printed.
+
+If a command is interrupted, run `kb curate status RUN` first. Repeat the
+exact recovery command that `status` prints, then inspect the batch again.
+Never start a new batch over an unsettled one. If the state remains stuck,
+run `kb doctor` and follow its recovery hint.
+
+Read the whole observation and check existing pages, evidence, and open
+questions with the `knowledge-base` skill. Verify time-sensitive claims with
+current sources. Do not copy secrets or temporary task details into pages.
+When a fact changes, run `kb links ARTICLE --mentions`; read the reported
+sections and update every affected claim in the same batch. Links to headings
+in knowledge pages use heading slugs, for example `nas.md#restart-order`,
+not numbered fragments.
+
+For an incorporated fact, use `kb edit` to place the text, then pass the
+printed locator to `complete`. Cite Decisions and History entries and facts
+with an `as of` date as described above.
+
+Settle each observation with exactly one outcome:
+
+- `kb curate complete RUN FILENAME --disposition incorporated LOCATOR...` — use when the durable fact is now in a page. A locator can name the whole article or a readable section.
+- `kb curate complete RUN FILENAME --disposition duplicate LOCATOR...` — use when a page already records the same fact. Name a numbered section.
+- `kb curate complete RUN FILENAME --disposition ephemeral --reason TEXT` — use when the observation has no durable value; give a brief, single-line reason.
+- `kb curate defer RUN FILENAME --reason TEXT` — use when more research or a later decision is needed and the input is unchanged.
+- `kb curate drop RUN FILENAME --reason TEXT` — use only when another writer changed or removed the selected input; explain what happened.
+
+Incorporated and duplicate outcomes can name multiple destinations. Use
+`kb curate abandon RUN` only for an untouched batch; settle and finish a
+batch after recording any member outcome. If a
+completed member has the wrong destinations, correct it before finishing with
+`kb curate amend RUN FILENAME LOCATOR...`. `amend` replaces destinations
+before the batch is committed. A committed batch cannot be amended.
+
+After all observations are settled, review `kb curate status RUN`, run
+`kb lint` on changed pages, and finish with `kb curate finish RUN`. Finish
+validates and commits the batch. If the byte budget did not select the whole
+queue, start the next batch after this one finishes. Repeat until
+`start` reports no pending observations or every remaining item needs later
+work.
+
+Use `kb curate triage` to archive pending session transcripts that curation
+skips. Add `--dry-run` to list matches without changing files.
+
+## Resolve hand-edit overlaps
 
 Alex may edit and commit `knowledge/` directly. Treat his text as authoritative
-and never overwrite it. If new evidence contradicts a hand edit, preserve the
-hand edit and record an open conflict question for the affected page and
-heading; see the conflict command in the `knowledge-base` skill.
+and never overwrite it. If new evidence contradicts a hand edit, keep the
+hand edit and record a conflict question for the affected page and heading; see
+the `knowledge-base` skill.
 
-When a batch overlaps an upstream hand edit, `kb curate finish` refuses and
-prints the full commit SHA and a `git diff` command. Review the exact commit
-and page named by the refusal:
+When a batch overlaps a hand edit, `kb curate finish` refuses and prints the
+commit SHA and a `git diff` command. Review the exact commit and page it names
+with `git diff BASE..SHA -- PAGE`. Keep the hand edit authoritative. For an
+open batch, reconcile the page in the worktree; if the batch is committed, make
+the reconciliation a normal commit on top of it. Then run the exact
+`kb curate rebase RUN SHA`
+command printed by `finish`.
 
-```sh
-git diff BASE..SHA -- PAGE
-```
-
-Keep Alex's text. Reconcile an open batch in the worktree; if the batch is
-already committed, make the reconciliation a normal commit on top of it. Then
-run the exact reviewed command:
-
-```sh
-kb curate rebase RUN SHA
-```
-
-If Git stops during that rebase, resolve the files, stage them, run
-`git rebase --continue`, then rerun `kb curate rebase RUN SHA`. Finish the
-batch after the reviewed rebase completes.
+If Git stops during that rebase, it leaves conflict markers in the files.
+Resolve the files, stage them, and run `git rebase --continue`. Rerun
+`kb curate rebase RUN SHA`, then finish the batch. Resolving conflict markers during a stopped rebase is
+the only time to edit article files by hand.
 
 While a batch commit is unpublished, `kb sync` does not integrate changes and
-every `kb curate start` mode refuses and prints `kb curate finish RUN`. Finish
-the existing batch before syncing or starting another one.
-
-`kb curate abandon RUN` removes an uncommitted batch only when the index is
-clean, every observation is still pending, the manifest is the only dirty
-worktree path, and no member has a completion, defer, or drop decision. Settle
-the remaining members and finish a batch that has recorded a decision. After
-`git rebase --skip` removes a batch commit, abandon clears its refs only when no
-linked worktree has that run's manifest.
-
-`finish` refuses pending or interrupted work, staged changes, files outside
-the batch, and lint errors that block publication. Review the refusal and
-resolve its cause before retrying. Use `--no-push` only for a requested local
+every `kb curate start` mode refuses. Finish the existing batch before
+syncing or starting another one. Use `--no-push` only for a requested local
 commit or offline work; a later finish checks upstream changes before
 publication.

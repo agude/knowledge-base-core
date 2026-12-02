@@ -1,6 +1,6 @@
 <!-- kb:begin -->
 The knowledge base holds durable facts from past sessions: systems, domain rules, people, and preferences. Search it before starting a task, and again whenever a task needs a fact it may hold.
-Record a durable fact when you learn it, unless the knowledge base already holds it. Subagents do not record. Use the packaged `knowledge-base` skill for reading and recording and `curate` for page edits and curation.
+Record a durable fact when you learn it, unless the knowledge base already holds it. Subagents do not record. The user starts curation; do not start a batch or edit pages during ordinary work. Use the packaged `knowledge-base` skill for reading and recording and `curate` for page edits and curation.
 - `kb recall QUERY...`: find curated sections that answer a query.
 - `kb read LOCATOR...`: print the text that each locator names.
 - `kb map [PATH]`: list the articles under a path.
