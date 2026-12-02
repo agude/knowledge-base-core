@@ -24,7 +24,7 @@ installation and rebuild instructions.
 ```sh
 kb recall QUERY...    # find the curated sections that answer a query
 kb read LOCATOR...    # read by path, locator, front matter title, or alias
-kb map [PATH]         # list the articles under PATH, with their sections
+kb map [PATH] [--depth 1|2|3]  # list the articles under PATH, with their sections
 kb links ARTICLE [--mentions]  # show links from and to an article
 kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]
 kb questions [--context PATH] [--kind gap|conflict|proposal] [--all] [--limit N]
@@ -380,9 +380,9 @@ finish` validates and commits the records with the batch.
 To fix a record added in your latest commit, first verify that the commit
 has never been pushed and that the index has no unrelated changes. Run
 `git reset --soft HEAD~1` to move HEAD to the parent while keeping the
-commit's changes staged. Edit the record, stage the correction, and commit
-again. The hook compares the index to HEAD, so `git commit --amend` checks
-the correction as an edit to an existing record.
+commit's changes staged. Edit the record, stage the correction, then run
+`git commit` (plain). The content hook checks the correction during that
+commit.
 
 #### `kb lint`
 
@@ -524,9 +524,9 @@ at commit time.
 Titles and aliases must be unique across pages, ignoring case and runs of
 whitespace. Each alias is one shell argument. Pass a list to replace the
 aliases, or use `--add` or `--remove` to change one alias. `--unset` removes
-`ttl`, `verified`, or `sources`. A title edit updates the H1 if it matches
-the old title. If the H1 differs or is missing, the command prints a note
-and changes only the front matter.
+the deprecated `ttl`, `verified`, `sources`, or `conflict` field. A title edit
+updates the H1 if it matches the old title. If the H1 differs or is missing,
+the command prints a note and changes only the front matter.
 
 #### `kb mv` and `kb rm`
 
@@ -829,10 +829,14 @@ by triage; run `kb curate triage` for those transcripts. It synchronizes by
 default; pass `--no-sync` for offline work. `--stale`, `--observation`,
 `--pages`, and explicit observation filenames are separate start modes.
 
-Upgrade every host before using `kb new` or `kb edit meta --unset`.
-v0.6.6 lint rejects pages created with `kb new` or edited with
-`kb edit meta` to unset `ttl` or `verified`. The v0.6.6 pre-commit hook
-therefore rejects commits that stage those pages.
+### Upgrading from 0.6.6
+
+Before upgrading, use 0.6.6 to finish and publish every open batch. Upgrade
+every host that curates the same content repository together: 0.6.6 cannot
+read schema-4 page manifests created with `--pages` or `--stale`, and its lint
+and pre-commit hook reject footnotes that cite `observations/archived/…`.
+Existing pages keep working with deprecation warnings. Run `kb lint --strict`
+to list the migrations required.
 
 An observation batch requires a byte budget. It counts the UTF-8 bytes that `next` shows for
 each observation, including front matter: the curation view of a session
@@ -1017,8 +1021,11 @@ of the new branch. A plain `git rebase origin/BRANCH` can replay commits that
 an upstream rewrite dropped. A batch without its own usable `upstream` ref
 borrows one from an earlier unpublished batch when available. If none is
 available, `kb curate rebase` refuses a plain rebase when `HEAD` contains
-commits below the batch that `SHA` lacks. It prints commands to review those
-commits and drop them with `git rebase --onto SHA PARENT`.
+commits below the batch that `SHA` lacks. Review them with
+`git log --oneline SHA..PARENT`. If it shows only your own unpushed commits,
+keep them with `kb curate rebase RUN PARENT`. If it shows commits that origin
+dropped in a rewrite, run `git rebase --onto SHA PARENT`, then
+`kb curate rebase RUN SHA`.
 
 If upstream history was rewritten, review the exact SHA printed by finish and
 run the printed rebase command. A rewrite refusal keeps the previous upstream

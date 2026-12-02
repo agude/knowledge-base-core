@@ -37,7 +37,7 @@ META_SPEC = Spec(
     usage="edit meta ARTICLE KEY [VALUE... | --unset | --add ALIAS | --remove ALIAS]",
     summary=(
         "Set the front-matter title or replace the alias list. Use --add or --remove "
-        "with one alias. Use --unset for ttl, verified, or sources. "
+        "with one alias. Use --unset for deprecated ttl, verified, sources, or conflict. "
         "A title edit also updates a matching H1. "
         "Requires an open curation batch."
     ),
@@ -63,7 +63,7 @@ MERGE_SPEC = Spec(
     valued=frozenset({"--under"}),
 )
 TEMPLATES = ("page", "project")
-UNSET_FIELDS = frozenset({"ttl", "verified", "sources"})
+UNSET_FIELDS = lint.RETIRED_PAGE_FIELDS
 
 
 def run_new(words: Sequence[str]) -> int:

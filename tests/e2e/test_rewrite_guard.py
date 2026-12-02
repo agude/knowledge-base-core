@@ -94,6 +94,19 @@ def _delete_refs(kb: Kb, run: str) -> None:
         run_git(kb.content, "update-ref", "-d", f"refs/kb/curate/{run}/{name}")
 
 
+def _assert_no_ref_recovery_message(stderr: str, run: str, reviewed: str, parent: str) -> None:
+    keep = f"If it shows only your own unpushed commits, keep them with: kb curate rebase {run} {parent}"
+    drop = (
+        f"If it shows commits that origin dropped in a rewrite, run: git rebase --onto "
+        f"{reviewed} {parent}, then run: kb curate rebase {run} {reviewed}"
+    )
+
+    assert f"git log --oneline {reviewed}..{parent}" in stderr
+    assert keep in stderr
+    assert drop in stderr
+    assert stderr.index(keep) < stderr.index(drop)
+
+
 def _origin_log(kb: Kb) -> str:
     assert kb.origin is not None
     return run_git(kb.origin, "log", "--format=%s", "refs/heads/main")
@@ -593,8 +606,7 @@ def test_legacy_batch_review_refuses_then_drops_untracked_commit(
     guard = kb("curate", "rebase", run, reviewed)
     assert guard.returncode == 1
     assert "has no upstream ref" in guard.stderr
-    assert f"git log --oneline {reviewed}..{parent}" in guard.stderr
-    assert f"git rebase --onto {reviewed} {parent}" in guard.stderr
+    _assert_no_ref_recovery_message(guard.stderr, run, reviewed, parent)
 
     run_git(kb.content, "rebase", "--onto", reviewed, parent)
     recorded = kb("curate", "rebase", run, reviewed)
@@ -607,6 +619,53 @@ def test_legacy_batch_review_refuses_then_drops_untracked_commit(
         _finish_reviewed(kb, run, next_review)
     _assert_dropped_commit_absent(kb, "knowledge/workflow.md")
     assert "A durable workflow fact, batch." in _origin_text(kb, "knowledge/workflow.md")
+
+
+def test_no_ref_keep_path_publishes_the_unpushed_observation(tmp_path: Path) -> None:
+    kb = _remote_kb(tmp_path)
+    run = _start_batch(kb, "knowledge/workflow.md")
+
+    observed = kb("observe", "--title", "Local observation", "--body", "Keep this local commit.")
+    assert observed.returncode == 0, observed.stderr
+    match = re.search(r"Wrote: (observations/pending/[^\n]+)", observed.stdout)
+    assert match is not None, observed.stdout
+    observation_path = match.group(1)
+    local_commit = _head(kb)
+
+    _write(
+        kb.content,
+        "knowledge/workflow.md",
+        ARTICLE.replace("A durable workflow fact.", "A durable workflow fact, batch."),
+    )
+    committed = kb("curate", "finish", run, "--no-push")
+    assert committed.returncode == 0, committed.stderr
+    parent = run_git(kb.content, "rev-parse", "HEAD^").strip()
+    assert parent == local_commit
+
+    writer = _clone(kb)
+    reviewed = _push(
+        writer,
+        "knowledge/third.md",
+        THIRD + "\nIndependent upstream edit.\n",
+        "Independent upstream edit",
+    )
+    _delete_refs(kb, run)
+    run_git(kb.content, "fetch", "-q", "origin")
+    refused = kb("curate", "rebase", run, reviewed)
+    assert refused.returncode == 1
+    assert "has no upstream ref" in refused.stderr
+    _assert_no_ref_recovery_message(refused.stderr, run, reviewed, parent)
+
+    kept = kb("curate", "rebase", run, parent)
+    assert kept.returncode == 0, kept.stderr
+    finished = kb("curate", "finish", run)
+    assert finished.returncode == 0, finished.stderr
+    assert "A durable workflow fact, batch." in _origin_text(kb, "knowledge/workflow.md")
+    assert kb.origin is not None
+    assert "Keep this local commit." in run_git(
+        kb.origin, "show", f"refs/heads/main:{observation_path}"
+    )
+    assert "Observe: Local observation" in _origin_log(kb)
 
 
 def _continue_conflicted_batch(kb: Kb) -> None:

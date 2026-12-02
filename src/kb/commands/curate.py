@@ -1060,9 +1060,10 @@ def _refuse_unreviewed_commits_below(
         return
     raise KbError(
         f"{WHO}: batch {run_id} has no upstream ref, and HEAD holds commits below the batch "
-        f"that {reviewed_sha} lacks; origin may have dropped them in a rewrite. Review them: "
-        f"git log --oneline {reviewed_sha}..{parent}. To drop them all: "
-        f"git rebase --onto {reviewed_sha} {parent}. Then rerun: "
+        f"that {reviewed_sha} lacks; origin may have dropped them in a rewrite. Review them with: "
+        f"git log --oneline {reviewed_sha}..{parent}. If it shows only your own unpushed commits, "
+        f"keep them with: kb curate rebase {run_id} {parent}. If it shows commits that origin "
+        f"dropped in a rewrite, run: git rebase --onto {reviewed_sha} {parent}, then run: "
         f"kb curate rebase {run_id} {reviewed_sha}"
     )
 
@@ -2592,7 +2593,8 @@ def _omitted_line(lines: list[str], count: int, label: str) -> None:
     """Append a deterministic omitted count after a bounded list."""
     omitted = count - MAX_REPORT_ITEMS
     if omitted > 0:
-        lines.append(f"  ... {omitted} more {label}(s)")
+        noun = "observation" if omitted == 1 else "observations"
+        lines.append(f"  ... {omitted} more {label} {noun}")
 
 
 def pending_entries(root: Path) -> list[QueueEntry]:

@@ -27,6 +27,7 @@ WORKING_COMMANDS = (
     "recall",
     "read",
     "map",
+    "links",
     "questions",
     "evidence",
     "observe",

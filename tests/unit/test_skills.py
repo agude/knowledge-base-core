@@ -197,6 +197,16 @@ def test_skill_option_check_handles_git_command_examples(text: str, expected: se
     assert kb_options(text) == expected
 
 
+def test_curate_skill_uses_a_plain_commit_after_a_soft_reset() -> None:
+    text = skill_text("curate")
+    correction = re.search(r"For a source-record correction.*?(?=\n\n)", text, re.DOTALL)
+
+    assert correction is not None
+    assert "`git reset --soft HEAD~1`" in correction[0]
+    assert "`git commit` (plain)" in correction[0]
+    assert "`git commit --amend`" not in correction[0]
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -295,7 +305,7 @@ def test_each_skill_has_named_front_matter_and_stays_under_500_lines(name: str) 
         r"(?m)^\s*sources\s*:",
         r"(?i)kb-section",
         r"(?i)\bgit\s+stash\b",
-        r"(?i)\bkb\s+curate\s+rebase\s+RUN\b(?!\s+SHA\b)",
+        r"(?i)\bkb\s+curate\s+rebase\s+RUN\b(?!\s+(?:SHA|PARENT)\b)",
         r"(?i)\bfreshness\s+labels?\b",
     ],
     ids=(
@@ -311,7 +321,10 @@ def test_each_skill_has_named_front_matter_and_stays_under_500_lines(name: str) 
 )
 @pytest.mark.parametrize("name", DOCUMENTS)
 def test_documents_do_not_teach_retired_rules(name: str, pattern: str) -> None:
-    assert re.search(pattern, document_text(name)) is None
+    text = document_text(name)
+    if name == "curate":
+        text = re.sub(r"(?m)^- `kb edit meta ARTICLE FIELD --unset`.*\n", "", text)
+    assert re.search(pattern, text) is None
 
 
 RULE_OWNERS = (

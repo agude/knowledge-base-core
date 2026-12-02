@@ -396,7 +396,7 @@ def test_status_command_prints_the_report_returned_by_its_read_only_helpers(
 
 def test_start_report_bounds_skipped_and_oversized_lists() -> None:
     inputs = tuple(
-        curation.PendingInput(f"item-{index}.md", b"x" * (index + 1), None) for index in range(10)
+        curation.PendingInput(f"item-{index}.md", b"x" * (index + 1), None) for index in range(11)
     )
     selected = curation.Selection(inputs[:1], inputs[1:], inputs[1:], inputs[0].size)
     document = model.parse("item.md", "Body.\n")
@@ -405,9 +405,9 @@ def test_start_report_bounds_skipped_and_oversized_lists() -> None:
     )
     report = curate._start_report(RUN, 10, 10, selected, entries, 2)
 
-    assert "... 1 more skipped(s)" in report
-    assert "... 1 more larger-than-budget(s)" in report
-    assert report.count("Metadata warning:") == 10
+    assert "... 2 more skipped observations" in report
+    assert "... 2 more larger-than-budget observations" in report
+    assert report.count("Metadata warning:") == 11
 
 
 def test_status_does_not_write_call_git_lock_scan_secrets_or_network(

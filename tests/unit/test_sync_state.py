@@ -82,11 +82,11 @@ def test_a_failed_replacement_keeps_the_previous_record(
     def refuse(*args: object, **kwargs: object) -> Path:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(Path, "replace", refuse)
-    with pytest.raises(OSError, match="No space left"):
-        sync_state.write(tmp_path, make_state(outcome="error", message="sync: x"))
+    with monkeypatch.context() as isolated:
+        isolated.setattr(Path, "replace", refuse)
+        with pytest.raises(OSError, match="No space left"):
+            sync_state.write(tmp_path, make_state(outcome="error", message="sync: x"))
 
-    monkeypatch.undo()
     assert sync_state.read(tmp_path) == make_state()
     assert list((tmp_path / "kb-tmp").iterdir()) == []
 

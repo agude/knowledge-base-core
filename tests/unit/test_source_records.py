@@ -270,4 +270,5 @@ def test_documentation_explains_how_to_correct_an_unpushed_record(relative: str)
 
     assert "`git reset --soft HEAD~1`" in text
     assert "never been pushed" in text
-    assert "`git commit --amend`" in text
+    assert "`git commit`" in text
+    assert "`git commit --amend`" not in text

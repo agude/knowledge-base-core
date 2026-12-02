@@ -59,7 +59,7 @@ def refuse_overlaps(
     if check_local and not is_ancestor(root, base_commit, head):
         raise KbError(
             f"curate: base_commit {base_commit} is not an ancestor of HEAD; "
-            f"cannot check local changes; recover with: kb curate rebase {run_id} SHA"
+            f"cannot check local changes; recover with: kb curate rebase {run_id} {head}"
         )
 
     local_ranges = (

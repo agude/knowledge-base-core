@@ -1,9 +1,36 @@
 """Isolate every test from the user's real configuration and content repository."""
 
+import os
 from collections.abc import Generator
 from pathlib import Path
 
 import pytest
+
+PROCESS_HOME = Path(os.path.realpath(Path.home()))
+
+
+def _assert_test_user_paths_are_isolated() -> None:
+    """Refuse test commands that resolve user data, config, or caches under the process home."""
+    environment = os.environ
+    home = Path(
+        environment.get("HOME") or environment.get("USERPROFILE") or str(Path.home())
+    ).expanduser()
+    paths = {
+        "XDG_CACHE_HOME": Path(environment.get("XDG_CACHE_HOME") or home / ".cache"),
+        "XDG_CONFIG_HOME": Path(environment.get("XDG_CONFIG_HOME") or home / ".config"),
+        "XDG_DATA_HOME": Path(environment.get("XDG_DATA_HOME") or home / ".local" / "share"),
+        "LOCALAPPDATA": Path(environment.get("LOCALAPPDATA") or home / "AppData" / "Local"),
+        "CLAUDE_CONFIG_DIR": Path(environment.get("CLAUDE_CONFIG_DIR") or home / ".claude"),
+        "CODEX_HOME": Path(environment.get("CODEX_HOME") or home / ".codex"),
+        "GOOSE_PATH_ROOT": Path(environment.get("GOOSE_PATH_ROOT") or home / ".goose"),
+    }
+    if content_root := environment.get("KB_CONTENT"):
+        paths["KB_CONTENT"] = Path(content_root)
+
+    for name, path in paths.items():
+        resolved = Path(os.path.realpath(path.expanduser()))
+        if resolved == PROCESS_HOME or PROCESS_HOME in resolved.parents:
+            raise AssertionError(f"{name} resolves under the test process home: {resolved}")
 
 
 @pytest.fixture(autouse=True)
@@ -21,6 +48,7 @@ def isolated_user(
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / "xdg-cache"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / "xdg-data"))
     monkeypatch.setenv("LOCALAPPDATA", str(home / "localappdata"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
     monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
@@ -36,10 +64,13 @@ PRIVILEGE_NOT_HELD = 1314
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Generator[None, None, None]:
-    """Skip a test that cannot create the symbolic link it needs on this Windows machine."""
+    """Guard user paths and skip symlink tests unsupported by this Windows machine."""
+    _assert_test_user_paths_are_isolated()
     try:
         return (yield)
     except OSError as error:
         if getattr(error, "winerror", None) == PRIVILEGE_NOT_HELD:
             pytest.skip("creating a symbolic link needs Developer Mode on Windows")
         raise
+    finally:
+        _assert_test_user_paths_are_isolated()

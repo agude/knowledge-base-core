@@ -181,14 +181,25 @@ def test_meta_edits_keep_title_and_h1_in_sync_and_preserve_bom_and_crlf(git_kb: 
             '---\r\n\r\n# New: "A" # #\r\n\r\nA lead.\r\n'
         ).encode()
     )
-    _refused(kb, ("edit", "meta", PAGE, "conflict", "--unset"), "unsupported front-matter field")
-    assert (kb.content / PAGE).read_bytes() == text
     lint_result = _ok(kb, "lint", PAGE)
     assert "warning: deprecated: front matter conflict" in lint_result
     assert "front-matter title differs from H1" not in lint_result
+    _ok(kb, "edit", "meta", PAGE, "conflict", "--unset")
+    assert "conflict:" not in (kb.content / PAGE).read_text(encoding="utf-8").split("---", 2)[1]
     _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", "alpha")
     _ok(kb, "edit", "meta", PAGE, "aliases", "--remove", 'A "quote" \\ slash')
     assert b"aliases:" not in (kb.content / PAGE).read_bytes()
+
+
+@pytest.mark.parametrize("field", ["ttl", "verified", "sources", "conflict"])
+def test_meta_unsets_each_retired_front_matter_field(git_kb: Kb, field: str) -> None:
+    _prepare(git_kb)
+    _start(git_kb)
+
+    _ok(git_kb, "edit", "meta", PAGE, field, "--unset")
+
+    front_matter = (git_kb.content / PAGE).read_text(encoding="utf-8").split("---", 2)[1]
+    assert f"{field}:" not in front_matter
 
 
 def test_meta_title_edit_leaves_a_different_h1_and_prints_a_note(git_kb: Kb) -> None:

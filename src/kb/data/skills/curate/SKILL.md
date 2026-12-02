@@ -71,7 +71,7 @@ reference is deleted.
 - `kb edit meta ARTICLE title "New title"` — change a page title.
 - `kb edit meta ARTICLE aliases --add ALIAS` — add an alias.
 - `kb edit meta ARTICLE aliases --remove ALIAS` — remove an alias.
-- `kb edit meta ARTICLE sources --unset` — remove legacy source metadata after converting its citations to footnotes.
+- `kb edit meta ARTICLE FIELD --unset` — remove deprecated `ttl`, `verified`, `sources`, or `conflict` metadata after migrating its content.
 - `kb edit replace ARTICLE#N` — replace a numbered section with text from standard input.
 - `kb edit replace ARTICLE#top` — replace the lead between the H1 and first H2.
 - `kb edit append ARTICLE#N` — append paragraphs to a numbered section.
@@ -113,7 +113,7 @@ anchor is a section number, or `top` with `--after` for a new first H2.
 For a source-record correction in the latest commit, verify that the commit
 has never been pushed and that the index has no unrelated changes. Run
 `git reset --soft HEAD~1`, edit and stage the correction, then run
-`git commit --amend`. The hook checks the correction during the amend.
+`git commit` (plain). The content hook checks the correction during that commit.
 `kb record supersede` writes front-matter fields to both records.
 
 ## Supersede a value
@@ -238,7 +238,10 @@ during a stopped rebase is the only time to edit article files by hand.
 Do not rebase a batch by hand onto `origin`: a plain rebase replays commits
 that an upstream rewrite dropped. For a batch without an upstream ref,
 `kb curate rebase` refuses when HEAD holds commits below the batch that SHA
-lacks, and prints the commands to review and drop them.
+lacks. Review them with `git log --oneline SHA..PARENT`. If it shows only your
+own unpushed commits, keep them with `kb curate rebase RUN PARENT`. If it shows
+commits that origin dropped in a rewrite, run `git rebase --onto SHA PARENT`,
+then `kb curate rebase RUN SHA`.
 
 If `git rebase --skip` dropped a batch commit, `kb curate abandon RUN` clears
 the batch's refs. It refuses while a rebase is in progress or while any

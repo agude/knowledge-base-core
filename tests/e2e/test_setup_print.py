@@ -5,7 +5,17 @@ import sys
 
 from .harness import Kb
 
-WORKING = ("recall", "read", "map", "questions", "evidence", "observe", "gap", "propose")
+WORKING = (
+    "recall",
+    "read",
+    "map",
+    "links",
+    "questions",
+    "evidence",
+    "observe",
+    "gap",
+    "propose",
+)
 
 
 def test_print_instructions_writes_the_block_with_the_content_policy(kb: Kb) -> None:
