@@ -35,19 +35,6 @@ def code_block_lines(lines: Sequence[str]) -> frozenset[int]:
     )
 
 
-def code_span_lines(lines: Sequence[str]) -> frozenset[int]:
-    """Return source line indexes covered by inline code spans."""
-    text = "\n".join(lines)
-    covered: set[int] = set()
-    for match in _INLINE_HIDDEN.finditer(text):
-        if match["code"] is None:
-            continue
-        start_line = text.count("\n", 0, match.start())
-        end_line = text.count("\n", 0, match.end())
-        covered.update(range(start_line, end_line + 1))
-    return frozenset(covered)
-
-
 def inline_text(source: str, env: dict[str, object]) -> str:
     """Visible text from one source line, using the document's reference definitions."""
     tokens = _INLINE.parseInline(source, env)[0]

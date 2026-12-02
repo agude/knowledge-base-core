@@ -2,11 +2,11 @@
 
 import os
 import posixpath
+import re
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from string import punctuation
 from urllib.parse import quote
 
 from kb import corpus, git, links, locators, model, observation, publish, question, sections
@@ -18,6 +18,7 @@ RECENT_LIMIT = 100
 _LOG_FORMAT = "%x1e%H%x00%cs%x00%s%x00"
 EXPORT_MARKER = ".kb-export"
 EXPORT_MARKER_CONTENT = "kb export tree\n"
+_MARKDOWN_SPECIAL = frozenset("\\`*_[]#|~!")
 
 
 @dataclass(frozen=True)
@@ -63,10 +64,16 @@ def build(
         raise KbError(f"kb export: content root is not a directory: {root}")
 
     resolved_git_directory = _git_directory(content_root, git_directory)
+    common_git_directory = _git_common_directory(content_root, resolved_git_directory)
     if destination.is_symlink():
         raise KbError(f"kb export: output directory must not be a symlink: {destination}")
     output = destination.resolve()
-    _validate_destination(output, content_root, resolved_git_directory, protected_roots)
+    _validate_destination(
+        output,
+        content_root,
+        resolved_git_directory,
+        (common_git_directory, *protected_roots),
+    )
     _validate_existing_output(output, force)
 
     try:
@@ -74,7 +81,7 @@ def build(
         with tempfile.TemporaryDirectory(prefix="kb-export-", dir=output.parent) as temporary:
             staging = Path(temporary) / "tree"
             staging.mkdir()
-            skipped_paths: list[str] = []
+            skipped_paths: list[tuple[str, str]] = []
             documents = _copy_content(content_root, staging, skipped_paths)
             conflicts = _open_conflicts(content_root, skipped_paths)
             for conflict in conflicts:
@@ -90,8 +97,8 @@ def build(
             _write_text(staging / "disputed.md", _disputed_page(conflicts, documents))
             _write_text(staging / EXPORT_MARKER, EXPORT_MARKER_CONTENT)
             _replace_output(staging, output, Path(temporary), force=force)
-            for path in sorted(set(skipped_paths)):
-                sys.stderr.write(f"kb export: skipped unsafe symlink: {path}\n")
+            for path, reason in sorted(set(skipped_paths)):
+                sys.stderr.write(f"kb export: skipped symlink: {path} ({reason})\n")
     except KbError:
         raise
     except (OSError, RuntimeError, UnicodeError, ValueError) as error:
@@ -115,6 +122,25 @@ def _git_directory(root: Path, supplied: Path | None) -> Path:
     return Path(git_directory).resolve()
 
 
+def _git_common_directory(root: Path, git_directory: Path) -> Path:
+    """Resolve the shared Git directory, including the common directory of a worktree."""
+    result = git.run(
+        root,
+        f"--git-dir={git_directory}",
+        "rev-parse",
+        "--git-common-dir",
+        optional_locks=False,
+    )
+    if result.returncode != 0:
+        message = result.stderr.strip() or "Git command failed"
+        raise KbError(f"kb export: {message}")
+    common_directory = result.stdout.strip()
+    if not common_directory:
+        raise KbError(f"kb export: cannot find the common Git directory for {root}")
+    path = Path(common_directory)
+    return (path if path.is_absolute() else root / path).resolve()
+
+
 def _validate_destination(
     output: Path,
     root: Path,
@@ -127,7 +153,11 @@ def _validate_destination(
     resolved_home = Path.home().resolve() if home is None else home.resolve()
     if output == Path("/"):
         raise KbError(f"kb export: refusing unsafe output directory: {output}")
-    for protected in (resolved_home, root, git_directory, *protected_roots):
+    if output == resolved_home or resolved_home.is_relative_to(output):
+        raise KbError(
+            f"kb export: output directory overlaps a protected directory: {resolved_home}"
+        )
+    for protected in (root, git_directory, *protected_roots):
         resolved = protected.resolve()
         if _overlaps(output, resolved):
             raise KbError(f"kb export: output directory overlaps a protected directory: {resolved}")
@@ -148,24 +178,28 @@ def _validate_existing_output(output: Path, force: bool) -> None:
         return
     if not force:
         raise KbError(f"kb export: output directory is not empty: {output} (use --force)")
-    marker = output / EXPORT_MARKER
-    try:
-        has_marker = (
-            not marker.is_symlink()
-            and marker.is_file()
-            and marker.read_bytes() == EXPORT_MARKER_CONTENT.encode("utf-8")
-        )
-    except OSError:
-        has_marker = False
-    if not has_marker:
+    if not _has_export_marker(output):
         raise KbError(
             f"kb export: refusing --force for a non-empty directory without a valid "
             f"{EXPORT_MARKER} marker: {output}"
         )
 
 
+def _has_export_marker(output: Path) -> bool:
+    """Whether a directory contains the expected regular export marker file."""
+    marker = output / EXPORT_MARKER
+    try:
+        return (
+            not marker.is_symlink()
+            and marker.is_file()
+            and marker.read_bytes() == EXPORT_MARKER_CONTENT.encode("utf-8")
+        )
+    except OSError:
+        return False
+
+
 def _copy_content(
-    root: Path, output: Path, skipped_paths: list[str] | None = None
+    root: Path, output: Path, skipped_paths: list[tuple[str, str]] | None = None
 ) -> dict[str, model.Document]:
     """Copy both curated trees and render Markdown pages through the export transforms."""
     documents: dict[str, model.Document] = {}
@@ -187,7 +221,7 @@ def _copy_content(
 def _content_files(
     root: Path,
     area: str,
-    skipped_paths: list[str] | None = None,
+    skipped_paths: list[tuple[str, str]] | None = None,
     *,
     target_areas: tuple[str, ...] = AREAS,
 ) -> list[tuple[str, Path]]:
@@ -195,7 +229,12 @@ def _content_files(
     start = root / area
     if not start.is_dir() or start.is_symlink():
         if start.is_symlink() and skipped_paths is not None:
-            skipped_paths.append(start.relative_to(root).as_posix())
+            skipped_paths.append(
+                (
+                    start.relative_to(root).as_posix(),
+                    _symlink_reason(start, root, target_areas),
+                )
+            )
         return []
     found: list[tuple[str, Path]] = []
     for directory, subdirectories, filenames in os.walk(start, followlinks=False):
@@ -205,7 +244,12 @@ def _content_files(
             path = current / name
             if path.is_symlink():
                 if skipped_paths is not None:
-                    skipped_paths.append(path.relative_to(root).as_posix())
+                    skipped_paths.append(
+                        (
+                            path.relative_to(root).as_posix(),
+                            _symlink_reason(path, root, target_areas),
+                        )
+                    )
             else:
                 kept_directories.append(name)
         subdirectories[:] = kept_directories
@@ -215,11 +259,12 @@ def _content_files(
                 resolved = path.resolve(strict=True)
             except (OSError, RuntimeError):
                 if path.is_symlink() and skipped_paths is not None:
-                    skipped_paths.append(path.relative_to(root).as_posix())
+                    skipped_paths.append((path.relative_to(root).as_posix(), "dangling"))
                 continue
             if not resolved.is_file() or not _inside_areas(resolved, root, target_areas):
                 if path.is_symlink() and skipped_paths is not None:
-                    skipped_paths.append(path.relative_to(root).as_posix())
+                    reason = "a directory" if resolved.is_dir() else "outside the exported areas"
+                    skipped_paths.append((path.relative_to(root).as_posix(), reason))
                 continue
             found.append((path.relative_to(root).as_posix(), resolved))
     return sorted(found)
@@ -230,15 +275,26 @@ def _inside_areas(path: Path, root: Path, areas: tuple[str, ...]) -> bool:
     return any(path.is_relative_to(root / area) for area in areas)
 
 
+def _symlink_reason(path: Path, root: Path, target_areas: tuple[str, ...]) -> str:
+    """Describe why a skipped symlink cannot be copied as an exported file."""
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return "dangling"
+    if resolved.is_dir():
+        return "a directory"
+    if not resolved.is_file() or not _inside_areas(resolved, root, target_areas):
+        return "outside the exported areas"
+    return "outside the exported areas"
+
+
 def _read_file(path: Path, root: Path, allowed_areas: tuple[str, ...] | None = None) -> bytes:
-    """Read a file target after confirming that it remains inside the content root."""
+    """Read a file only after confirming that it remains inside the content root and areas."""
     resolved = path.resolve(strict=True)
-    if (
-        not resolved.is_relative_to(root)
-        or not resolved.is_file()
-        or (allowed_areas is not None and not _inside_areas(resolved, root, allowed_areas))
-    ):
+    if not resolved.is_relative_to(root) or not resolved.is_file():
         raise OSError(f"file target is outside the content root: {path}")
+    if allowed_areas is not None and not _inside_areas(resolved, root, allowed_areas):
+        raise OSError(f"file target is outside the permitted content areas: {path}")
     return resolved.read_bytes()
 
 
@@ -262,8 +318,8 @@ def _plain_observation_footnotes(document: model.Document, text: str) -> str:
     spans = [
         (
             starts[observation.line] + observation.column,
-            starts[observation.line] + observation.end_column,
-            observation.text,
+            starts[observation.end_line] + observation.end_column,
+            observation.locator,
         )
         for definition in document.footnotes.definitions
         for observation in definition.observations
@@ -273,7 +329,7 @@ def _plain_observation_footnotes(document: model.Document, text: str) -> str:
     return text
 
 
-def _open_conflicts(root: Path, skipped_paths: list[str]) -> list[Conflict]:
+def _open_conflicts(root: Path, skipped_paths: list[tuple[str, str]]) -> list[Conflict]:
     """Read open conflicts through the shared question index and front matter parser."""
     files = _content_files(
         root,
@@ -287,18 +343,13 @@ def _open_conflicts(root: Path, skipped_paths: list[str]) -> list[Conflict]:
         text = corpus.decode_text(_read_file(file, root, ("questions/open",)))
         documents.parse(path, text)
 
-    disputes = question.disputed_index(root, paths=paths, documents=documents)
     conflicts: list[Conflict] = []
     for path in paths:
         document = documents.read(path)
         if question.kind(document) != "conflict":
             continue
         target = document.scalar("target")
-        indexed_titles = disputes.get(target or "", ())
-        title = next(
-            (indexed for indexed in indexed_titles if indexed == document.title),
-            locators.display_title(document),
-        )
+        title = locators.display_title(document)
         try:
             claims = question.read_claims(document)
         except question.InvalidClaims as error:
@@ -323,8 +374,16 @@ def _write_conflict_notices(
         if document is None:
             continue
         if locator.fragment in (None, "top", "title"):
-            h1 = next((line for line in document.h1_positions if line >= document.body_start), None)
-            insertion_line = h1 + 1 if h1 is not None else document.body_start
+            first_body_line = document.body_start
+            while (
+                first_body_line < len(document.lines)
+                and not document.lines[first_body_line].strip()
+            ):
+                first_body_line += 1
+            if first_body_line in document.h1_positions:
+                insertion_line = first_body_line + 1
+            else:
+                insertion_line = document.body_start
         else:
             anchor = locators.heading_anchor(document, locator.fragment)
             if anchor is None:
@@ -591,22 +650,25 @@ def _recent_page_title(change: Change, documents: dict[str, model.Document]) -> 
     if change.deleted:
         return _plain_text(change.path)
     document = documents.get(change.path)
-    if document is None:
-        return _markdown_link(PurePosixPath(change.path).stem, "recent.md", change.path)
+    assert document is not None
     return _markdown_link(locators.display_title(document), "recent.md", change.path)
 
 
 def _plain_text(value: str) -> str:
     """Escape generated prose for Markdown and encode characters that can form HTML."""
     escaped: list[str] = []
-    for character in value:
+    list_marker = re.match(r"(?:[-+]|[0-9]+[.)])(?=\s|$)", value)
+    marker_character = -1
+    if list_marker is not None:
+        marker_character = 0 if value[0] in "-+" else list_marker.end() - 1
+    for index, character in enumerate(value):
         if character == "&":
             escaped.append("&amp;")
         elif character == "<":
             escaped.append("&lt;")
         elif character == ">":
             escaped.append("&gt;")
-        elif character in punctuation:
+        elif character in _MARKDOWN_SPECIAL or index == marker_character:
             escaped.append("\\" + character)
         else:
             escaped.append(character)
@@ -626,6 +688,7 @@ def _write_text(path: Path, text: str) -> None:
 
 def _replace_output(staging: Path, output: Path, temporary: Path, *, force: bool) -> None:
     """Replace the destination only after the entire export has been built."""
+    requires_marker = output.is_dir() and any(output.iterdir())
     _validate_existing_output(output, force)
     if not output.exists():
         staging.rename(output)
@@ -633,7 +696,14 @@ def _replace_output(staging: Path, output: Path, temporary: Path, *, force: bool
     backup = temporary / "previous"
     output.rename(backup)
     try:
+        _validate_existing_output(backup, force)
+        if requires_marker and not _has_export_marker(backup):
+            raise KbError(
+                f"kb export: refusing --force for a non-empty directory without a valid "
+                f"{EXPORT_MARKER} marker: {output}"
+            )
         staging.rename(output)
-    except OSError:
-        backup.rename(output)
+    except (KbError, OSError):
+        if backup.exists() and not output.exists():
+            backup.rename(output)
         raise

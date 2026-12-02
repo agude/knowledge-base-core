@@ -56,7 +56,7 @@ def make_export_repository(root: Path) -> tuple[Path, Path, Path]:
         "---\ntitle: Source guide\nconflict: legacy\n---\n# Source guide\n", encoding="utf-8"
     )
     (questions / "20261101-conflict.md").write_text(
-        "---\ntitle: Backup schedule dispute\nkind: conflict\n"
+        '---\ntitle: "Backup\'s Non-Root (weekly) *schedule*"\nkind: conflict\n'
         "target: knowledge/area/page.md#same\nclaims:\n"
         '  - {"text": "The schedule is weekly", "source": "sources/guide.md#1"}\n'
         '  - {"text": "The schedule is daily", "source": "Alex, 2026-11-30"}\n'
@@ -211,12 +211,14 @@ def test_export_builds_bare_repo_history_and_preserves_relative_tree(
     assert (output / "knowledge/area/diagram.bin").read_bytes() == b"\x00\xfffixture\r\n"
 
     disputed = (output / "disputed.md").read_text(encoding="utf-8")
-    assert "Backup schedule dispute" in disputed
+    assert "Backup's Non-Root (weekly)" in disputed
     assert "The schedule is weekly" in disputed
     assert "Unanswered gap" not in disputed
-    assert "> [!warning] Disputed: Backup schedule dispute" in page
-    assert r"> - The schedule is weekly — [sources\/guide\.md\#1](../../sources/guide.md#1)" in page
-    assert r"> - The schedule is daily — Alex\, 2026\-11\-30" in page
+    assert "> [!warning] Disputed: Backup's Non-Root (weekly) \\*schedule\\*" in page
+    assert r"> - The schedule is weekly — [sources/guide.md\#1](../../sources/guide.md#1)" in page
+    assert "> - The schedule is daily — Alex, 2026-11-30" in page
+    assert "Backup\\'s" not in disputed
+    assert "Non\\-Root" not in disputed
 
     recent = (output / "recent.md").read_text(encoding="utf-8")
     assert "- 2026-11-08 — Merge side content" in recent
@@ -226,8 +228,8 @@ def test_export_builds_bare_repo_history_and_preserves_relative_tree(
     renamed = next(line for line in recent.splitlines() if "Renamed current title" in line)
     assert renamed == "  - [Renamed current title](knowledge/area/renamed.md)"
     assert "knowledge/area/old.md" not in renamed
-    deleted = next(line for line in recent.splitlines() if "gone\\.md" in line)
-    assert deleted == r"  - knowledge\/area\/gone\.md"
+    deleted = next(line for line in recent.splitlines() if "gone.md" in line)
+    assert deleted == "  - knowledge/area/gone.md"
     assert "- 2026-11-03 — Remove obsolete page" in recent
     assert "Record observation only" not in recent
     assert "Update a page with an observation" in recent
@@ -278,6 +280,25 @@ def test_nonempty_output_without_force_is_refused_without_writing(tmp_path: Path
     assert result.returncode == 1
     assert "not empty" in result.stderr
     assert list(output.iterdir()) == [sentinel]
+
+
+def test_export_allows_a_destination_inside_home(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    home = kb.home
+    output = home / "site"
+
+    result = kb(
+        "export",
+        str(output),
+        "--root",
+        str(archive),
+        "--git-dir",
+        str(bare),
+        env={"HOME": str(home)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (output / ".kb-export").is_file()
 
 
 def test_force_refuses_an_unmarked_directory_without_deleting_files(tmp_path: Path, kb: Kb) -> None:
@@ -341,8 +362,13 @@ def test_export_lists_skipped_symlinks_on_stderr(tmp_path: Path, kb: Kb) -> None
     observations.mkdir(parents=True)
     target = observations / "secret.md"
     target.write_text("Secret observation.\n", encoding="utf-8")
-    link = archive / "knowledge" / "area" / "secret.md"
-    link.symlink_to(target)
+    knowledge_area = archive / "knowledge" / "area"
+    (knowledge_area / "assets").mkdir()
+    (knowledge_area / "secret.md").symlink_to(target)
+    (knowledge_area / "linked-directory").symlink_to(
+        knowledge_area / "assets", target_is_directory=True
+    )
+    (knowledge_area / "dangling.md").symlink_to(knowledge_area / "missing.md")
 
     result = kb(
         "export",
@@ -354,8 +380,12 @@ def test_export_lists_skipped_symlinks_on_stderr(tmp_path: Path, kb: Kb) -> None
     )
 
     assert result.returncode == 0, result.stderr
-    assert "skipped unsafe symlink: knowledge/area/secret.md" in result.stderr
+    assert "skipped symlink: knowledge/area/secret.md (outside the exported areas)" in result.stderr
+    assert "skipped symlink: knowledge/area/linked-directory (a directory)" in result.stderr
+    assert "skipped symlink: knowledge/area/dangling.md (dangling)" in result.stderr
     assert not (tmp_path / "site/knowledge/area/secret.md").exists()
+    assert not (tmp_path / "site/knowledge/area/linked-directory").exists()
+    assert not (tmp_path / "site/knowledge/area/dangling.md").exists()
 
 
 def test_malformed_conflict_is_listed_without_stopping_export(tmp_path: Path, kb: Kb) -> None:
@@ -382,7 +412,7 @@ def test_malformed_conflict_is_listed_without_stopping_export(tmp_path: Path, kb
     disputed = (tmp_path / "site/disputed.md").read_text(encoding="utf-8")
     assert "## Malformed question" in disputed
     assert "Detail that must not become part of the title" not in disputed
-    assert r"Malformed question: questions\/open\/malformed\.md" in disputed
+    assert "Malformed question: questions/open/malformed.md" in disputed
     assert "questions/open/malformed.md" in result.stderr
     assert "> [!warning] Disputed: Malformed question" not in (
         tmp_path / "site/knowledge/area/page.md"

@@ -74,7 +74,15 @@ conflicts as warning callouts, and lists them in `disputed.md`. Pass `--root`
 for a plain content directory and `--git-dir` for the bare repository that
 holds its history. Every export writes `DIR/.kb-export`. Use `--force` to
 replace a non-empty directory only when it contains that marker with the
-expected content.
+expected content. A page-only conflict target, `#top`, or `#title` places its
+callout at the page top: after the H1 when the H1 is the first nonblank body
+line, and at the body start otherwise. A heading target places its callout
+after that heading. Malformed conflict questions appear in `disputed.md` with
+their parse error and are reported on stderr; the export continues. Export
+refuses a destination that is itself a symlink. It refuses `DIR` when it equals
+home or is an ancestor of home, including `/`, and allows `DIR` inside home.
+`recent.md` requires Git 2.29 or later because first-parent history compares
+merges with their first parent starting with that version.
 
 ## Record a durable fact
 

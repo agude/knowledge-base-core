@@ -2,7 +2,7 @@
 
 import pytest
 
-from kb import model, sections
+from kb import markdown, model, sections
 
 ARTICLE = """---
 title: T
@@ -42,6 +42,40 @@ def test_replace_drops_the_legacy_section_marker() -> None:
     assert "Body one." not in edited.text
     assert "New body.\n\n### Sub\n\nNew sub.\n\n## Two\n" in edited.text
     assert _outline(edited.text) == [("1", "One"), ("1.1", "Sub"), ("2", "Two")]
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "## One `\n<!-- kb-section: ttl=5 -->\n\nRun `ls`.\n",
+        "## One\n<!-- kb-section: ttl=5; sources=old` -->\n\nRun `ls`.\n",
+        "## One\n\nRun `ls`.\n\n<!-- kb-section: ttl=5 -->\n",
+    ],
+    ids=["stray-before-marker", "unclosed-on-marker-line", "closed-span-before-marker"],
+)
+def test_replace_removes_legacy_markers_near_inline_backticks(replacement: str) -> None:
+    edited = sections.replace(ARTICLE, "1", replacement)
+    replaced_section = model.parse("", edited.text).section("1")
+
+    assert "<!-- kb-section:" not in edited.text
+    assert replaced_section is not None
+    assert "ttl" not in replaced_section.meta
+
+
+def test_markerless_stripping_does_not_parse_code_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def code_blocks(lines: tuple[str, ...]) -> frozenset[int]:
+        calls.append(lines)
+        return frozenset()
+
+    monkeypatch.setattr(markdown, "code_block_lines", code_blocks)
+
+    sections.strip_legacy_markers("# Page\n\nBody.\n")
+    assert calls == []
+
+    sections.strip_legacy_markers("# Page\n\n## Section\n<!-- kb-section: ttl=5 -->\n")
+    assert len(calls) == 1
 
 
 def test_replace_with_two_sections_splits_one_and_renumbers_the_rest() -> None:

@@ -1,5 +1,6 @@
 """Tests for the site export transformations and generated content."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -22,10 +23,8 @@ from kb.question import Claim
             "# Page\n\n\nText.\n",
         ),
         (
-            "# Page\n\n```md\n<!-- kb-section: sources=example -->\n```\n\n"
-            "Inline `<!-- kb-section: ttl=1 -->` stays.\n",
-            "# Page\n\n```md\n<!-- kb-section: sources=example -->\n```\n\n"
-            "Inline `<!-- kb-section: ttl=1 -->` stays.\n",
+            "# Page\n\n```md\n<!-- kb-section: sources=example -->\n```\n",
+            "# Page\n\n```md\n<!-- kb-section: sources=example -->\n```\n",
         ),
         (
             "# Page\r\n\r\n<!-- kb-section: ttl=5 -->\r\n\r\nText.\r\n",
@@ -40,8 +39,16 @@ from kb.question import Claim
             "# Page\n\n    <!-- kb-section: ttl=5 -->\n",
         ),
         (
-            "# Page\n\n`example\n<!-- kb-section: ttl=5 -->\nexample`\n",
-            "# Page\n\n`example\n<!-- kb-section: ttl=5 -->\nexample`\n",
+            "# Page\n\nPress the ` key.\n\n## Section\n<!-- kb-section: ttl=5 -->\n\nRun `ls`.\n",
+            "# Page\n\nPress the ` key.\n\n## Section\n\nRun `ls`.\n",
+        ),
+        (
+            "# Page\n\n## Section\n<!-- kb-section: ttl=5; sources=old` -->\n\nRun `ls`.\n",
+            "# Page\n\n## Section\n\nRun `ls`.\n",
+        ),
+        (
+            "# Page\n\n## Section\n\nRun `ls`.\n\n<!-- kb-section: ttl=5 -->\n",
+            "# Page\n\n## Section\n\nRun `ls`.\n",
         ),
         (
             "# Page\n\n<!-- kb-section: ttl=5 --> trailing\n",
@@ -51,11 +58,13 @@ from kb.question import Claim
     ids=[
         "single-line",
         "multi-line",
-        "fenced-and-inline-code",
+        "fenced-code",
         "crlf",
         "fence-nested-in-list",
         "indented-code",
-        "multiline-code-span",
+        "stray-backtick-before-marker",
+        "unclosed-backtick-on-marker-line",
+        "closed-span-before-marker",
         "malformed-trailing-text",
     ],
 )
@@ -171,8 +180,31 @@ def test_export_positions_split_only_on_lf(separator: str, tmp_path: Path) -> No
             "[^one]: See `\nobservations/archived/missing.md#s`",
             "[^one]: See observations/archived/missing.md#s",
         ),
+        (
+            "[^one]: See `observations/2026/\n    a.md` and more",
+            "[^one]: See observations/2026/ a.md and more",
+        ),
+        (
+            "[^one]: See `observations/2026/\n\ta.md` and more",
+            "[^one]: See observations/2026/ a.md and more",
+        ),
+        (
+            "[^one]: See `observations/archived/a.md`",
+            "[^one]: See observations/archived/a.md",
+        ),
+        (
+            "[^one]: `observations/a.md`, then `observations/2026/\n    b.md`.",
+            "[^one]: observations/a.md, then observations/2026/ b.md.",
+        ),
     ],
-    ids=["single-line-code", "multiline-code"],
+    ids=[
+        "single-line",
+        "span-starts-on-next-line",
+        "four-space-continuation",
+        "tab-continuation",
+        "ends-at-end-of-line",
+        "two-locators-one-multiline",
+    ],
 )
 def test_observation_locators_are_plain_only_inside_footnote_definitions(
     definition: str, expected: str
@@ -258,8 +290,8 @@ def test_conflict_callouts_resolve_duplicate_anchors_and_keep_stable_order(
     assert rendered.index("> [!warning] Disputed: Third duplicate question") == (
         third_heading + len("## Same") + 1
     )
-    assert r"> - First claim — [sources\/record\.md\#1](../../sources/record.md#1)" in rendered
-    assert r"> - Later claim — Alex\, 2026\-11\-30" in rendered
+    assert r"> - First claim — [sources/record.md\#1](../../sources/record.md#1)" in rendered
+    assert "> - Later claim — Alex, 2026-11-30" in rendered
     assert "> [!warning] Disputed: Stale question" not in rendered
     assert rendered.count("> [!warning]") == 4
 
@@ -283,10 +315,10 @@ def test_disputed_page_includes_stale_targets_and_claim_sources() -> None:
 
     result = export._disputed_page(conflicts, {page.path: page})
 
-    assert r"Target: knowledge\/page\.md\#removed" in result
-    assert r"Target: [knowledge\/page\.md\#existing](knowledge/page.md#existing)" in result
-    assert r"- Claim — observations\/archived\/old\.md\#1" in result
-    assert r"- Fact — [sources\/fact\.md](sources/fact.md)" in result
+    assert r"Target: knowledge/page.md\#removed" in result
+    assert r"Target: [knowledge/page.md\#existing](knowledge/page.md#existing)" in result
+    assert r"- Claim — observations/archived/old.md\#1" in result
+    assert r"- Fact — [sources/fact.md](sources/fact.md)" in result
 
 
 @pytest.mark.parametrize(
@@ -335,6 +367,25 @@ def test_page_top_conflict_without_h1_goes_before_page_content(tmp_path: Path) -
     assert rendered.index("> [!warning]") < rendered.index("Lead paragraph.")
 
 
+def test_page_top_conflict_precedes_body_when_h1_is_not_the_first_block(tmp_path: Path) -> None:
+    output = tmp_path / "tree"
+    page_path = "knowledge/page.md"
+    page = output / page_path
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        "---\ntitle: Page\n---\n\nLead paragraph.\n\n# Page\n",
+        encoding="utf-8",
+    )
+    documents = {page_path: model.parse(page_path, page.read_text(encoding="utf-8"))}
+    conflict = export.Conflict("questions/open/top.md", "Question", page_path, ())
+
+    export._write_conflict_notices(output, documents, [conflict])
+
+    rendered = page.read_text(encoding="utf-8")
+    assert rendered.index("> [!warning]") < rendered.index("Lead paragraph.")
+    assert rendered.index("Lead paragraph.") < rendered.index("# Page")
+
+
 @pytest.mark.parametrize(
     ("target", "expected_href"),
     [
@@ -362,8 +413,16 @@ def test_disputed_links_use_the_heading_anchor(target: str, expected_href: str) 
         ("> raw", "&gt; raw"),
         ("A & B", "A &amp; B"),
         ("# heading", r"\# heading"),
-        ("[label] | (path)", r"\[label\] \| \(path\)"),
+        ("[label] | (path)", r"\[label\] \| (path)"),
         (r"back\\slash", r"back\\\\slash"),
+        ("Berd's Non-Root", "Berd's Non-Root"),
+        ("(Concord)", "(Concord)"),
+        ("!important", r"\!important"),
+        ("~strike~", r"\~strike\~"),
+        ("- list item", r"\- list item"),
+        ("+ list item", r"\+ list item"),
+        ("3. list item", r"3\. list item"),
+        ("4) list item", r"4\) list item"),
     ],
     ids=[
         "asterisks",
@@ -375,6 +434,14 @@ def test_disputed_links_use_the_heading_anchor(target: str, expected_href: str) 
         "hash",
         "links",
         "backslash",
+        "apostrophe-and-hyphen",
+        "parentheses",
+        "leading-exclamation",
+        "tildes",
+        "leading-dash",
+        "leading-plus",
+        "leading-ordered-period",
+        "leading-ordered-paren",
     ],
 )
 def test_generated_prose_escapes_markdown_and_html(value: str, expected: str) -> None:
@@ -479,8 +546,8 @@ def test_recent_page_groups_pages_under_the_commit_and_leaves_deleted_paths_unli
 
     assert r"- 2026-11-30 — Update \*page\* &lt;b&gt;&amp;" in rendered
     assert "  - [Current page title](knowledge/current.md)" in rendered
-    deleted = next(line for line in rendered.splitlines() if "deleted\\.md" in line)
-    assert deleted == r"  - knowledge\/deleted\.md"
+    deleted = next(line for line in rendered.splitlines() if "deleted.md" in line)
+    assert deleted == "  - knowledge/deleted.md"
 
 
 @pytest.mark.parametrize(
@@ -549,17 +616,74 @@ def test_content_symlinks_are_limited_to_exported_areas(
         linked.unlink()
         linked = directory_link
 
-    skipped: list[str] = []
+    skipped: list[tuple[str, str]] = []
     output = tmp_path / "tree"
     documents = export._copy_content(root, output, skipped)
 
     assert ("knowledge/assets/linked.md" in documents) is is_copied
     if target_kind == "directory":
         assert not (output / "knowledge/assets/linked-directory").exists()
-        assert "knowledge/assets/linked-directory" in skipped
+        assert ("knowledge/assets/linked-directory", "a directory") in skipped
     else:
-        assert ("knowledge/assets/linked.md" in skipped) is (not is_copied)
+        assert any(path == "knowledge/assets/linked.md" for path, _ in skipped) is (not is_copied)
+        if target_kind == "dangling":
+            assert ("knowledge/assets/linked.md", "dangling") in skipped
+        elif target_kind in {"observations", "questions", "outside", "chain-outside"}:
+            assert ("knowledge/assets/linked.md", "outside the exported areas") in skipped
         assert (output / "knowledge/assets/linked.md").exists() is is_copied
+
+
+def test_read_file_rechecks_that_the_resolved_target_is_in_an_exported_area(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "content"
+    (root / "knowledge").mkdir(parents=True)
+    (root / "sources").mkdir()
+    outside = root / "observations" / "archived" / "outside.md"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("Outside.\n", encoding="utf-8")
+
+    with pytest.raises(OSError, match="outside the permitted content areas"):
+        export._read_file(outside, root, export.AREAS)
+
+
+def test_export_protects_the_common_git_directory_of_a_linked_worktree(tmp_path: Path) -> None:
+    main = tmp_path / "main"
+    main.mkdir()
+    environment = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+    }
+
+    def run_git(directory: Path, *arguments: str) -> None:
+        subprocess.run(
+            ["git", *arguments],
+            cwd=directory,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    run_git(main, "init", "-q", "-b", "main")
+    run_git(main, "config", "user.name", "Test Author")
+    run_git(main, "config", "user.email", "author@example.invalid")
+    (main / "knowledge").mkdir()
+    (main / "sources").mkdir()
+    (main / "knowledge/page.md").write_text("# Page\n", encoding="utf-8")
+    (main / "sources/source.md").write_text("# Source\n", encoding="utf-8")
+    run_git(main, "add", "--all")
+    run_git(main, "commit", "-q", "-m", "Add content")
+    linked = tmp_path / "linked"
+    run_git(main, "worktree", "add", "-q", "--detach", str(linked), "HEAD")
+    output = main / ".git" / "kbout"
+
+    with pytest.raises(KbError, match="overlaps a protected directory"):
+        export.build(output, linked, None, force=False)
+
+    assert not output.exists()
 
 
 def test_copies_non_markdown_files_byte_for_byte(tmp_path: Path) -> None:
@@ -575,30 +699,36 @@ def test_copies_non_markdown_files_byte_for_byte(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "destination_kind",
+    ("destination_kind", "refused"),
     [
-        "slash",
-        "home-equal",
-        "home-inside",
-        "home-contains",
-        "content-equal",
-        "content-inside",
-        "content-contains",
-        "configured-equal",
-        "configured-inside",
-        "configured-contains",
-        "git-equal",
-        "git-inside",
-        "git-contains",
+        ("slash", True),
+        ("home-equal", True),
+        ("home-inside", False),
+        ("home-contains", True),
+        ("content-equal", True),
+        ("content-inside", True),
+        ("content-contains", True),
+        ("configured-equal", True),
+        ("configured-inside", True),
+        ("configured-contains", True),
+        ("git-equal", True),
+        ("git-inside", True),
+        ("git-contains", True),
     ],
 )
-def test_refuses_unsafe_destinations(tmp_path: Path, destination_kind: str) -> None:
+def test_protects_unsafe_destinations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    destination_kind: str,
+    refused: bool,
+) -> None:
     home = tmp_path / "home-root" / "home"
     root = tmp_path / "content-container" / "content"
     configured = tmp_path / "configured-container" / "configured-content"
     git_directory = tmp_path / "git-container" / "bare.git"
     for directory in (home, root, configured, git_directory):
         directory.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
     destinations = {
         "slash": Path("/"),
         "home-equal": home,
@@ -615,13 +745,20 @@ def test_refuses_unsafe_destinations(tmp_path: Path, destination_kind: str) -> N
         "git-contains": git_directory.parent,
     }
 
-    with pytest.raises(KbError, match=r"refusing unsafe|overlaps a protected directory"):
+    if refused:
+        with pytest.raises(KbError, match=r"refusing unsafe|overlaps a protected directory"):
+            export._validate_destination(
+                destinations[destination_kind].resolve(),
+                root.resolve(),
+                git_directory.resolve(),
+                (configured.resolve(),),
+            )
+    else:
         export._validate_destination(
             destinations[destination_kind].resolve(),
             root.resolve(),
             git_directory.resolve(),
             (configured.resolve(),),
-            home=home,
         )
 
 
@@ -632,6 +769,7 @@ def test_refuses_unsafe_destinations(tmp_path: Path, destination_kind: str) -> N
         (None, True, "without a valid"),
         ("wrong", True, "without a valid"),
         ("symlink", True, "without a valid"),
+        ("directory", True, "without a valid"),
         (export.EXPORT_MARKER_CONTENT, False, "not empty"),
         (export.EXPORT_MARKER_CONTENT, True, None),
     ],
@@ -640,6 +778,7 @@ def test_refuses_unsafe_destinations(tmp_path: Path, destination_kind: str) -> N
         "missing-with-force",
         "invalid-marker",
         "symlink-marker",
+        "directory-marker",
         "valid-without-force",
         "valid-with-force",
     ],
@@ -654,6 +793,8 @@ def test_force_requires_the_export_marker(
         target = tmp_path / "marker-target"
         target.write_text(export.EXPORT_MARKER_CONTENT, encoding="utf-8")
         (output / export.EXPORT_MARKER).symlink_to(target)
+    elif marker == "directory":
+        (output / export.EXPORT_MARKER).mkdir()
     elif marker is not None:
         (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
 
@@ -665,26 +806,46 @@ def test_force_requires_the_export_marker(
     assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
 
 
-@pytest.mark.parametrize(
-    ("name_status", "expected"),
-    [
-        ("\nM\0knowledge/page.md\0", [("M", "knowledge/page.md", None)]),
-        (
-            "\nR100\0knowledge/old.md\0knowledge/new.md\0",
-            [("R", "knowledge/new.md", "knowledge/old.md")],
-        ),
-        ("\nD\0sources/gone.md\0", [("D", "sources/gone.md", None)]),
-    ],
-    ids=["modified", "renamed", "deleted"],
-)
-def test_recent_change_records_use_the_shared_name_status_parser(
-    name_status: str, expected: list[tuple[str, str, str | None]]
+@pytest.mark.parametrize("replacement_has_file", [False, True], ids=["emptied", "unmarked"])
+def test_replace_output_rechecks_the_moved_tree_and_restores_an_invalid_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replacement_has_file: bool,
 ) -> None:
-    from kb import publish
+    output = tmp_path / "site"
+    output.mkdir()
+    (output / export.EXPORT_MARKER).write_text(export.EXPORT_MARKER_CONTENT, encoding="utf-8")
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    if replacement_has_file:
+        (replacement / "keep.txt").write_text("keep", encoding="utf-8")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    (staging / "new.txt").write_text("new", encoding="utf-8")
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    validate = export._validate_existing_output
 
-    parsed = publish.parse_name_status(name_status.removeprefix("\n"))
+    def replace_after_validation(path: Path, force: bool) -> None:
+        validate(path, force)
+        if path == output:
+            path.rename(original)
+            replacement.rename(path)
 
-    assert [(change.status, change.path, change.old_path) for change in parsed] == expected
+    monkeypatch.setattr(export, "_validate_existing_output", replace_after_validation)
+
+    with pytest.raises(KbError, match="without a valid"):
+        export._replace_output(staging, output, temporary, force=True)
+
+    if replacement_has_file:
+        assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
+    else:
+        assert list(output.iterdir()) == []
+    assert (original / export.EXPORT_MARKER).read_text(encoding="utf-8") == (
+        export.EXPORT_MARKER_CONTENT
+    )
+    assert (staging / "new.txt").read_text(encoding="utf-8") == "new"
 
 
 def test_recent_changes_group_merge_pages_and_bound_the_history(

@@ -64,8 +64,8 @@ class Observation:
     locator: str
     line: int
     column: int
+    end_line: int
     end_column: int
-    text: str
 
 
 @dataclass(frozen=True)
@@ -213,14 +213,14 @@ def _scan(
     observations: list[Observation] = []
     newlines = [match.start() for match in re.finditer("\n", text)]
     bases: dict[int, int] = {}
-    for match in _INLINE.finditer(text):
-        line_offset = bisect_right(newlines, match.start())
-        line = start + line_offset
+
+    def source_column(line_offset: int) -> int:
         if line_offset not in bases:
             previous_newline = newlines[line_offset - 1] if line_offset else -1
             content_start = previous_newline + 1
             content_end = newlines[line_offset] if line_offset < len(newlines) else len(text)
             content = text[content_start:content_end]
+            line = start + line_offset
             if line < len(source_lines):
                 column = source_lines[line].find(content, source_columns.get(line, 0))
                 if column < 0:
@@ -230,15 +230,29 @@ def _scan(
             bases[line_offset] = max(column, 0)
             if column >= 0:
                 source_columns[line] = column + len(content)
+        return bases[line_offset]
+
+    for match in _INLINE.finditer(text):
+        line_offset = bisect_right(newlines, match.start())
+        line = start + line_offset
         previous_newline = newlines[line_offset - 1] if line_offset else -1
-        column = bases[line_offset] + match.start() - previous_newline - 1
+        column = source_column(line_offset) + match.start() - previous_newline - 1
         if label := match["label"]:
             references.append(Reference(label.casefold(), line, column))
         elif (code := match["code"]) is not None:
             locator = code.replace("\n", " ").strip()
             if locator.startswith("observations/"):
+                end_line_offset = bisect_right(newlines, match.end() - 1)
+                previous_end_newline = newlines[end_line_offset - 1] if end_line_offset else -1
+                end_column = source_column(end_line_offset) + match.end() - previous_end_newline - 1
                 observations.append(
-                    Observation(locator, line, column, column + len(match[0]), locator)
+                    Observation(
+                        locator,
+                        line,
+                        column,
+                        start + end_line_offset,
+                        end_column,
+                    )
                 )
     return tuple(references), tuple(observations)
 
