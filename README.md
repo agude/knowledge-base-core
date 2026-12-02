@@ -27,18 +27,28 @@ kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
-kb edit {replace,append,insert,move,remove,meta,extract,merge} ...
+kb edit {replace,append,insert,move,remove,supersede,meta,extract,merge} ...
 kb record {add,supersede} ...
 kb mv OLD NEW [--title NEW_TITLE]
 kb rm PATH
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
-kb curate {start,status,next,complete,amend,defer,drop,finish} ...
+kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
 kb gap --title TITLE --body TEXT --context PATH \
   [--kind conflict --target ARTICLE#SLUG --claim TEXT=SOURCE ...]
 kb sync [--status | --no-push | --dry-run]  # harvest transcripts and sync content
 kb --help             # every command
 ```
+
+### Wiki pages
+
+The KB is a wiki for Alex and agents. Give a project, system or device,
+person, organization, place, or recurring topic its own page when two or more
+pages reference it or when it has changing state; otherwise keep it in a
+section of its parent page. Summarize an entity in one sentence of context and
+a link to its page. Give each mutable fact exactly one home. Write
+`as of YYYY-MM-DD` beside facts that change; do not record counts or other
+facts that decay silently.
 
 Locators look like `knowledge/infra/nas.md#2` (an H2 section), `#1.1` (an H3
 section), `#top` (the prose before the first H2), `#title`, or a bare path. Every
