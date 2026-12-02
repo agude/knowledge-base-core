@@ -868,7 +868,8 @@ def test_recent_changes_group_merge_pages_and_bound_the_history(
         return subprocess.CompletedProcess(words, 0, log, "")
 
     monkeypatch.setattr(git, "run", run)
-    commits = export._recent_changes(Path("/content"), Path("/git"), {})
+    target_commit = "a" * 40
+    commits = export._recent_changes(Path("/content"), Path("/git"), {}, commit_id=target_commit)
 
     assert [commit.subject for commit in commits] == ["Merge side content", "Update two pages"]
     assert [page.path for page in commits[0].pages] == ["knowledge/merged.md"]
@@ -878,6 +879,7 @@ def test_recent_changes_group_merge_pages_and_bound_the_history(
     assert "--first-parent" in words
     assert "--diff-merges=first-parent" not in words
     assert "--max-count=100" in words
+    assert target_commit in words
     assert ":(top,glob)knowledge/**/*.md" in words
     assert ":(top,glob)sources/**/*.md" in words
 

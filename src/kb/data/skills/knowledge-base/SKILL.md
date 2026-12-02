@@ -93,4 +93,4 @@ must already be committed.
 - `kb gap --title TITLE --body TEXT --context PATH --kind conflict --target ARTICLE#SLUG --claim TEXT=SOURCE --claim TEXT=SOURCE` — record competing claims against a heading.
 - `kb resolve QUESTION --answer TEXT --destination ARTICLE#N` — answer and resolve a question.
 - `kb resolve QUESTION --answer TEXT --obsolete` — resolve a question that no longer applies.
-- `kb export DIR [--git-dir BARE] [--root CONTENT] [--force]` — build a publishable Markdown tree.
+- `kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA] [--force]` — build a publishable Markdown tree; `contrib/site/` holds the Quartz site that uses it.

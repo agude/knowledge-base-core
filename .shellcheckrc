@@ -1,0 +1,2 @@
+# SC2250 only enforces brace style; this repository uses quoted unbraced references.
+disable=SC2250

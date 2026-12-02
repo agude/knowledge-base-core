@@ -10,12 +10,12 @@ from kb.args import Spec
 from kb.platform import config_file
 
 SPEC = Spec(
-    usage="export DIR [--git-dir BARE] [--root CONTENT] [--force]",
+    usage="export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]",
     summary=(
         "Write a publishable tree containing knowledge/ and sources/ pages, generated indexes, "
         "open conflict notices, and recent page changes."
     ),
-    valued=frozenset({"--git-dir", "--root"}),
+    valued=frozenset({"--git-dir", "--root", "--commit"}),
     switches=frozenset({"--force"}),
 )
 
@@ -51,6 +51,7 @@ def run(words: Sequence[str]) -> int:
         git_directory,
         force="--force" in parsed.switches,
         protected_roots=protected_roots,
+        commit_id=parsed.values.get("--commit"),
     )
     sys.stdout.write(f"Exported: {destination}\n")
     return 0

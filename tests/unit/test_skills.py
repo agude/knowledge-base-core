@@ -368,7 +368,10 @@ def test_each_wiki_rule_has_one_skill_owner(owner: str, key_phrase: str) -> None
         ("knowledge-base", "kb gap --title TITLE --body TEXT --context PATH"),
         ("knowledge-base", "kb resolve QUESTION --answer TEXT --destination ARTICLE#N"),
         ("knowledge-base", "kb resolve QUESTION --answer TEXT --obsolete"),
-        ("knowledge-base", "kb export DIR [--git-dir BARE] [--root CONTENT] [--force]"),
+        (
+            "knowledge-base",
+            "kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA] [--force]",
+        ),
         (
             "curate",
             'kb new knowledge/fixtures/sample-project.md --template project --title "Sample Project"',

@@ -16,8 +16,24 @@ configuration:
   links:
     markdownLinkResolution: relative
   publishAssets: referenced
+  theme:
+    fontOrigin: local
+    cdnCaching: false
 
 plugins:
+  # Pages use local fonts only: no Google Fonts links from <Head> or this plugin.
+  - source: "@quartz-community/quartz-fonts"
+    options:
+      fontOrigin: local
+  - source: "@quartz-community/og-image"
+    enabled: false
+  - source: "@quartz-community/latex"
+    enabled: false
+  - source: "@quartz-community/article-title"
+    enabled: false
+  # The default footer links to Quartz's GitHub and Discord.
+  - source: "@quartz-community/footer"
+    enabled: false
   - source: "@quartz-community/github-flavored-markdown"
     options:
       singleTilde: false

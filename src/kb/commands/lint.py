@@ -19,7 +19,7 @@ SPEC = Spec(
     usage=(
         "lint [PATH...] [--strict] [--verbose]\n"
         "       kb lint --stale [N]\n"
-        "       kb lint --records-since SHA --git-dir BARE"
+        "       kb lint --records-since SHA --git-dir BARE [--until SHA]"
     ),
     summary=(
         "Check article structure and metadata. PATH is under knowledge/ (default: all of "
@@ -27,9 +27,10 @@ SPEC = Spec(
         "page.\n"
         "Without PATH or --strict, warnings are summarized unless you pass --verbose.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20).\n"
-        "--records-since checks V5 source-record immutability from SHA through BARE's HEAD."
+        "--records-since checks V5 source-record immutability after SHA through BARE's HEAD, "
+        "or --until SHA. SHA must be an ancestor of the range end."
     ),
-    valued=frozenset({"--records-since", "--git-dir"}),
+    valued=frozenset({"--records-since", "--git-dir", "--until"}),
     switches=frozenset({"--strict", "--verbose", "--stale"}),
 )
 
@@ -46,19 +47,28 @@ def run(words: Sequence[str]) -> int:
             parsed.words
             or "--git-dir" not in parsed.values
             or parsed.switches
-            or set(parsed.values) != {"--records-since", "--git-dir"}
+            or set(parsed.values) - {"--records-since", "--git-dir", "--until"}
         ):
             raise SPEC.usage_error()
-        findings = publish.record_range_findings(
-            Path(parsed.values["--git-dir"]), parsed.values["--records-since"]
-        )
+        try:
+            findings = publish.record_range_findings(
+                Path(parsed.values["--git-dir"]),
+                parsed.values["--records-since"],
+                parsed.values.get("--until"),
+            )
+        except KbError as error:
+            sys.stderr.write(f"{error}\n")
+            return 2
         findings.sort(key=lambda finding: (finding.path, finding.line, finding.message))
         sys.stdout.write("\n".join(str(finding) for finding in findings))
         if findings:
             sys.stdout.write("\n")
-        sys.stdout.write(f"V5: {len(findings)} error(s) since {parsed.values['--records-since']}\n")
+        end = parsed.values.get("--until", "HEAD")
+        sys.stdout.write(
+            f"V5: {len(findings)} error(s) after {parsed.values['--records-since']} through {end}\n"
+        )
         return 1 if findings else 0
-    if "--git-dir" in parsed.values:
+    if "--git-dir" in parsed.values or "--until" in parsed.values:
         raise SPEC.usage_error()
 
     stale_limit = None

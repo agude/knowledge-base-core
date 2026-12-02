@@ -235,6 +235,29 @@ def test_export_builds_bare_repo_history_and_preserves_relative_tree(
     assert "Update a page with an observation" in recent
 
 
+def test_export_recent_history_stops_at_selected_commit(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    commits = run_git(bare, "rev-list", "--reverse", "main").splitlines()
+    selected_commit = commits[1]
+    output = tmp_path / "site-at-commit"
+
+    result = kb(
+        "export",
+        str(output),
+        "--git-dir",
+        str(bare),
+        "--root",
+        str(archive),
+        "--commit",
+        selected_commit,
+    )
+
+    assert result.returncode == 0, result.stderr
+    recent = (output / "recent.md").read_text(encoding="utf-8")
+    assert "Move the page" in recent
+    assert "Remove obsolete page" not in recent
+
+
 def test_export_is_repeatable_and_force_removes_stale_files(tmp_path: Path, kb: Kb) -> None:
     _, bare, archive = make_export_repository(tmp_path)
     output = tmp_path / "site"
@@ -423,7 +446,10 @@ def test_export_command_help_and_usage(kb: Kb) -> None:
     help_result = kb("export", "--help")
     usage_result = kb("export")
 
-    assert "Usage: kb export DIR [--git-dir BARE] [--root CONTENT] [--force]" in help_result.stdout
+    assert (
+        "Usage: kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]"
+        in help_result.stdout
+    )
     assert usage_result.returncode == 1
     assert "Usage: kb export DIR" in usage_result.stderr
 

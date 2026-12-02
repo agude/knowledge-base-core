@@ -1,19 +1,10 @@
 # LAN knowledge base site
 
-This directory builds a static Quartz site from a read-only bare content repository. The builder polls the repository and publishes a completed build to a named volume. nginx serves that volume on localhost with basic authentication.
+This Compose project builds a static Quartz site from a read-only bare content repository. The builder polls for commits and publishes completed builds to a named volume. nginx serves the current build on localhost behind basic authentication.
 
-## Versions
+## First install on DSM 7.2
 
-- Quartz: `v5.3.1`, cloned at that tag and installed with its committed `package-lock.json` using `npm ci`.
-- Node: `node:22.22.0-bookworm-slim`, matching Quartz 5.3.1's `.node-version`.
-- nginx: `nginx:1.31.10-alpine`.
-- uv: `ghcr.io/astral-sh/uv:0.12.18`, used to install the wheel's locked runtime dependencies.
-
-Quartz 5.3.1 reads plugin configuration from `quartz.config.yaml` and loads TypeScript overrides from `quartz.ts`. The maintained `quartz.config.ts` is copied to `quartz.ts` in the image; it loads `quartz.layout.ts`. The Obsidian and GFM plugin options are in `quartz.config.yaml`. Their names were checked against the `v5.3.1` source and plugin documentation.
-
-## Build and start
-
-Run these commands from the repository root to build the wheel and place it in the Docker build context:
+DSM does not include `just` or `uv`. Build the Python wheel on a workstation with this repository and copy the single wheel to the NAS project directory.
 
 ```sh
 just build
@@ -21,59 +12,59 @@ mkdir -p contrib/site/dist
 cp dist/*.whl contrib/site/dist/
 ```
 
-Create an htpasswd file. `openssl passwd -apr1` prompts for the password; nginx reads the hash at runtime.
+Copy the repository's root `pyproject.toml`, `uv.lock`, `README.md`, and `LICENSE.md`, plus `contrib/site/`, to the NAS while preserving those paths. Include the wheel in `contrib/site/dist/`. The Docker image build needs internet access to Docker Hub, GitHub, npm, and GitHub Container Registry (GHCR). It downloads the pinned Quartz source and plugins, Node and nginx base images, and uv. Use Docker Engine 24 or newer for the Dockerfile heredoc.
+
+Create an htpasswd file in the NAS project directory. `openssl passwd -apr1` prompts for the password. nginx workers run as UID 101 in the web container, so that UID must be able to read the hash file.
 
 ```sh
-openssl passwd -apr1
+printf 'alex:%s\n' "$(openssl passwd -apr1)" > htpasswd
+chmod 0644 htpasswd
 ```
 
-Write the result as `username:hash`. nginx worker processes run as UID 101
-inside the web container, so that UID must be able to read the file. For
-example:
+Create the Compose environment file and edit every deployment value:
 
 ```sh
-printf 'alex:%s\n' "$(openssl passwd -apr1)" > contrib/site/htpasswd
-sudo chgrp 101 contrib/site/htpasswd
-chmod 0640 contrib/site/htpasswd
+cp .env.example .env
 ```
 
-Set the deployment values. Use the numeric UID and GID that own the NAS bare repository so the builder can read it. Keep `BIND_ADDRESS` at `127.0.0.1`; this prevents direct LAN access to the published port.
+`BARE_REPO_PATH` must name the NAS bare content repository. Set `BUILDER_UID` and `BUILDER_GID` to an account that can read it; GID 0 is refused. `HTPASSWD_FILE` must name the readable htpasswd file. `SITE_BASE_URL` is required and must be a hostname without a scheme, such as `kb.example.internal`. Leave `BIND_ADDRESS` at `127.0.0.1` so clients reach the site through DSM's reverse proxy.
+
+The project directory must contain `compose.yaml`, `nginx.conf`, `.env`, and the Dockerfile inputs. Start the project from that directory:
 
 ```sh
-export BARE_REPO_PATH=/volume1/homes/agude/git/knowledge-content.git
-export BUILDER_UID=1100
-export BUILDER_GID=1100
-export HTPASSWD_FILE="$PWD/contrib/site/htpasswd"
-export BIND_ADDRESS=127.0.0.1
-export SITE_PORT=38417
-export SITE_BASE_URL=kb.example.internal
-export POLL_MINUTES=5
+sudo docker compose build
+sudo docker compose up --detach
 ```
 
-Build and start the services from `contrib/site/`:
+`sudo` may discard exported shell variables, so Compose reads values from `.env`. DSM Container Manager also reads the project's `.env` file. No user-specific filesystem path is set as a Compose default.
+
+## DSM reverse proxy, access profile, and certificate
+
+1. In **Control Panel → Login Portal → Advanced → Access Control Profile**, create a profile. Add allow rules for the LAN and WireGuard CIDRs, then a deny rule for all other sources. DSM applies rules from top to bottom.
+2. In **Control Panel → Login Portal → Advanced → Reverse Proxy**, create an HTTPS source for the internal site hostname and forward it to `http://127.0.0.1:38417` (or the configured `SITE_PORT`). Select the access control profile on this rule.
+3. In **Control Panel → Security → Certificate**, import or create the certificate for the internal hostname. Click **Configure** and assign that certificate to the reverse proxy's hostname service.
+4. Add an AdGuard Home DNS rewrite for `SITE_BASE_URL` to the NAS address. Do not add a public DNS record or router port forward.
+
+The site port binds to localhost. nginx requires basic authentication for pages, assets, `/404.html`, and `/status.html`. nginx serves Quartz's `404.html` for missing pages. The Content Security Policy permits Quartz's inline scripts and styles, `new Function`, and jsDelivr scripts used by the graph and Mermaid plugins.
+
+## Build behavior
+
+Quartz is pinned to tag `v5.3.1` and verified against its full commit ID. The builder archives only `knowledge/`, `sources/`, and `questions/open/` from the selected commit. It runs `kb lint --strict`, checks V5 source-record changes commit by commit, exports with `kb export --commit SHA`, then builds Quartz. Lint and V5 findings appear on the status page and do not block publication. A failed export or Quartz build leaves the last successful site live.
+
+The status page shows its UTC build time and the commit being built. After a failed commit, the builder records that SHA in `.state/`, reports that it is skipping it until `HEAD` changes, and does not retry it on each poll. Restarting the builder clears that marker and retries the current commit once. After a force push, V5 checks from the merge base to the target commit. The output volume retains the current and previous successful builds.
+
+To force a rebuild of the current commit, remove the last-built marker and restart the builder:
 
 ```sh
-cd contrib/site
-docker compose build
-docker compose up --detach
+sudo docker compose exec builder rm -f /output/.state/last-built-commit
+sudo docker compose restart builder
 ```
 
-The builder runs as `BUILDER_UID:BUILDER_GID`. It archives only paths present in the current commit from `knowledge/`, `sources/`, and `questions/open/`, then runs `kb export`, `kb lint --strict`, and the V5 source-record check. Lint findings are non-blocking during migration and appear on `/status.html`. The generated index links to the status page. Only export or Quartz build failures prevent the site swap; those failures update `/status.html` while the previous site remains served.
-
-The last successfully published commit lives in the output volume at `.state/last-built-commit`. The current site is a `current` symlink to a build directory. The builder retains the current and previous successful builds. On a restart it skips an unchanged commit. If the previous commit is no longer an ancestor of the bare repository's `HEAD`, it skips V5 and records that in the status page.
-
-The web container uses a read-only root filesystem and writable `tmpfs` mounts for nginx's runtime paths. The htpasswd file is required at startup. Basic authentication applies to pages, assets, and the status page. The only Content Security Policy directive is `frame-ancestors 'none'`; verify the rendered pages in a browser during deployment.
-
-## DSM access
-
-1. In DSM **Login Portal → Advanced → Reverse Proxy**, create an HTTPS proxy for the internal site name and forward it to `http://127.0.0.1:38417` (use the configured `SITE_PORT`).
-2. Attach a DSM access control profile to the proxy. Allow `192.168.1.0/24` (LAN) and `192.168.2.0/24` (WireGuard); deny other networks, including `192.168.4.0/24` (Kids VLAN).
-3. In AdGuard Home, add a DNS rewrite for `SITE_BASE_URL` to the NAS address. Do not add a public DNS record or router port forward. Leave `SITE_BASE_URL` empty to omit Quartz's absolute canonical URL and CNAME output.
-4. Use a DNS-01 certificate or an internal certificate for HTTPS. The reverse proxy is the only network route to the site port by default, and nginx still requires the htpasswd login.
+The Quartz configuration disables the network-dependent og-image and LaTeX plugins, uses local fonts, and disables the duplicate article-title component. Site HTML therefore does not request Google Fonts or KaTeX.
 
 ## Test
 
-`test.sh` builds the wheel and images, confirms the image rejects zero or multiple wheels, creates temporary fixture repositories and an htpasswd file, then starts a uniquely named Compose project on a free localhost port. It checks localhost binding, read-only mounts and root filesystem, restart policies, authentication for pages, assets, and status, required htpasswd, response headers, page titles, the conflict callout and Disputed page, observations exclusion, status link, polling and restart state, single-builder locking, commit updates, empty `questions/open`, unborn HEAD handling, prompt shutdown, and keeping the served site after export or Quartz failures. It removes the project and its named volume on exit.
+`test.sh` builds the wheel and images, creates temporary fixture repositories and an htpasswd file, then starts a uniquely named Compose project on a free localhost port. It checks the image's wheel and user guards, Compose's required variables, auth and nginx headers, the CSP and 404 route, local-only assets and one H1 per page, commit-specific export and V5 checks, empty status-write preservation, failure and restart behavior, TERM handling during Quartz, and cleanup of staging directories. It removes the test image and build output on exit.
 
 Run it from any directory:
 
@@ -81,4 +72,4 @@ Run it from any directory:
 contrib/site/test.sh
 ```
 
-The repository's `just lint` recipe does not run shellcheck. `build.sh` and `test.sh` are checked separately with `bash -n` and shellcheck 0.9.0.
+The repository's `just lint` recipe does not run shellcheck. `build.sh` and `test.sh` are checked with `bash -n`, `shellcheck`, and `shellcheck -o all`.

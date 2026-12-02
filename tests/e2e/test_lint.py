@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from .harness import Kb, link_fixture_pages
+from .harness import Kb, link_fixture_pages, run_git
 
 
 def test_help_describes_paths_and_switches(kb: Kb) -> None:
@@ -15,13 +15,14 @@ def test_help_describes_paths_and_switches(kb: Kb) -> None:
     assert result.stdout == (
         "Usage: kb lint [PATH...] [--strict] [--verbose]\n"
         "       kb lint --stale [N]\n"
-        "       kb lint --records-since SHA --git-dir BARE\n\n"
+        "       kb lint --records-since SHA --git-dir BARE [--until SHA]\n\n"
         "Check article structure and metadata. PATH is under knowledge/ "
         "(default: all of knowledge/). --strict treats deprecation warnings as errors "
         "and applies V8 to every page.\n"
         "Without PATH or --strict, warnings are summarized unless you pass --verbose.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20).\n"
-        "--records-since checks V5 source-record immutability from SHA through BARE's HEAD.\n"
+        "--records-since checks V5 source-record immutability after SHA through BARE's HEAD, "
+        "or --until SHA. SHA must be an ancestor of the range end.\n"
     )
     assert result.stderr == ""
 
@@ -50,15 +51,38 @@ def test_records_since_checks_a_bare_repository_range(git_kb: Kb, tmp_path: Path
     git_kb.git("add", "sources/vendor-guide.md")
     git_kb.git("commit", "-q", "-m", "Change an existing source record")
     git_kb.git("push", "-q", str(bare), "main")
+    end_commit = git_kb.git("rev-parse", "HEAD").strip()
 
-    result = git_kb("lint", "--records-since", baseline, "--git-dir", str(bare))
+    result = git_kb(
+        "lint", "--records-since", baseline, "--until", end_commit, "--git-dir", str(bare)
+    )
 
     assert result.returncode == 1
     assert (
         "sources/vendor-guide.md:1: error: V5: existing source records allow only adding superseded_by"
         in (result.stdout)
     )
-    assert result.stdout.endswith(f"V5: 1 error(s) since {baseline}\n")
+    assert result.stdout.endswith(f"V5: 1 error(s) after {baseline} through {end_commit}\n")
+
+
+def test_records_since_rejects_a_non_ancestor_with_exit_two(git_kb: Kb, tmp_path: Path) -> None:
+    baseline = git_kb.git("rev-parse", "HEAD").strip()
+    bare = tmp_path / "content.git"
+    git_kb.git("clone", "--bare", str(git_kb.content), str(bare))
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    run_git(unrelated, "init", "-q", "-b", "main")
+    run_git(unrelated, "config", "user.name", "Test Author")
+    run_git(unrelated, "config", "user.email", "author@example.invalid")
+    (unrelated / "README.md").write_text("Unrelated history.\n", encoding="utf-8")
+    run_git(unrelated, "add", "README.md")
+    run_git(unrelated, "commit", "-q", "-m", "Create unrelated history")
+    run_git(unrelated, "push", "-q", "--force", str(bare), "main")
+
+    result = git_kb("lint", "--records-since", baseline, "--git-dir", str(bare))
+
+    assert result.returncode == 2
+    assert "is not an ancestor of range end" in result.stderr
 
 
 def test_clean_article_has_the_exact_summary(kb: Kb) -> None:
@@ -272,7 +296,7 @@ def test_path_outside_knowledge_is_a_usage_error(kb: Kb) -> None:
     assert result.stderr == (
         "Usage: kb lint [PATH...] [--strict] [--verbose]\n"
         "       kb lint --stale [N]\n"
-        "       kb lint --records-since SHA --git-dir BARE\n"
+        "       kb lint --records-since SHA --git-dir BARE [--until SHA]\n"
     )
 
 

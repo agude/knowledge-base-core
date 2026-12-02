@@ -80,6 +80,7 @@ class GitFiles:
     treeish: str | None = None
     command: str = "hook"
     path_prefix: str = ""
+    git_directory: Path | None = None
     _object_cache: dict[bytes, bytes] = field(default_factory=dict, compare=False)
 
     def markdown_files(self, under: str = "knowledge") -> list[str]:
@@ -126,7 +127,13 @@ class GitFiles:
                 command.append("--cached")
             else:
                 command.append(self.treeish or "")
-            result = git.run_bytes(self.root, *command, "--", ".")
+            result = git.run_bytes(
+                self.root,
+                *self._git_arguments(),
+                *command,
+                "--",
+                ".",
+            )
             if result.returncode not in {0, 1}:
                 detail = result.stderr.decode("utf-8", errors="replace").rstrip("\n")
                 raise KbError(f"{self.command}: cannot search publication snapshot: {detail}")
@@ -194,7 +201,13 @@ class GitFiles:
         if object_id is None:
             return contents
         if object_id not in self._object_cache:
-            result = git.run_bytes(self.root, "cat-file", "blob", object_id.decode("ascii"))
+            result = git.run_bytes(
+                self.root,
+                *self._git_arguments(),
+                "cat-file",
+                "blob",
+                object_id.decode("ascii"),
+            )
             if result.returncode:
                 raise KbError(f"{self.command}: cannot read snapshot blob for {path}")
             self._object_cache[object_id] = result.stdout
@@ -205,6 +218,11 @@ class GitFiles:
         decoded = path.decode("utf-8")
         prefix = f"{self.treeish}:" if self.treeish is not None else None
         return decoded.removeprefix(prefix) if prefix is not None else decoded
+
+    def _git_arguments(self) -> tuple[str, ...]:
+        if self.git_directory is None:
+            return ()
+        return ("--git-dir", str(self.git_directory))
 
 
 def read_index(root: Path, *, lazy: bool = False) -> GitFiles:
@@ -241,23 +259,53 @@ def index_paths(root: Path, command: str = "hook") -> frozenset[str]:
     )
 
 
-def read_head(root: Path, command: str, *, lazy: bool = False) -> GitFiles:
-    """Read the committed baseline; an unborn branch has an empty snapshot."""
-    head, error = commit.read_head(root, allow_unborn=True)
-    if error is not None:
-        raise KbError(f"{command}: cannot read publication baseline HEAD")
+def read_head(
+    root: Path,
+    command: str,
+    *,
+    lazy: bool = False,
+    commit_id: str | None = None,
+    git_directory: Path | None = None,
+    paths: tuple[str, ...] | None = None,
+) -> GitFiles:
+    """Read HEAD or a selected commit; an unborn branch has an empty snapshot."""
+    if commit_id is None and git_directory is None:
+        head, error = commit.read_head(root, allow_unborn=True)
+        if error is not None:
+            raise KbError(f"{command}: cannot read publication baseline HEAD")
+    elif commit_id is not None:
+        head = commit_id
+    else:
+        assert git_directory is not None
+        result = git.run(
+            root,
+            "--git-dir",
+            str(git_directory),
+            "rev-parse",
+            "--verify",
+            "HEAD",
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            raise KbError(f"{command}: cannot read publication baseline HEAD")
+        head = result.stdout.strip()
     if head is None:
-        return GitFiles(root, {}, command=command)
+        return GitFiles(root, {}, command=command, git_directory=git_directory)
     prefix = git_paths.repository_prefix(root, command)
+    tree_paths = (
+        tuple(git_paths.to_repository_path(path, prefix) for path in paths)
+        if paths is not None
+        else (prefix or ".",)
+    )
     listing = git.run_bytes(
         root,
+        *(("--git-dir", str(git_directory)) if git_directory is not None else ()),
         "ls-tree",
         "-r",
         "-z",
         "--full-tree",
         head,
         "--",
-        prefix or ".",
+        *tree_paths,
     )
     if listing.returncode:
         detail = listing.stderr.decode("utf-8", errors="replace").rstrip("\n")
@@ -272,8 +320,22 @@ def read_head(root: Path, command: str, *, lazy: bool = False) -> GitFiles:
             path = git_paths.to_content_path(name.decode("utf-8"), prefix)
             entries.append((path, mode.decode("ascii"), object_id))
     if lazy:
-        return _lazy_files(root, entries, command, treeish=head, path_prefix=prefix)
-    return _read_blobs(root, entries, command, treeish=head, path_prefix=prefix)
+        return _lazy_files(
+            root,
+            entries,
+            command,
+            treeish=head,
+            path_prefix=prefix,
+            git_directory=git_directory,
+        )
+    return _read_blobs(
+        root,
+        entries,
+        command,
+        treeish=head,
+        path_prefix=prefix,
+        git_directory=git_directory,
+    )
 
 
 def _read_blobs(
@@ -284,10 +346,12 @@ def _read_blobs(
     indexed: bool = False,
     treeish: str | None = None,
     path_prefix: str = "",
+    git_directory: Path | None = None,
 ) -> GitFiles:
     """Read exact blob bytes shared by index and committed-tree snapshots."""
     result = git.run_bytes(
         root,
+        *(("--git-dir", str(git_directory)) if git_directory is not None else ()),
         "cat-file",
         "--batch",
         input_bytes=b"".join(
@@ -317,6 +381,7 @@ def _read_blobs(
         treeish=treeish,
         command=command,
         path_prefix=path_prefix,
+        git_directory=git_directory,
     )
 
 
@@ -328,6 +393,7 @@ def _lazy_files(
     indexed: bool = False,
     treeish: str | None = None,
     path_prefix: str = "",
+    git_directory: Path | None = None,
 ) -> GitFiles:
     """Keep snapshot paths and modes, fetching blob bytes only when a caller reads them."""
     files = {path: (mode, b"") for path, mode, _ in entries}
@@ -340,6 +406,7 @@ def _lazy_files(
         treeish=treeish,
         command=command,
         path_prefix=path_prefix,
+        git_directory=git_directory,
     )
 
 

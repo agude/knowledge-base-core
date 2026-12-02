@@ -56,6 +56,7 @@ def build(
     *,
     force: bool,
     protected_roots: tuple[Path, ...] = (),
+    commit_id: str | None = None,
 ) -> None:
     """Export curated pages and generated indexes, conflict notices, and recent changes."""
     destination = destination.expanduser()
@@ -65,6 +66,8 @@ def build(
 
     resolved_git_directory = _git_directory(content_root, git_directory)
     common_git_directory = _git_common_directory(content_root, resolved_git_directory)
+    if commit_id is not None:
+        commit_id = _resolve_commit(resolved_git_directory, commit_id)
     if destination.is_symlink():
         raise KbError(f"kb export: output directory must not be a symlink: {destination}")
     output = destination.resolve()
@@ -92,7 +95,12 @@ def build(
                     )
             _write_conflict_notices(staging, documents, conflicts)
             _write_indexes(staging, documents)
-            changes = _recent_changes(content_root, resolved_git_directory, documents)
+            changes = _recent_changes(
+                content_root,
+                resolved_git_directory,
+                documents,
+                commit_id=commit_id,
+            )
             _write_text(staging / "recent.md", _recent_page(changes, documents))
             _write_text(staging / "disputed.md", _disputed_page(conflicts, documents))
             _write_text(staging / EXPORT_MARKER, EXPORT_MARKER_CONTENT)
@@ -139,6 +147,26 @@ def _git_common_directory(root: Path, git_directory: Path) -> Path:
         raise KbError(f"kb export: cannot find the common Git directory for {root}")
     path = Path(common_directory)
     return (path if path.is_absolute() else root / path).resolve()
+
+
+def _resolve_commit(git_directory: Path, commit_id: str) -> str:
+    """Require an explicit full commit SHA for a reproducible export."""
+    if len(commit_id) not in {40, 64} or any(
+        character not in "0123456789abcdefABCDEF" for character in commit_id
+    ):
+        raise KbError("kb export: --commit requires a full Git commit SHA")
+    result = git.run(
+        git_directory,
+        "--git-dir",
+        str(git_directory),
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        f"{commit_id}^{{commit}}",
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise KbError(f"kb export: cannot read commit {commit_id}")
+    return result.stdout.strip()
 
 
 def _validate_destination(
@@ -581,6 +609,8 @@ def _recent_changes(
     root: Path,
     git_directory: Path,
     documents: dict[str, model.Document],
+    *,
+    commit_id: str | None = None,
 ) -> list[RecentCommit]:
     """Read the newest 100 first-parent commits that changed exported Markdown pages."""
     result = git.run(
@@ -595,6 +625,7 @@ def _recent_changes(
         "-z",
         "--max-count=100",
         f"--format={_LOG_FORMAT}",
+        commit_id or "HEAD",
         "--",
         ":(top,glob)knowledge/**/*.md",
         ":(top,glob)sources/**/*.md",

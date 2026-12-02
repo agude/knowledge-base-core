@@ -10,10 +10,10 @@ services:
       BARE_REPO: /repo/content.git
       OUTPUT_DIR: /output
       POLL_MINUTES: ${POLL_MINUTES:-5}
-      SITE_BASE_URL: ${SITE_BASE_URL:-}
+      SITE_BASE_URL: ${SITE_BASE_URL:?SITE_BASE_URL is required}
     volumes:
       - type: bind
-        source: ${BARE_REPO_PATH:-/volume1/homes/agude/git/knowledge-content.git}
+        source: ${BARE_REPO_PATH:?BARE_REPO_PATH is required}
         target: /repo/content.git
         read_only: true
         bind:
@@ -22,6 +22,7 @@ services:
         source: site-output
         target: /output
     restart: unless-stopped
+    stop_grace_period: 10s
     security_opt:
       - no-new-privileges:true
 
@@ -30,7 +31,7 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - >-
-        test -s /etc/nginx/htpasswd
+        test -f /etc/nginx/htpasswd && test -s /etc/nginx/htpasswd
         || { echo 'web - htpasswd file is missing or empty' >&2; exit 1; };
         exec nginx -g 'daemon off;'
     ports:
@@ -41,7 +42,7 @@ services:
         target: /srv/site
         read_only: true
       - type: bind
-        source: ${HTPASSWD_FILE:-./htpasswd}
+        source: ${HTPASSWD_FILE:?HTPASSWD_FILE is required}
         target: /etc/nginx/htpasswd
         read_only: true
         bind:

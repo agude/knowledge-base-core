@@ -14,6 +14,10 @@ configures a machine and installs that hook, and `kb doctor` names each problem
 with its fix. `kb export` builds a publishable tree from `knowledge/` and
 `sources/`.
 
+`contrib/site/` contains the Quartz and nginx deployment for publishing that
+tree on a Synology NAS. See [contrib/site/README.md](contrib/site/README.md) for
+installation and rebuild instructions.
+
 ## Usage
 
 ```sh
@@ -21,11 +25,11 @@ kb recall QUERY...    # find the curated sections that answer a query
 kb read LOCATOR...    # read by path, locator, front matter title, or alias
 kb map [PATH]         # list the articles under PATH, with their sections
 kb links ARTICLE [--mentions]  # show links from and to an article
-kb export DIR [--git-dir BARE] [--root CONTENT] [--force]
+kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
-kb lint --records-since SHA --git-dir BARE  # check V5 across a Git range
+kb lint --records-since SHA --git-dir BARE [--until SHA]  # check V5 across a Git range
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
 kb edit {replace,append,insert,move,remove,supersede,meta,extract,merge} ...
@@ -320,7 +324,7 @@ the correction as an edit to an existing record.
 ```sh
 kb lint [PATH...] [--strict] [--verbose]
 kb lint --stale [N]
-kb lint --records-since SHA --git-dir BARE
+kb lint --records-since SHA --git-dir BARE [--until SHA]
 ```
 
 With no path, `kb lint` checks every Markdown article under `knowledge/`. A
@@ -423,11 +427,13 @@ an error or cannot read its input. Warnings alone exit 0. Deprecation warnings
 have a `deprecated:` prefix. With `--strict`, lint reports and counts them as
 errors. Usage errors print the usage line.
 
-`kb lint --records-since SHA --git-dir BARE` checks V5 source-record
-immutability between the full commit SHA and `HEAD` in a bare Git repository.
-It uses the same rule as publication validation: existing Markdown records may
-only gain a valid `superseded_by` field. Findings exit 1. This mode reads Git
-objects directly and does not need a checked-out content directory.
+`kb lint --records-since SHA --git-dir BARE [--until SHA]` checks V5
+source-record immutability in every commit after SHA through the selected end
+commit (`HEAD` by default). SHA must be a full commit ID and an ancestor of the
+end commit. It uses the same rule as publication validation: existing Markdown
+records may only gain a valid `superseded_by` field. Findings exit 1; invalid
+or unrelated range commits exit 2. This mode reads Git objects directly and
+does not need a checked-out content directory.
 
 #### `kb new` and `kb edit meta`
 
@@ -1099,7 +1105,7 @@ knowledge/infra/nas.md | NAS
 ### `kb export`
 
 ```sh
-kb export DIR [--git-dir BARE] [--root CONTENT] [--force]
+kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]
 ```
 
 `kb export` copies `knowledge/` and `sources/` into a publishable tree while
@@ -1132,7 +1138,9 @@ unlinked paths. `--git-dir` reads history from a bare repository without
 running Git against `--root`; this supports exporting a plain directory
 created by `git archive`. `recent.md` requires Git 2.29 or later because
 `--first-parent` implies first-parent diffs for merges starting with Git 2.29.
-Without `--git-dir`, the content root must be a Git worktree.
+Without `--git-dir`, the content root must be a Git worktree. `--commit SHA`
+limits `recent.md` to history through the selected full commit ID; the default
+is the bare repository's `HEAD`.
 
 Output Markdown uses UTF-8 and LF line endings. Every export writes the fixed
 marker file `DIR/.kb-export`. `--force` replaces a non-empty `DIR` only when
