@@ -7,6 +7,7 @@ from kb.commands import curate as curate_command
 from kb.commands import doctor as doctor_command
 from kb.commands import edit as edit_command
 from kb.commands import evidence as evidence_command
+from kb.commands import export as export_command
 from kb.commands import gap as gap_command
 from kb.commands import hook as hook_command
 from kb.commands import links as links_command
@@ -109,6 +110,11 @@ COMMANDS: tuple[Command, ...] = (
         name="evidence",
         summary="Search observations, transcripts, and questions by text, kind, and date.",
         run=evidence_command.run,
+    ),
+    Command(
+        name="export",
+        summary="Build a publishable Markdown tree from the curated pages.",
+        run=export_command.run,
     ),
 )
 

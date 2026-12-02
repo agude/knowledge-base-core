@@ -63,6 +63,9 @@ class Reference:
 class Observation:
     locator: str
     line: int
+    column: int
+    end_column: int
+    text: str
 
 
 @dataclass(frozen=True)
@@ -231,10 +234,14 @@ def _scan(
         column = bases[line_offset] + match.start() - previous_newline - 1
         if label := match["label"]:
             references.append(Reference(label.casefold(), line, column))
-        elif (code := match["code"]) is not None:
+        elif (code := match["code"]) is not None and "\n" not in code:
             locator = code.replace("\n", " ").strip()
             if locator.startswith("observations/"):
-                observations.append(Observation(locator, line))
+                previous_newline = newlines[line_offset - 1] if line_offset else -1
+                column = bases[line_offset] + match.start() - previous_newline - 1
+                observations.append(
+                    Observation(locator, line, column, column + len(match[0]), code)
+                )
     return tuple(references), tuple(observations)
 
 

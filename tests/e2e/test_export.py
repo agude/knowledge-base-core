@@ -1,0 +1,291 @@
+"""End-to-end tests for `kb export` against isolated fixture repositories."""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from .harness import GIT_ISOLATION, Kb, run_git
+
+
+def make_export_repository(root: Path) -> tuple[Path, Path, Path]:
+    """Create a working repository, a bare history repo, and a plain content archive."""
+    repository = root / "repository"
+    knowledge = repository / "knowledge" / "area"
+    sources = repository / "sources"
+    questions = repository / "questions" / "open"
+    observations = repository / "observations" / "archived"
+    pending_observations = repository / "observations" / "pending"
+    knowledge.mkdir(parents=True)
+    sources.mkdir(parents=True)
+    questions.mkdir(parents=True)
+    observations.mkdir(parents=True)
+    pending_observations.mkdir(parents=True)
+    (pending_observations / "still-pending.md").write_text(
+        "Pending observation.\n", encoding="utf-8"
+    )
+    (repository / "knowledge" / "index.md").write_text(
+        "---\ntitle: Existing knowledge index\n---\n# Existing knowledge index\n",
+        encoding="utf-8",
+    )
+    (knowledge / "index.md").write_text(
+        "---\ntitle: Existing area index\n---\n# Existing area index\n",
+        encoding="utf-8",
+    )
+    (knowledge / "old.md").write_text(
+        "---\ntitle: Original name\nverified: old\nttl: 10\nunknown: kept\n---\n"
+        "# Original name\n\n## Same\n\nOld page.\n",
+        encoding="utf-8",
+    )
+    (knowledge / "gone.md").write_text(
+        "---\ntitle: Gone title\n---\n# Gone title\n", encoding="utf-8"
+    )
+    (knowledge / "page.md").write_text(
+        "---\ntitle: Current page\nsources: old\n---\n# Current page\n\n"
+        "## Same\n\nCurrent best value.[^obs]\n\n"
+        "Outside [question](../../questions/open/gap.md) and [record](../../sources/guide.md#1).\n\n"
+        "[^obs]: `observations/archived/not-published.md#1`; "
+        "`observations/archived/still-pending.md#s`; Alex, 2026-11-30\n\n"
+        "<!-- kb-section: ttl=10 -->\n",
+        encoding="utf-8",
+    )
+    (knowledge / "diagram.bin").write_bytes(b"\x00\xfffixture\r\n")
+    (sources / "guide.md").write_text(
+        "---\ntitle: Source guide\nconflict: legacy\n---\n# Source guide\n", encoding="utf-8"
+    )
+    (questions / "20261101-conflict.md").write_text(
+        "---\ntitle: Backup schedule dispute\nkind: conflict\n"
+        "target: knowledge/area/page.md#same\nclaims:\n"
+        '  - {"text": "The schedule is weekly", "source": "sources/guide.md#1"}\n'
+        '  - {"text": "The schedule is daily", "source": "Alex, 2026-11-30"}\n'
+        "---\n\nThe two claims disagree.\n",
+        encoding="utf-8",
+    )
+    (questions / "20261101-gap.md").write_text(
+        "---\ntitle: Unanswered gap\nkind: gap\n---\n\nGap text.\n", encoding="utf-8"
+    )
+
+    run_git(repository, "init", "-q", "-b", "main")
+    run_git(repository, "add", "--all")
+    commit(repository, "Import fixture", "2026-11-01T12:00:00-08:00")
+
+    (knowledge / "old.md").rename(knowledge / "renamed.md")
+    renamed = knowledge / "renamed.md"
+    renamed.write_text(
+        renamed.read_text(encoding="utf-8").replace("Original name", "Renamed current title"),
+        encoding="utf-8",
+    )
+    run_git(repository, "add", "--all")
+    commit(repository, "Move the page", "2026-11-02T12:00:00-08:00")
+
+    (knowledge / "gone.md").unlink()
+    run_git(repository, "add", "--all")
+    commit(repository, "Remove obsolete page", "2026-11-03T12:00:00-08:00")
+
+    (observations / "observation-only.md").write_text("Observation only.\n", encoding="utf-8")
+    run_git(repository, "add", "--all")
+    commit(repository, "Record observation only", "2026-11-04T12:00:00-08:00")
+
+    (knowledge / "page.md").write_text(
+        (knowledge / "page.md").read_text(encoding="utf-8") + "\nMixed update.\n",
+        encoding="utf-8",
+    )
+    (observations / "mixed.md").write_text("Mixed observation.\n", encoding="utf-8")
+    run_git(repository, "add", "--all")
+    commit(repository, "Update a page with an observation", "2026-11-05T12:00:00-08:00")
+
+    run_git(repository, "checkout", "-q", "-b", "side")
+    (knowledge / "merged.md").write_text(
+        "---\ntitle: Merged page\n---\n# Merged page\n", encoding="utf-8"
+    )
+    run_git(repository, "add", "--all")
+    commit(repository, "Add merged page", "2026-11-06T12:00:00-08:00")
+    run_git(repository, "checkout", "-q", "main")
+    (knowledge / "main-only.md").write_text(
+        "---\ntitle: Main page\n---\n# Main page\n", encoding="utf-8"
+    )
+    run_git(repository, "add", "--all")
+    commit(repository, "Add main page", "2026-11-07T12:00:00-08:00")
+    merge_date = "2026-11-08T12:00:00-08:00"
+    run_git_with_date(
+        repository,
+        "-c",
+        "user.name=Test Author",
+        "-c",
+        "user.email=author@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "merge",
+        "--no-ff",
+        "-m",
+        "Merge side content",
+        "side",
+        timestamp=merge_date,
+    )
+
+    bare = root / "content.git"
+    run_git(root, "init", "--bare", "-q", "-b", "main", str(bare))
+    run_git(repository, "push", "-q", str(bare), "main")
+
+    archive = root / "archive"
+    for area in ("knowledge", "sources"):
+        shutil.copytree(repository / area, archive / area)
+    shutil.copytree(repository / "questions" / "open", archive / "questions" / "open")
+    return repository, bare, archive
+
+
+def commit(repository: Path, subject: str, timestamp: str) -> None:
+    """Commit staged fixture changes with a fixed author and committer date."""
+    run_git_with_date(
+        repository,
+        "-c",
+        "user.name=Test Author",
+        "-c",
+        "user.email=author@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        subject,
+        timestamp=timestamp,
+    )
+
+
+def run_git_with_date(repository: Path, *arguments: str, timestamp: str) -> None:
+    """Run a fixture Git command with a recorded date and isolated configuration."""
+    subprocess.run(
+        ["git", *arguments],
+        cwd=repository,
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(repository),
+            **GIT_ISOLATION,
+            "GIT_AUTHOR_DATE": timestamp,
+            "GIT_COMMITTER_DATE": timestamp,
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+
+
+def test_export_builds_bare_repo_history_and_preserves_relative_tree(
+    tmp_path: Path, kb: Kb
+) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "site"
+
+    result = kb("export", str(output), "--git-dir", str(bare), "--root", str(archive))
+
+    assert result.returncode == 0, result.stderr
+    assert (output / "knowledge/area/page.md").is_file()
+    assert (output / "sources/guide.md").is_file()
+    assert (output / "index.md").is_file()
+    assert (
+        (output / "knowledge/index.md")
+        .read_text(encoding="utf-8")
+        .startswith("---\ntitle: Existing knowledge index")
+    )
+    assert (output / "knowledge/index.generated.md").is_file()
+    assert (output / "knowledge/area/index.generated.md").is_file()
+    assert "knowledge/index.generated.md" in (output / "index.md").read_text(encoding="utf-8")
+
+    page = (output / "knowledge/area/page.md").read_text(encoding="utf-8")
+    assert "sources: old" not in page
+    assert "<!-- kb-section:" not in page
+    assert "observations/archived/not-published.md#1" in page
+    assert "observations/archived/still-pending.md#s" in page
+    assert "[question](" not in page
+    assert "[record](../../sources/guide.md#1)" in page
+    assert (output / "knowledge/area/../../sources/guide.md").is_file()
+    assert "Alex, 2026-11-30" in page
+    assert (output / "knowledge/area/diagram.bin").read_bytes() == b"\x00\xfffixture\r\n"
+
+    disputed = (output / "disputed.md").read_text(encoding="utf-8")
+    assert "Backup schedule dispute" in disputed
+    assert "The schedule is weekly" in disputed
+    assert "Unanswered gap" not in disputed
+    assert "> [!warning] Disputed: Backup schedule dispute" in page
+    assert "> - The schedule is weekly — [sources/guide.md#1](../../sources/guide.md#1)" in page
+    assert "> - The schedule is daily — Alex, 2026-11-30" in page
+
+    recent = (output / "recent.md").read_text(encoding="utf-8")
+    assert "2026-11-08 — [Merged page](knowledge/area/merged.md) — Merge side content" in recent
+    assert "Add merged page" not in recent
+    assert (
+        "2026-11-02 — [Renamed current title](knowledge/area/renamed.md) — Move the page" in recent
+    )
+    renamed = next(line for line in recent.splitlines() if "Move the page" in line)
+    assert "[Renamed current title](knowledge/area/renamed.md)" in renamed
+    assert "knowledge/area/old.md" not in renamed
+    deleted = next(line for line in recent.splitlines() if "gone.md" in line)
+    assert "[" not in deleted and "Remove obsolete page" in deleted
+    assert "Record observation only" not in recent
+    assert "Update a page with an observation" in recent
+
+
+def test_export_is_repeatable_and_force_removes_stale_files(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "site"
+    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
+
+    first = kb("export", *args)
+    assert first.returncode == 0, first.stderr
+    original = {
+        path.relative_to(output).as_posix(): path.read_bytes()
+        for path in sorted(output.rglob("*"))
+        if path.is_file()
+    }
+    (output / "stale.txt").write_text("stale", encoding="utf-8")
+
+    second = kb("export", *args, "--force")
+
+    assert second.returncode == 0, second.stderr
+    assert not (output / "stale.txt").exists()
+    current = {
+        path.relative_to(output).as_posix(): path.read_bytes()
+        for path in sorted(output.rglob("*"))
+        if path.is_file()
+    }
+    assert current == original
+
+
+def test_nonempty_output_without_force_is_refused_without_writing(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "occupied"
+    output.mkdir()
+    sentinel = output / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+
+    result = kb(
+        "export",
+        str(output),
+        "--root",
+        str(archive),
+        "--git-dir",
+        str(bare),
+    )
+
+    assert result.returncode == 1
+    assert "not empty" in result.stderr
+    assert list(output.iterdir()) == [sentinel]
+
+
+def test_export_command_help_and_usage(kb: Kb) -> None:
+    help_result = kb("export", "--help")
+    usage_result = kb("export")
+
+    assert "Usage: kb export DIR [--git-dir BARE] [--root CONTENT] [--force]" in help_result.stdout
+    assert usage_result.returncode == 1
+    assert "Usage: kb export DIR" in usage_result.stderr
+
+
+def test_export_defaults_to_the_configured_content_worktree(tmp_path: Path, git_kb: Kb) -> None:
+    output = tmp_path / "site"
+
+    result = git_kb("export", str(output))
+
+    assert result.returncode == 0, result.stderr
+    assert "Import the content fixture" in (output / "recent.md").read_text(encoding="utf-8")
+    assert (output / "knowledge/infra/nas.md").is_file()

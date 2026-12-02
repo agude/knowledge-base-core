@@ -11,7 +11,8 @@ updates.
 `finish` validates a batch, commits it once, and pushes it. The content
 pre-commit hook, `kb hook pre-commit`, checks every content commit. `kb setup`
 configures a machine and installs that hook, and `kb doctor` names each problem
-with its fix.
+with its fix. `kb export` builds a publishable tree from `knowledge/` and
+`sources/`.
 
 ## Usage
 
@@ -20,6 +21,7 @@ kb recall QUERY...    # find the curated sections that answer a query
 kb read LOCATOR...    # read by path, locator, front matter title, or alias
 kb map [PATH]         # list the articles under PATH, with their sections
 kb links ARTICLE [--mentions]  # show links from and to an article
+kb export DIR [--git-dir BARE] [--root CONTENT] [--force]
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
@@ -1055,6 +1057,41 @@ knowledge/infra/nas.md | NAS
   knowledge/infra/nas.md#1 | Restart order
   knowledge/infra/nas.md#2 | Power loss
 ```
+
+### `kb export`
+
+```sh
+kb export DIR [--git-dir BARE] [--root CONTENT] [--force]
+```
+
+`kb export` copies `knowledge/` and `sources/` into a publishable tree while
+keeping their relative paths. It removes legacy section markers and the
+deprecated `ttl`, `verified`, `sources`, and `conflict` front-matter fields.
+Observation locators in footnotes become plain text. Local links to content
+outside the exported tree become their visible label; links between exported
+pages and links to source records remain links. Non-Markdown files are copied
+byte-for-byte. Internal file symlinks are dereferenced; external file symlinks
+and symlinked directories are skipped.
+
+The root `index.md` links to area indexes. Each directory containing pages gets
+an index; when a real `index.md` already exists, the generated index uses
+`index.generated.md`, with a numbered suffix if that name is taken. Open
+conflicts get warning callouts after resolvable target headings and are all
+listed in `disputed.md`, including conflicts with stale targets. Gap questions
+are omitted.
+
+`recent.md` lists up to 100 page changes from Git, newest first, using each
+commit's date and subject. Merge commits are compared with their first parent;
+the log follows the first-parent history. Renames use the new path, while
+deleted pages appear as unlinked paths. `--git-dir` reads history from a bare
+repository without running Git against `--root`; this supports exporting a
+plain directory created by `git archive`. Without `--git-dir`, the content
+root must be a Git worktree.
+
+Output Markdown uses UTF-8 and LF line endings. An existing non-empty `DIR`
+requires `--force`, which replaces it with exactly the new export. The command
+refuses paths that overlap the content root or Git directory, `/`, and the
+home directory.
 
 ### `kb observe`
 

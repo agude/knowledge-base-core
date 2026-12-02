@@ -1,5 +1,6 @@
 """Read inline and reference-style Markdown links from articles."""
 
+import posixpath
 import re
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
@@ -34,7 +35,17 @@ class _ReferenceUse:
     end: tuple[int, int]
 
 
-_Target = tuple[int, DestinationSpan, _ReferenceUse | None]
+@dataclass(frozen=True)
+class _LinkUse:
+    """The full source span and visible label span of one Markdown link."""
+
+    start: tuple[int, int]
+    end: tuple[int, int]
+    label_start: tuple[int, int]
+    label_end: tuple[int, int]
+
+
+_Target = tuple[int, DestinationSpan, _ReferenceUse | None, _LinkUse | None]
 
 
 class _Definition(TypedDict):
@@ -52,6 +63,7 @@ class Reference:
     destination: str
     span: DestinationSpan
     use: _ReferenceUse | None = None
+    link: _LinkUse | None = None
 
     def local_target(self, *, decode_percent_escapes: bool = False) -> locators.Locator | None:
         """A relative target joined to the source directory, before filesystem resolution."""
@@ -109,9 +121,44 @@ def references(document: Document) -> list[Reference]:
                     multiline[start] = columns
     visible_lines = [markdown.mask_inline_hidden(line) for line in link_lines]
     return [
-        Reference(document.path, line, target.text, target, use)
-        for line, target, use in _destinations(visible_lines, multiline)
+        Reference(document.path, line, target.text, target, use, link)
+        for line, target, use, link in _destinations(visible_lines, multiline)
     ]
+
+
+def strip_links_outside_export(document: Document, text: str) -> str:
+    """Replace local links outside the exported areas with their visible label text."""
+    line_starts = [0]
+    for line in text.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+
+    def offset(location: tuple[int, int]) -> int:
+        line, column = location
+        return line_starts[line] + column
+
+    edits: list[tuple[int, int, str]] = []
+    for reference in references(document):
+        link = reference.link
+        if link is None:
+            continue
+        target = reference.local_target(decode_percent_escapes=True)
+        if target is None:
+            continue
+        normalized = posixpath.normpath(target.path)
+        if normalized in {".", "knowledge", "sources"} or normalized.startswith(
+            ("knowledge/", "sources/")
+        ):
+            continue
+        edits.append(
+            (
+                offset(link.start),
+                offset(link.end),
+                text[offset(link.label_start) : offset(link.label_end)],
+            )
+        )
+    for start, end, replacement in sorted(edits, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
 
 
 def _reference_definitions(
@@ -188,7 +235,7 @@ def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
     The caller blanks front matter, fences, metadata, and inline code. Reference
     labels ignore case and collapse whitespace; their first definition wins.
     """
-    return [(line, target.text) for line, target, _ in _destinations(lines)]
+    return [(line, target.text) for line, target, _, _ in _destinations(lines)]
 
 
 def _destinations(
@@ -270,12 +317,14 @@ def _inline_targets(
         if after < len(line) and line[after] == "(":
             inline = _inline_target(line, after + 1)
             if inline is not None:
-                target, index = inline
+                target, link_end = inline
                 target_line, column = locate(target.start)
                 span = DestinationSpan(
                     target.text, target_line, column, column + target.end - target.start
                 )
-                found.append((use_line, span, None))
+                link = _link_use(line, index, closing, link_end, locate)
+                found.append((use_line, span, None, link))
+                index = link_end
                 continue
         if after < len(line) and line[after] == "[":
             reference_end = _closing_bracket(line, after)
@@ -285,11 +334,27 @@ def _inline_targets(
         reference_target = definitions.get(_label(label))
         if reference_target is not None:
             use = _ReferenceUse(_label(label), locate(closing + 1), locate(after))
-            found.append((use_line, reference_target, use))
+            link = _link_use(line, index, closing, after, locate)
+            found.append((use_line, reference_target, use, link))
             index = after
         else:
             index += 1
     return found
+
+
+def _link_use(
+    text: str,
+    opening: int,
+    closing: int,
+    end: int,
+    locate: Callable[[int], tuple[int, int]],
+) -> _LinkUse:
+    """Map link delimiters and label bounds to source coordinates."""
+    image = opening > 0 and text[opening - 1] == "!"
+    if image and opening > 1 and text[opening - 2] == "\\":
+        image = False
+    full_start = opening - 1 if image else opening
+    return _LinkUse(locate(full_start), locate(end), locate(opening + 1), locate(closing))
 
 
 def _closing_bracket(text: str, start: int) -> int | None:

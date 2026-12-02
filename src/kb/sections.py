@@ -467,8 +467,14 @@ def replace_top(text: str, replacement: str) -> Edited:
 
 def _without_legacy_markers(text: str) -> str:
     """Drop complete marker lines from replacement text outside code fences."""
-    # Replacement text has no front matter.
-    document = model.parse("", "\n" + text.replace("\r\n", "\n").replace("\r", "\n"))
+    return strip_legacy_markers("\n" + text.replace("\r\n", "\n").replace("\r", "\n")).removeprefix(
+        "\n"
+    )
+
+
+def strip_legacy_markers(text: str) -> str:
+    """Drop parsed legacy section-marker lines outside code fences."""
+    document = model.parse("", text.replace("\r\n", "\n").replace("\r", "\n"))
     markers = {
         index
         for comment in document.metadata_comments

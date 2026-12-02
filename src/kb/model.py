@@ -497,6 +497,24 @@ def edit_front_matter_list(text: str, name: str, values: tuple[str, ...]) -> str
     return result
 
 
+def drop_front_matter_fields(text: str, names: set[str] | frozenset[str]) -> str:
+    """Remove every parsed occurrence of the named fields from valid front matter."""
+    document = parse_front_matter("", text)
+    if document.front_matter_span is None or not document.front_matter_closed:
+        return text
+    removed = {
+        index
+        for field in document.front_fields
+        if field.name in names
+        for index in range(field.span.start, field.span.end)
+    }
+    if not removed:
+        return text
+    return "".join(
+        line for index, line in enumerate(_split_raw_lines(text)) if index not in removed
+    )
+
+
 def _editable_front_matter(text: str) -> tuple[Document, LineSpan]:
     document = parse_front_matter("", text)
     if document.front_matter_span is None:

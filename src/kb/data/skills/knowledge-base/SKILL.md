@@ -50,6 +50,12 @@ An open conflict question adds `Disputed: TITLE` beneath its targeted heading
 in `kb read` and matching `kb recall` results. Keep the current best value in
 the article while the question records the competing claims.
 
+To build a publishable tree for the NAS site, run `kb export DIR`. It copies
+`knowledge/` and `sources/`, adds area indexes and recent changes, renders open
+conflicts as warning callouts, and lists them in `disputed.md`. Pass `--root`
+for a plain content directory and `--git-dir` for the bare repository that
+holds its history.
+
 Use `kb map PATH` to see the articles and section locators in an area.
 Use `kb links ARTICLE` to follow local links and backlinks, including links
 in footnotes. Before updating a fact, use `kb links ARTICLE --mentions` to
