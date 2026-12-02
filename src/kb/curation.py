@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -12,12 +13,11 @@ from typing import Literal, cast
 from kb import articles, dates
 from kb.locators import parse_locator
 
-SCHEMA_VERSION = 5
-PAGE_SCHEMA_VERSION = 6
+SCHEMA_VERSION = 3
+PAGE_SCHEMA_VERSION = 4
 # Version 2 members have no shown_bytes; their budget counted original bytes. They stay readable.
-SUPPORTED_VERSIONS = frozenset({2, 3, 4, SCHEMA_VERSION, PAGE_SCHEMA_VERSION})
-_PAGE_VERSIONS = frozenset({4, PAGE_SCHEMA_VERSION})
-_UPSTREAM_VERSIONS = frozenset({SCHEMA_VERSION, PAGE_SCHEMA_VERSION})
+SUPPORTED_VERSIONS = frozenset({2, SCHEMA_VERSION, PAGE_SCHEMA_VERSION})
+_PAGE_VERSIONS = frozenset({PAGE_SCHEMA_VERSION})
 MAX_REPORT_ITEMS = 8
 Disposition = Literal["incorporated", "duplicate", "ephemeral"]
 Status = Literal["pending", "archiving", "complete", "deferred", "dropped"]
@@ -38,8 +38,6 @@ _TOP_FIELDS = (
     "members",
 )
 _PAGE_FIELDS = (*_TOP_FIELDS, "kind", "pages", "title")
-_UPSTREAM_FIELDS = (*_TOP_FIELDS, "last_upstream")
-_PAGE_UPSTREAM_FIELDS = (*_PAGE_FIELDS, "last_upstream")
 _MEMBER_FIELDS_V2 = (
     "filename",
     "original_sha256",
@@ -113,7 +111,6 @@ class Batch:
     pages: tuple[str, ...] = ()
     title: str | None = None
     questions: tuple[str, ...] = ()
-    last_upstream: str | None = None
 
     def __post_init__(self) -> None:
         validate_batch(self)
@@ -278,23 +275,6 @@ def make_batch(
     )
 
 
-def with_last_upstream(batch: Batch, commit: str | None) -> Batch:
-    """Upgrade a batch manifest and record the last upstream commit it checked."""
-    schema_version = PAGE_SCHEMA_VERSION if batch.pages else SCHEMA_VERSION
-    members = tuple(
-        member
-        if member.shown_bytes is not None
-        else replace(member, shown_bytes=member.original_bytes)
-        for member in batch.members
-    )
-    return replace(
-        batch,
-        schema_version=schema_version,
-        members=members,
-        last_upstream=commit,
-    )
-
-
 def render_batch(batch: Batch) -> str:
     """Serialize validated state as stable UTF-8 JSON with a final newline."""
     validate_batch(batch)
@@ -319,12 +299,15 @@ def load_batch(text: str) -> Batch:
     fields: tuple[str, ...] = _TOP_FIELDS
     if version in _PAGE_VERSIONS:
         fields = _PAGE_FIELDS
-        if version in _UPSTREAM_VERSIONS:
-            fields = _PAGE_UPSTREAM_FIELDS
         if "questions" in value:
             fields = (*fields, "questions")
-    elif version in _UPSTREAM_VERSIONS:
-        fields = _UPSTREAM_FIELDS
+    if version in {3, 4} and "last_upstream" in value:
+        warnings.warn(
+            "batch manifest field 'last_upstream' is deprecated and ignored",
+            FutureWarning,
+            stacklevel=2,
+        )
+        fields = (*fields, "last_upstream")
     _exact_fields(value, fields, "batch")
     members_value = value["members"]
     if not isinstance(members_value, list):
@@ -354,11 +337,6 @@ def load_batch(text: str) -> Batch:
         pages=pages,
         title=title,
         questions=tuple(_string(path, "batch question") for path in questions),
-        last_upstream=(
-            _nullable_string(value["last_upstream"], "batch last_upstream")
-            if version in _UPSTREAM_VERSIONS
-            else None
-        ),
     )
 
 
@@ -381,10 +359,6 @@ def validate_batch(batch: Batch) -> None:
         type(batch.base_commit) is str and is_commit_id(batch.base_commit)
     ):
         raise StateError("base_commit must be a full lowercase hexadecimal commit identifier")
-    if batch.last_upstream is not None and not (
-        type(batch.last_upstream) is str and is_commit_id(batch.last_upstream)
-    ):
-        raise StateError("last_upstream must be a full lowercase hexadecimal commit identifier")
     if batch.schema_version in _PAGE_VERSIONS:
         _validate_page_batch(batch)
         return
@@ -629,8 +603,6 @@ def _batch_object(batch: Batch) -> dict[str, object]:
         "base_commit": batch.base_commit,
         "members": [_member_object(member) for member in batch.members],
     }
-    if batch.schema_version in _UPSTREAM_VERSIONS:
-        value["last_upstream"] = batch.last_upstream
     if batch.pages:
         value.update(kind="pages", pages=list(batch.pages), title=batch.title)
     if batch.questions:

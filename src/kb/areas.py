@@ -2,11 +2,11 @@
 
 import re
 import unicodedata
-from collections.abc import Collection, Sequence
-from pathlib import Path
+from collections.abc import Sequence
+from functools import cached_property
 from typing import Protocol
 
-from kb import corpus, footnotes, snapshot
+from kb import corpus, footnotes
 from kb.errors import KbError
 
 AREAS = ("knowledge", "sources")
@@ -26,7 +26,11 @@ class PathResolver:
 
     def __init__(self, content: ContentPaths) -> None:
         self.content = content
-        self.markdown = frozenset(content.markdown_files("."))
+
+    @cached_property
+    def markdown(self) -> frozenset[str]:
+        """All Markdown paths, loaded only when basename or directory matching needs them."""
+        return frozenset(self.content.markdown_files("."))
 
     def canonical_area(self, value: str | None) -> str | None:
         """Resolve a stored context, keeping a safe literal for a missing path."""
@@ -34,7 +38,7 @@ class PathResolver:
             return None
         try:
             normalized = _normalize(value, "context")
-            path = _resolve_context_path(self.content, normalized, self.markdown)
+            path = self._resolve_context_path(normalized)
         except (KbError, OSError):
             return None
         if path is not None:
@@ -49,7 +53,7 @@ class PathResolver:
     def storage_area(self, value: str, who: str) -> str:
         """Resolve a supplied context against the snapshot, or preserve its area path."""
         normalized = _normalize(value, who)
-        path = _resolve_context_path(self.content, normalized, self.markdown)
+        path = self._resolve_context_path(normalized)
         if path is None:
             matches = self._area_basename_matches(normalized)
             if matches:
@@ -70,6 +74,27 @@ class PathResolver:
             for path in self.markdown
             if path.rsplit("/", 1)[-1] == value and is_area_path(path)
         )
+
+    def _resolve_context_path(self, normalized: str) -> str | None:
+        """Resolve a direct file without listing the repository's Markdown files."""
+        for candidate in (normalized, f"knowledge/{normalized}"):
+            try:
+                resolved = self.content.resolve(candidate)
+            except (ValueError, RuntimeError):
+                continue
+            if resolved in AREAS or self.content.is_file(resolved):
+                return resolved
+            if any(path.startswith(resolved.rstrip("/") + "/") for path in self.markdown):
+                return resolved
+        if "/" not in normalized:
+            matches = [
+                path
+                for path in self.markdown
+                if path.rsplit("/", 1)[-1] == normalized and is_area_path(path)
+            ]
+            if len(matches) == 1:
+                return matches[0]
+        return None
 
     def context_resolves(self, value: str | None) -> bool:
         """Whether a context names an indexed file or a Markdown-backed area."""
@@ -167,42 +192,6 @@ class PathResolver:
             if fallback is not None and fallback.startswith("observations/pending/"):
                 return candidate
         return None
-
-
-def for_storage(root: Path, value: str, who: str) -> str:
-    """Normalize a supplied context and keep it content-relative when it resolves safely."""
-    return PathResolver(snapshot.Worktree(root)).storage_area(value, who)
-
-
-def canonical_area(root: Path, value: str | None) -> str | None:
-    """Resolve a stored context for comparison; unsafe or ambiguous values do not match."""
-    return PathResolver(snapshot.Worktree(root)).canonical_area(value)
-
-
-def _resolve_context_path(
-    content: ContentPaths, normalized: str, markdown: Collection[str]
-) -> str | None:
-    """Resolve a context in a worktree or content snapshot."""
-    for candidate in (normalized, f"knowledge/{normalized}"):
-        try:
-            resolved = content.resolve(candidate)
-        except (ValueError, RuntimeError):
-            continue
-        if (
-            resolved in AREAS
-            or content.is_file(resolved)
-            or any(path.startswith(resolved.rstrip("/") + "/") for path in markdown)
-        ):
-            return resolved
-    if "/" not in normalized:
-        matches = [
-            path
-            for path in markdown
-            if path.rsplit("/", 1)[-1] == normalized and is_area_path(path)
-        ]
-        if len(matches) == 1:
-            return matches[0]
-    return None
 
 
 def _has_external_candidate(content: ContentPaths, normalized: str) -> bool:

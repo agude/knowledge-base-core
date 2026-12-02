@@ -29,6 +29,10 @@ class Conflict:
     remote_paths: set[str] = field(default_factory=set)
 
 
+class OverlapError(KbError):
+    """A reviewed batch page changed on another side of the batch."""
+
+
 def refuse_overlaps(
     root: Path,
     base_commit: str | None,
@@ -45,7 +49,7 @@ def refuse_overlaps(
     if not batch_pages:
         return
     if base_commit is None:
-        raise KbError(
+        raise OverlapError(
             f"curate: batch has no base_commit; cannot check for overlapping changes; "
             f"recover with: kb curate rebase {run_id} SHA"
         )
@@ -98,7 +102,7 @@ def refuse_overlaps(
             remote_revision=upstream_sha,
         )
     if conflicts:
-        raise KbError(
+        raise OverlapError(
             _format_conflicts(
                 root,
                 conflicts,
@@ -107,6 +111,7 @@ def refuse_overlaps(
                 remote_ranges,
                 run_id,
                 head,
+                batch_commit,
                 upstream_sha if remote_changes else None,
                 upstream_name,
             )
@@ -118,16 +123,27 @@ def page_changes(root: Path, base: str, head: str) -> tuple[publish.Change, ...]
     return tuple(_changes(root, base, head))
 
 
-def unpublished_batch(root: Path, branch: str) -> str | None:
-    """Return a batch ID whose manifest was added by an unpublished local commit."""
-    prefix = git_paths.repository_prefix(root, "sync")
+def unpublished_batch(
+    root: Path,
+    branch: str,
+    *,
+    who: str,
+    exclude: str | None = None,
+) -> str | None:
+    """Return an unpublished batch commit, when origin and its tracking ref exist."""
+    if git.run(root, "remote", "get-url", "origin", optional_locks=False).returncode != 0:
+        return None
+    tracking_ref = f"refs/remotes/origin/{branch}"
+    if git.run(root, "show-ref", "--verify", "--quiet", tracking_ref).returncode != 0:
+        return None
+    prefix = git_paths.repository_prefix(root, who)
     pathspec = f":(top,literal){prefix}observations/batches/"
     result = git.run(
         root,
         "log",
         "--diff-filter=A",
         "--format=%H",
-        f"refs/remotes/origin/{branch}..HEAD",
+        f"{tracking_ref}..HEAD",
         "--",
         pathspec,
         optional_locks=False,
@@ -135,7 +151,7 @@ def unpublished_batch(root: Path, branch: str) -> str | None:
     if result.returncode != 0:
         detail = result.stderr.rstrip("\n")
         raise KbError(
-            "sync: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
+            f"{who}: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
         )
     for commit in result.stdout.splitlines():
         added = git.run(
@@ -153,7 +169,7 @@ def unpublished_batch(root: Path, branch: str) -> str | None:
         if added.returncode != 0:
             detail = added.stderr.rstrip("\n")
             raise KbError(
-                "sync: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
+                f"{who}: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
             )
         for repository_path in added.stdout.splitlines():
             content_path = git_paths.to_content_path(repository_path, prefix)
@@ -164,7 +180,8 @@ def unpublished_batch(root: Path, branch: str) -> str | None:
                 curation.validate_run_id(manifest.stem)
             except curation.StateError:
                 continue
-            return manifest.stem
+            if manifest.stem != exclude:
+                return manifest.stem
     return None
 
 
@@ -182,13 +199,7 @@ def _ranges(
             return []
         return [(base, endpoint)]
 
-    parent = git_output(
-        root,
-        "rev-parse",
-        "--verify",
-        f"{batch_commit}^",
-        message="cannot read batch commit parent",
-    ).strip()
+    parent = commit_parent(root, batch_commit)
     if side == "before":
         if not is_ancestor(root, batch_commit, endpoint):
             raise KbError(f"curate: batch commit {batch_commit} is not an ancestor of HEAD")
@@ -211,9 +222,25 @@ def _ranges(
 
 
 def _require_commit(root: Path, revision: str) -> None:
-    result = git.run(root, "cat-file", "-e", f"{revision}^{{commit}}", optional_locks=False)
-    if result.returncode != 0:
+    if not commit_exists(root, revision):
         raise KbError(f"curate: base_commit {revision} is unavailable; cannot check changes")
+
+
+def commit_exists(root: Path, revision: str) -> bool:
+    """Whether a full revision resolves to a commit object."""
+    result = git.run(root, "cat-file", "-e", f"{revision}^{{commit}}", optional_locks=False)
+    return result.returncode == 0
+
+
+def commit_parent(root: Path, commit: str) -> str:
+    """The parent commit of a curation commit."""
+    return git_output(
+        root,
+        "rev-parse",
+        "--verify",
+        f"{commit}^",
+        message="cannot read batch commit parent",
+    ).strip()
 
 
 def git_output(root: Path, *words: str, message: str) -> str:
@@ -288,18 +315,10 @@ def direct_overlaps(
         if overlaps & renamed_pages:
             overlaps.update(renamed_pages)
     for changes in (batch_changes, other_changes):
-        added = {
-            change.path
-            for change in changes
-            if change.status == "A" and publish.is_article(change.path)
-        }
-        deleted = {
-            change.path
-            for change in changes
-            if change.status == "D" and publish.is_article(change.path)
-        }
-        if len(added) == 1 and len(deleted) == 1 and overlaps & (added | deleted):
-            overlaps.update(added | deleted)
+        deleted = {change.path for change in changes if change.status == "D"}
+        added = {change.path for change in changes if change.status == "A"}
+        if overlaps & deleted & batch_pages:
+            overlaps.update(added)
     return overlaps
 
 
@@ -396,6 +415,7 @@ def _format_conflicts(
     remote_ranges: Sequence[tuple[str, str]],
     run_id: str,
     head_sha: str,
+    batch_commit: str | None,
     upstream_sha: str | None,
     upstream_name: str | None,
 ) -> str:
@@ -403,7 +423,12 @@ def _format_conflicts(
     if upstream_sha is not None:
         label = upstream_name or "upstream"
         lines.append(f"  checked {label}: {upstream_sha}")
-    review_sha = upstream_sha or head_sha
+    if any(conflict.remote for conflict in conflicts.values()):
+        review_sha = upstream_sha or head_sha
+    elif batch_commit is not None:
+        review_sha = commit_parent(root, batch_commit)
+    else:
+        review_sha = head_sha
     for path, conflict in sorted(conflicts.items()):
         sources = (
             f" (linked from {', '.join(sorted(conflict.sources))})" if conflict.sources else ""

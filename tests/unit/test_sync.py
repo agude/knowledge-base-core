@@ -52,7 +52,7 @@ GIT_ENV = {
 @pytest.fixture(autouse=True)
 def no_unpublished_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep sync tests focused on the behavior they stub around remote integration."""
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
 
 
 def git(root: Path, *args: str) -> str:
@@ -1713,11 +1713,25 @@ def test_dirty_paths_handles_changes_renames_and_errors(
         ([(0, "main\n", ""), (0, "url\n", ""), (1, "", "offline")], "fetch origin/main failed"),
         ([(0, "main\n", ""), (0, "url\n", ""), (0, "", ""), (1, "", "")], "does not exist"),
         (
-            [(0, "main\n", ""), (0, "url\n", ""), (0, "", ""), (0, "", ""), (1, "", "bad")],
+            [
+                (0, "main\n", ""),
+                (0, "url\n", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, "a" * 40 + "\n", ""),
+                (1, "", "bad"),
+            ],
             "cannot compare",
         ),
         (
-            [(0, "main\n", ""), (0, "url\n", ""), (0, "", ""), (0, "", ""), (0, "bad", "")],
+            [
+                (0, "main\n", ""),
+                (0, "url\n", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, "a" * 40 + "\n", ""),
+                (0, "bad", ""),
+            ],
             "invalid ahead/behind",
         ),
     ],
@@ -1740,8 +1754,8 @@ def test_fetch_status_parses_valid_counts(monkeypatch: pytest.MonkeyPatch) -> No
             completed(0, "url\n"),
             completed(),
             completed(),
-            completed(0, "2 4\n"),
             completed(0, "a" * 40 + "\n"),
+            completed(0, "2 4\n"),
         )
     )
     git_fakes.install(monkeypatch).wrap(lambda *args: next(queued))
@@ -1792,7 +1806,7 @@ def test_sync_remote_handles_ahead_behind_and_push_modes(
     git_fakes.install(monkeypatch).wrap(run_git)
     assert sync._sync_remote(Path(), status, no_push) == (actions, errors)
     if errors and "rebase" in errors[0]:
-        assert calls[-1] == ("rebase", "--abort")
+        assert calls[-1] == ("-c", "rebase.autoStash=false", "rebase", "--abort")
 
 
 @pytest.mark.parametrize(

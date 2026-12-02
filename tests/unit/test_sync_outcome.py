@@ -18,7 +18,7 @@ START = NOW - timedelta(hours=3)
 @pytest.fixture(autouse=True)
 def no_unpublished_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep these outcome tests focused on their stubbed sync steps."""
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
 
 
 def make_session() -> Session:

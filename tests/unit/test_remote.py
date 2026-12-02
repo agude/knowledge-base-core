@@ -55,6 +55,15 @@ def local_head(local: Path) -> str:
     return git(local, "rev-parse", "HEAD").strip()
 
 
+def _synchronize(root: Path, *, push: bool) -> remote.Result:
+    """Compose the tested fetch and integrate steps for a clean fixture tree."""
+    status, error = remote.fetch_status(root)
+    if error is not None:
+        return remote.Result(errors=(error,))
+    assert status is not None
+    return remote.integrate(root, status, push=push)
+
+
 @pytest.fixture
 def pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """A local repository whose main branch tracks a bare origin with one commit.
@@ -76,7 +85,7 @@ def pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
 
 def test_matching_branches_report_already_in_sync(pair: tuple[Path, Path]) -> None:
     local, _ = pair
-    assert remote.synchronize(local, push=True) == remote.Result(already_in_sync=True)
+    assert _synchronize(local, push=True) == remote.Result(already_in_sync=True)
 
 
 def test_behind_origin_rebases_and_reports_the_pulled_count(
@@ -87,7 +96,7 @@ def test_behind_origin_rebases_and_reports_the_pulled_count(
     commit(other, "other.txt", "other\n", "Other change")
     git(other, "push", "-q", "origin", "main")
 
-    assert remote.synchronize(local, push=True) == remote.Result(pulled=1)
+    assert _synchronize(local, push=True) == remote.Result(pulled=1)
     assert local_head(local) == origin_head(origin)
 
 
@@ -95,7 +104,7 @@ def test_ahead_of_origin_pushes_and_reports_the_pushed_count(pair: tuple[Path, P
     local, origin = pair
     commit(local, "local.txt", "local\n", "Local change")
 
-    assert remote.synchronize(local, push=True) == remote.Result(pushed=1)
+    assert _synchronize(local, push=True) == remote.Result(pushed=1)
     assert origin_head(origin) == local_head(local)
 
 
@@ -104,7 +113,7 @@ def test_no_push_keeps_local_commits_on_this_machine(pair: tuple[Path, Path]) ->
     before = origin_head(origin)
     commit(local, "local.txt", "local\n", "Local change")
 
-    assert remote.synchronize(local, push=False) == remote.Result()
+    assert _synchronize(local, push=False) == remote.Result()
     assert origin_head(origin) == before
     assert local_head(local) != before
 
@@ -118,7 +127,7 @@ def test_diverged_branches_with_a_clean_rebase_pull_then_push(
     git(other, "push", "-q", "origin", "main")
     commit(local, "local.txt", "local\n", "Local change")
 
-    assert remote.synchronize(local, push=True) == remote.Result(pulled=1, pushed=1)
+    assert _synchronize(local, push=True) == remote.Result(pulled=1, pushed=1)
     assert origin_head(origin) == local_head(local)
     assert {"other.txt", "local.txt"} <= set(git(local, "ls-files").splitlines())
 
@@ -133,7 +142,7 @@ def test_rebase_conflict_is_aborted_and_keeps_the_local_commit(
     commit(local, "seed.txt", "local\n", "Local edit")
     kept = local_head(local)
 
-    result = remote.synchronize(local, push=True)
+    result = _synchronize(local, push=True)
     checked = git(origin, "rev-parse", "refs/heads/main").strip()
     assert result == remote.Result(
         errors=(f"sync: rebase onto {checked} failed; local commits kept",)
@@ -152,8 +161,9 @@ def test_failed_rebase_with_successful_abort_does_not_continue_integration(
 
     def git_result(root: Path, *words: str) -> subprocess.CompletedProcess[str]:
         calls.append(words)
+        rebase = ("-c", "rebase.autoStash=false", "rebase", "origin/main")
         return subprocess.CompletedProcess(
-            ["git", *words], 1 if words == ("rebase", "origin/main") else 0, "", "conflict\n"
+            ["git", *words], 1 if words == rebase else 0, "", "conflict\n"
         )
 
     git_fakes.install(monkeypatch).wrap(git_result)
@@ -161,7 +171,10 @@ def test_failed_rebase_with_successful_abort_does_not_continue_integration(
     result = remote.integrate(local, remote.RemoteStatus("main", ahead=1, behind=1), push=True)
 
     assert result == remote.Result(errors=(CONFLICT,))
-    assert calls == [("rebase", "origin/main"), ("rebase", "--abort")]
+    assert calls == [
+        ("-c", "rebase.autoStash=false", "rebase", "origin/main"),
+        ("-c", "rebase.autoStash=false", "rebase", "--abort"),
+    ]
 
 
 def test_failed_rebase_and_abort_report_abort_diagnostic_and_stop_integration(
@@ -172,9 +185,9 @@ def test_failed_rebase_and_abort_report_abort_diagnostic_and_stop_integration(
 
     def git_result(root: Path, *words: str) -> subprocess.CompletedProcess[str]:
         calls.append(words)
-        if words == ("rebase", "origin/main"):
+        if words == ("-c", "rebase.autoStash=false", "rebase", "origin/main"):
             return subprocess.CompletedProcess(["git", *words], 1, "", "conflict\n")
-        if words == ("rebase", "--abort"):
+        if words == ("-c", "rebase.autoStash=false", "rebase", "--abort"):
             return subprocess.CompletedProcess(["git", *words], 1, "", "abort blocked\n")
         raise AssertionError(f"unexpected Git command: {words}")
 
@@ -188,7 +201,10 @@ def test_failed_rebase_and_abort_report_abort_diagnostic_and_stop_integration(
             "sync: rebase --abort failed: abort blocked; inspect git status and recover manually before continuing",
         )
     )
-    assert calls == [("rebase", "origin/main"), ("rebase", "--abort")]
+    assert calls == [
+        ("-c", "rebase.autoStash=false", "rebase", "origin/main"),
+        ("-c", "rebase.autoStash=false", "rebase", "--abort"),
+    ]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the rejecting hook is a POSIX script")
@@ -205,7 +221,7 @@ def test_rejected_push_keeps_pulled_commits_and_reports_the_error(
     commit(local, "local.txt", "local\n", "Local change")
     before = origin_head(origin)
 
-    result = remote.synchronize(local, push=True)
+    result = _synchronize(local, push=True)
 
     assert result.pulled == 1
     assert result.pushed == 0
@@ -219,14 +235,14 @@ def test_missing_origin_is_reported(pair: tuple[Path, Path]) -> None:
     local, _ = pair
     git(local, "remote", "remove", "origin")
 
-    assert remote.synchronize(local, push=True) == remote.Result(errors=("sync: no origin remote",))
+    assert _synchronize(local, push=True) == remote.Result(errors=("sync: no origin remote",))
 
 
 def test_detached_head_is_reported_before_any_fetch(pair: tuple[Path, Path]) -> None:
     local, _ = pair
     git(local, "checkout", "-q", "--detach")
 
-    assert remote.synchronize(local, push=True) == remote.Result(
+    assert _synchronize(local, push=True) == remote.Result(
         errors=("sync: current branch is detached",)
     )
 
@@ -238,19 +254,11 @@ def test_fetch_failure_is_reported_and_head_does_not_move(
     kept = local_head(local)
     git(local, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
 
-    result = remote.synchronize(local, push=True)
+    result = _synchronize(local, push=True)
 
     assert len(result.errors) == 1
     assert result.errors[0].startswith("sync: fetch origin/main failed:")
     assert local_head(local) == kept
-
-
-def test_dirty_worktree_stops_before_any_fetch(pair: tuple[Path, Path], tmp_path: Path) -> None:
-    local, _ = pair
-    git(local, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
-    (local / "draft.md").write_text("draft\n", encoding="utf-8")
-
-    assert remote.synchronize(local, push=True) == remote.Result(skipped_dirty=("draft.md",))
 
 
 def test_fetch_status_counts_both_directions_without_moving_head(

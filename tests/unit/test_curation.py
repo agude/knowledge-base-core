@@ -335,7 +335,6 @@ def test_loader_rejects_invalid_synchronization_fields(field: str, value: object
 def test_a_version_two_manifest_loads_and_round_trips_without_shown_bytes() -> None:
     value = json.loads(curation.render_batch(make_batch(pending())))
     value["schema_version"] = 2
-    value.pop("last_upstream")
     del value["members"][0]["shown_bytes"]
     text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
@@ -360,7 +359,6 @@ def test_shown_bytes_follow_the_manifest_version(
 ) -> None:
     value = json.loads(curation.render_batch(make_batch(pending())))
     value["schema_version"] = version
-    value.pop("last_upstream")
     mutate(value["members"][0])
 
     with pytest.raises(curation.StateError, match=message):
@@ -381,3 +379,23 @@ def test_budgets_count_shown_bytes() -> None:
         replace(batch, members=(curation.Member("transcript.md", HASH, 1000),))
     with pytest.raises(curation.StateError, match="have no shown_bytes"):
         replace(batch, schema_version=2)
+
+
+def test_retired_upstream_manifest_field_warns_and_is_ignored() -> None:
+    value = json.loads(curation.render_batch(make_batch(pending())))
+    value["last_upstream"] = "not-a-commit"
+
+    with pytest.warns(FutureWarning, match="last_upstream.*deprecated"):
+        loaded = curation.load_batch(json.dumps(value))
+
+    assert loaded.schema_version == 3
+    assert "last_upstream" not in curation.render_batch(loaded)
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_unreleased_manifest_versions_are_not_supported(version: int) -> None:
+    value = json.loads(curation.render_batch(make_batch(pending())))
+    value["schema_version"] = version
+
+    with pytest.raises(curation.StateError, match=f"unsupported batch schema version: {version}"):
+        curation.load_batch(json.dumps(value))

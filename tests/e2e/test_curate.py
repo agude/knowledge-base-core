@@ -128,7 +128,7 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
         "       kb curate start --pages PATH... [--title TEXT]\n\n"
     )
     assert git_kb("curate").stdout.startswith(
-        "Usage: kb curate {start,status,next,complete,amend,defer,drop,finish,rebase,triage} ..."
+        "Usage: kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ..."
     )
 
     missing = git_kb("curate", "start")
@@ -1659,7 +1659,7 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
     assert old_deferred["reason"] == "Need owner input"
     old_status = git_kb("curate", "status", run_id)
     assert old_status.returncode == 0, old_status.stderr
-    assert "Committed locally; not published:" in old_status.stdout
+    assert "Batch is published as " in old_status.stdout
     assert _pending(git_kb, "new-arrival.md").read_bytes() == new_arrival
 
 
@@ -1956,7 +1956,7 @@ def test_start_budgets_a_transcript_by_its_shown_bytes(git_kb: Kb) -> None:
         (git_kb.content / "observations/batches" / f"{_run_id(result)}.json").read_text("utf-8")
     )
     member = manifest["members"][0]
-    assert manifest["schema_version"] == 5
+    assert manifest["schema_version"] == 3
     assert member["original_bytes"] == len(content)
     assert member["shown_bytes"] == manifest["selected_bytes"] < 1000
     status = git_kb("curate", "status", _run_id(result))

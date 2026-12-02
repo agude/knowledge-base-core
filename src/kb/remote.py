@@ -29,15 +29,13 @@ class Result:
     """What one synchronization step did.
 
     pulled counts commits rebased from origin, and pushed counts local commits sent
-    to origin. skipped_dirty lists the changed paths that stopped the step before any
-    fetch. errors holds one message per failure. A rebase conflict is aborted when
+    to origin. errors holds one message per failure. A rebase conflict is aborted when
     possible; an abort failure is reported separately and stops integration.
     """
 
     pulled: int = 0
     pushed: int = 0
     already_in_sync: bool = False
-    skipped_dirty: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
 
 
@@ -68,18 +66,19 @@ def fetch_status(root: Path) -> tuple[RemoteStatus | None, str | None]:
     exists = git.run(root, "show-ref", "--verify", "--quiet", remote_ref)
     if exists.returncode != 0:
         return None, f"sync: origin/{branch} does not exist"
-    counts = git.run(root, "rev-list", "--left-right", "--count", f"HEAD...{remote_ref}")
+    upstream = git.run(root, "rev-parse", "--verify", remote_ref)
+    if upstream.returncode != 0:
+        detail = upstream.stderr.rstrip("\n")
+        return None, f"sync: cannot read origin/{branch}" + (f": {detail}" if detail else "")
+    upstream_commit = upstream.stdout.strip()
+    counts = git.run(root, "rev-list", "--left-right", "--count", f"HEAD...{upstream_commit}")
     if counts.returncode != 0:
         detail = counts.stderr.rstrip("\n")
         return None, f"sync: cannot compare with origin/{branch}: {detail}"
     values = counts.stdout.split()
     if len(values) != 2 or not all(value.isascii() and value.isdigit() for value in values):
         return None, f"sync: git returned invalid ahead/behind counts for origin/{branch}"
-    upstream = git.run(root, "rev-parse", "--verify", remote_ref)
-    if upstream.returncode != 0:
-        detail = upstream.stderr.rstrip("\n")
-        return None, f"sync: cannot read origin/{branch}" + (f": {detail}" if detail else "")
-    return RemoteStatus(branch, int(values[0]), int(values[1]), upstream.stdout.strip()), None
+    return RemoteStatus(branch, int(values[0]), int(values[1]), upstream_commit), None
 
 
 def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
@@ -93,9 +92,9 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
         return Result(already_in_sync=True)
     pulled = 0
     if remote.behind:
-        rebased = git.run(root, "rebase", target)
+        rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", target)
         if rebased.returncode != 0:
-            aborted = git.run(root, "rebase", "--abort")
+            aborted = git.run(root, "-c", "rebase.autoStash=false", "rebase", "--abort")
             if aborted.returncode != 0:
                 detail = aborted.stderr.rstrip("\n") or "no diagnostic available"
                 return Result(
@@ -116,15 +115,3 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
             errors=(f"sync: push origin/{remote.branch} failed: {detail}",),
         )
     return Result(pulled=pulled, pushed=remote.ahead)
-
-
-def synchronize(root: Path, *, push: bool) -> Result:
-    """Refuse a dirty worktree, fetch origin, then integrate the current branch."""
-    dirty = dirty_paths(root)
-    if dirty:
-        return Result(skipped_dirty=dirty)
-    remote, error = fetch_status(root)
-    if error is not None:
-        return Result(errors=(error,))
-    assert remote is not None
-    return integrate(root, remote, push=push)

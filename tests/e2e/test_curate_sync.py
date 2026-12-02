@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from subprocess import CompletedProcess
 
+import pytest
+
 from .harness import FIXTURE_TRANSCRIPTS, Kb, run_git
 
 RUN_RE = re.compile(r"Created batch: ([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\n")
@@ -156,7 +158,7 @@ def test_synchronized_start_pushes_local_commits_and_records_its_base(remote_git
     assert "Pulled:" not in result.stdout
     assert _origin_head(remote_git_kb) == _head(remote_git_kb)
     manifest = _manifest(remote_git_kb, _run_id(result))
-    assert manifest["schema_version"] == 5
+    assert manifest["schema_version"] == 3
     assert manifest["synchronized"] is True
     assert manifest["base_commit"] == _head(remote_git_kb)
 
@@ -231,13 +233,56 @@ def test_synchronized_start_harvests_transcripts_before_selecting(remote_git_kb:
     assert (pending / harvested[0]).is_file()
 
 
+@pytest.mark.parametrize("mode", ["ahead", "behind", "behind-autostash"])
+def test_start_refuses_dirty_files_left_by_harvest_before_integrating(
+    remote_git_kb: Kb, mode: str
+) -> None:
+    kb = remote_git_kb
+    kb.config_file.parent.mkdir(parents=True, exist_ok=True)
+    kb.config_file.write_text(
+        f'content = "{kb.content.as_posix()}"\nharvest_since = {HARVEST_SINCE}\n',
+        encoding="utf-8",
+    )
+    source = FIXTURE_TRANSCRIPTS / "claude" / "projects" / "demo" / "main.jsonl"
+    destination = kb.claude_config_dir / "projects" / "demo" / "main.jsonl"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    ready = datetime.fromisoformat("2026-10-25T00:00:00+00:00").timestamp()
+    os.utime(destination, (ready, ready))
+    if mode.startswith("behind"):
+        writer = _clone(kb, "writer")
+        _push_from(writer, "knowledge/other.md", "# Other\n\nRemote.\n", "Remote unrelated edit")
+    run_git(kb.content, "config", "rebase.autoStash", "true")
+    hook = kb.content / ".git/hooks/pre-commit"
+    hook.write_text(
+        "#!/bin/sh\n"
+        "d=$(git rev-parse --git-dir)\n"
+        'if [ ! -f "$d/hook-ran" ]; then touch "$d/hook-ran";\n'
+        '  c=$(git commit-tree "HEAD^{tree}" -p HEAD -m "Hook side commit"); '
+        'git update-ref HEAD "$c"; exit 1; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+
+    started = kb("curate", "start", "--max-bytes", "1000000")
+
+    assert started.returncode == 1
+    assert "no batch created" in started.stderr
+    assert "content repository has uncommitted changes" in started.stderr
+    assert not (kb.content / ".git/rebase-merge").exists()
+    assert run_git(kb.content, "stash", "list") == ""
+    assert _manifest_count(kb) == 0
+    assert run_git(kb.content, "status", "--porcelain", "--untracked-files=all")
+
+
 def test_no_sync_creates_a_local_batch_without_origin(git_kb: Kb) -> None:
     result = git_kb("curate", "start", "--no-sync", "--max-bytes", "1000000")
 
     assert result.returncode == 0, result.stderr
     assert "Not synchronized: local batch" in result.stdout
     manifest = _manifest(git_kb, _run_id(result))
-    assert manifest["schema_version"] == 5
+    assert manifest["schema_version"] == 3
     assert manifest["synchronized"] is False
     assert manifest["base_commit"] == _head(git_kb)
 

@@ -14,7 +14,7 @@ from kb import scratch
 from kb.errors import KbError
 
 SCHEMA_VERSION = 1
-OUTCOMES = ("ok", "dirty", "error")
+OUTCOMES = ("ok", "dirty", "held", "error")
 DIRECTORY = "kb"
 FILE = "sync-state.json"
 TMP = "kb-tmp"

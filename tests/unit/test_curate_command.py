@@ -231,7 +231,7 @@ def test_dispatch_and_nested_command_usage(
 ) -> None:
     assert curate.run([]) == 0
     assert (
-        "Usage: kb curate {start,status,next,complete,amend,defer,drop,finish,rebase,triage} ..."
+        "Usage: kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ..."
         in capsys.readouterr().out
     )
     assert curate.run(["--help"]) == 0
@@ -1146,12 +1146,13 @@ def test_synchronize_prints_the_remote_outcome(
 ) -> None:
     monkeypatch.setattr(config, "read_harvest_since", lambda _configuration: None)
     monkeypatch.setattr(sync_command, "recover_and_harvest", lambda *_args: ((), (), None))
+    monkeypatch.setattr(remote, "dirty_paths", lambda *_args: ())
     monkeypatch.setattr(
         remote,
         "fetch_status",
         lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
     )
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(remote, "integrate", lambda *_args, **_kwargs: outcome)
 
     curate._synchronize(tmp_path, tmp_path / ".git")
@@ -1174,12 +1175,13 @@ def test_synchronize_writes_harvest_warnings_and_errors_before_the_remote_step(
             None,
         ),
     )
+    monkeypatch.setattr(remote, "dirty_paths", lambda *_args: ())
     monkeypatch.setattr(
         remote,
         "fetch_status",
         lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
     )
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         remote, "integrate", lambda *_args, **_kwargs: remote.Result(already_in_sync=True)
     )
@@ -1197,10 +1199,6 @@ def test_synchronize_writes_harvest_warnings_and_errors_before_the_remote_step(
     ("outcome", "message"),
     [
         (
-            remote.Result(skipped_dirty=("a.md", "b.md")),
-            "curate: no batch created; uncommitted changes: a.md, b.md",
-        ),
-        (
             remote.Result(errors=("sync: no origin remote", "sync: second")),
             "curate: no batch created; sync: no origin remote; sync: second",
         ),
@@ -1214,18 +1212,35 @@ def test_synchronize_refuses_before_any_batch_is_created(
 ) -> None:
     monkeypatch.setattr(config, "read_harvest_since", lambda _configuration: None)
     monkeypatch.setattr(sync_command, "recover_and_harvest", lambda *_args: ((), (), None))
+    monkeypatch.setattr(remote, "dirty_paths", lambda *_args: ())
     monkeypatch.setattr(
         remote,
         "fetch_status",
         lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
     )
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(remote, "integrate", lambda *_args, **_kwargs: outcome)
 
     with pytest.raises(KbError) as refused:
         curate._synchronize(tmp_path, tmp_path / ".git")
 
     assert str(refused.value) == message
+
+
+def test_synchronize_checks_dirty_files_after_harvest_before_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "read_harvest_since", lambda _configuration: None)
+    monkeypatch.setattr(sync_command, "recover_and_harvest", lambda *_args: ((), (), None))
+    monkeypatch.setattr(remote, "dirty_paths", lambda *_args: ("a.md", "b.md"))
+    monkeypatch.setattr(
+        remote,
+        "fetch_status",
+        lambda *_args: pytest.fail("dirty harvest state must stop before fetch"),
+    )
+
+    with pytest.raises(KbError, match=r"uncommitted changes: a.md, b.md"):
+        curate._synchronize(tmp_path, tmp_path / ".git")
 
 
 def test_head_commit_refuses_a_repository_without_commits(tmp_path: Path) -> None:
@@ -1262,7 +1277,7 @@ def test_synchronized_start_takes_the_writer_lock_once(
         "fetch_status",
         lambda *_args: (remote.RemoteStatus("main", 0, 0, "a" * 40), None),
     )
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args: None)
+    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         remote, "integrate", lambda *_args, **_kwargs: remote.Result(already_in_sync=True)
     )

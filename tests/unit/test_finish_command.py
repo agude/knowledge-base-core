@@ -647,10 +647,6 @@ def test_publication_reports_each_remote_failure_and_keeps_the_commit(
             remote.Result(errors=("sync: push origin/main failed: refused",)),
             f"Resolve the cause, then run: kb curate finish {run}",
         ),
-        (
-            remote.Result(skipped_dirty=("loose.txt",)),
-            "uncommitted changes: loose.txt",
-        ),
     ]
     for outcome, expected in outcomes:
         monkeypatch.setattr(remote, "integrate", lambda *_args, value=outcome, **_kw: value)

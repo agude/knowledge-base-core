@@ -22,6 +22,7 @@ from kb import (
     corpus,
     curate_conflicts,
     curation,
+    curation_refs,
     curation_view,
     dates,
     evidence,
@@ -97,8 +98,14 @@ DEFER_SPEC = Spec(
 )
 DROP_SPEC = Spec(
     usage="curate drop RUN FILENAME --reason TEXT",
-    summary="Settle a pending member whose input is missing or changed without altering that file.",
+    summary=(
+        "Drop a pending member whose input is missing or changed, or abandon an untouched batch."
+    ),
     valued=frozenset({"--reason"}),
+)
+ABANDON_SPEC = Spec(
+    usage="curate abandon RUN",
+    summary="Remove an untouched, uncommitted batch and its local review refs.",
 )
 AMEND_SPEC = Spec(
     usage="curate amend RUN FILENAME LOCATOR...",
@@ -120,7 +127,7 @@ REBASE_SPEC = Spec(
     summary=("Rebase the reviewed batch commit onto the exact commit that was reviewed."),
 )
 SPEC = Spec(
-    usage="curate {start,status,next,complete,amend,defer,drop,finish,rebase,triage} ...",
+    usage=("curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ..."),
     summary=(
         "Manage curation batches. Start selects bounded input or opens a page batch; status reports "
         "persisted progress and local publication state without changing files or contacting "
@@ -166,7 +173,11 @@ def run(words: Sequence[str]) -> int:
     if command == "defer":
         return _defer_command(arguments)
     if command == "drop":
+        if len(arguments) == 1:
+            return _abandon_command(arguments)
         return _drop_command(arguments)
+    if command == "abandon":
+        return _abandon_command(arguments)
     if command == "triage":
         # curate_triage builds on this module's helpers, so it is imported when it runs.
         from kb.commands import curate_triage
@@ -361,6 +372,56 @@ def _drop_command(words: Sequence[str]) -> int:
     return _transition_command(words, DROP_SPEC, "dropped")
 
 
+def _abandon_command(words: Sequence[str]) -> int:
+    """Remove an untouched, uncommitted batch and its per-clone refs."""
+    parsed = args.parse(ABANDON_SPEC, words)
+    if parsed.help:
+        sys.stdout.write(ABANDON_SPEC.help_text())
+        return 0
+    if len(parsed.words) != 1:
+        raise ABANDON_SPEC.usage_error()
+    try:
+        wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
+    except lock.InvalidWait:
+        raise ABANDON_SPEC.usage_error() from None
+
+    try:
+        context = load(os.environ, sys.platform, Path.home())
+        root = context.root
+        git_directory = lock.git_dir(root, WHO)
+        backend = lock.default_backend(sys.platform)
+        with lock.write_lock(git_directory, wait, backend):
+            batch = _read_batch(root, parsed.words[0])
+            if _committed_batch(root, batch) is not None:
+                raise KbError(
+                    f"{WHO}: batch is committed; publish it with kb curate finish {batch.id}"
+                )
+            _require_index_clean(root)
+            manifest = f"{BATCHES}/{batch.id}.json"
+            dirty = remote.dirty_paths(root)
+            if set(dirty) != {manifest}:
+                raise KbError(
+                    f"{WHO}: cannot abandon a batch with worktree changes; finish it or preserve "
+                    f"the changed files first: {_listing(dirty)}"
+                )
+            batch_path(root, batch.id).unlink()
+            curation_refs.delete(root, batch.id)
+    except lock.LockBusy as busy:
+        raise KbError(
+            f"{WHO}: content repository is busy (waited {busy.waited}s for the lock)"
+        ) from None
+    except curation.StateError as error:
+        raise KbError(f"{WHO}: {error}") from error
+    except KbError as error:
+        if str(error).startswith((f"{WHO}:", "Usage:")):
+            raise
+        raise KbError(f"{WHO}: {error}") from error
+    except (OSError, RuntimeError, UnicodeError) as error:
+        raise KbError(f"{WHO}: {error}") from error
+    sys.stdout.write(f"Abandoned batch {batch.id}.\n")
+    return 0
+
+
 def _transition_command(words: Sequence[str], spec: Spec, outcome: str) -> int:
     """Run a locked reason-bearing transition that only replaces the manifest."""
     parsed = args.parse(spec, words)
@@ -419,6 +480,8 @@ def _start(
     check_existing_batches(root)
     if synchronize:
         _synchronize(root, git_directory)
+    else:
+        _refuse_unpublished_batch(root)
     base_commit = head_commit(root)
     entries = _with_shown_bytes(pending_entries(root))
     selection = curation.select(
@@ -476,6 +539,7 @@ def _start(
 def _start_pages(root: Path, git_directory: Path, pages: tuple[str, ...], title: str | None) -> int:
     require_clean_tree(root)
     check_existing_batches(root)
+    _refuse_unpublished_batch(root)
     for page in pages:
         if not articles.page_path(root, page, WHO).is_file():
             raise KbError(f"{WHO}: no such page: {page}")
@@ -503,6 +567,41 @@ def _save_new_batch(root: Path, git_directory: Path, batch: curation.Batch) -> N
     if target.exists() or target.is_symlink():
         raise KbError(f"{WHO}: batch manifest already exists: {target.name}")
     _publish_manifest(git_directory, target, curation.render_batch(batch))
+    try:
+        upstream = _tracking_commit(root)
+        if upstream is not None:
+            curation_refs.write(root, batch.id, "upstream", upstream)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        curation_refs.delete(root, batch.id)
+        raise
+
+
+def _tracking_commit(root: Path) -> str | None:
+    """Read the current branch's already-fetched origin ref without fetching."""
+    branch = _branch(root)
+    if branch is None or not _has_origin(root):
+        return None
+    tracking_ref = f"refs/remotes/origin/{branch}"
+    exists = git.run(root, "show-ref", "--verify", "--quiet", tracking_ref, optional_locks=False)
+    if exists.returncode != 0:
+        return None
+    return _git_output(
+        root, "rev-parse", "--verify", tracking_ref, message="cannot read upstream"
+    ).strip()
+
+
+def _refuse_unpublished_batch(root: Path, *, exclude: str | None = None) -> None:
+    """Refuse another batch commit that is not present in the tracking branch."""
+    branch = _branch(root)
+    if branch is None:
+        return
+    unpublished = curate_conflicts.unpublished_batch(root, branch, who=WHO, exclude=exclude)
+    if unpublished is not None:
+        raise KbError(
+            f"{WHO}: batch {unpublished} is committed locally but unpublished; "
+            f"run: kb curate finish {unpublished}"
+        )
 
 
 def _page_batch_scope(batch: curation.Batch) -> str:
@@ -526,20 +625,23 @@ def _synchronize(root: Path, git_directory: Path) -> None:
         sys.stderr.write(f"sync: warning: {warning}\n")
     for message in errors:
         sys.stderr.write(f"{message}\n")
+    dirty = remote.dirty_paths(root)
+    if dirty:
+        raise KbError(
+            f"{WHO}: no batch created; content repository has uncommitted changes: "
+            f"{_listing(dirty)}"
+        )
     status, error = remote.fetch_status(root)
     if error is not None:
         raise KbError(f"{WHO}: no batch created; {error}")
     assert status is not None
-    unpublished = curate_conflicts.unpublished_batch(root, status.branch)
+    unpublished = curate_conflicts.unpublished_batch(root, status.branch, who=WHO)
     if unpublished is not None:
         raise KbError(
             f"{WHO}: no batch created; batch {unpublished} is committed locally but unpublished; "
             f"skipping integration; run: kb curate finish {unpublished}"
         )
     result = remote.integrate(root, status, push=True)
-    if result.skipped_dirty:
-        listing = ", ".join(result.skipped_dirty[:MAX_REPORT_ITEMS])
-        raise KbError(f"{WHO}: no batch created; uncommitted changes: {listing}")
     if result.errors:
         raise KbError(f"{WHO}: no batch created; " + "; ".join(result.errors))
     if result.pulled:
@@ -626,30 +728,23 @@ def _rebase_command(words: Sequence[str]) -> int:
             committed = _committed_batch(root, batch)
             if committed is not None and _is_published(root, committed, branch):
                 raise KbError(f"{WHO}: batch is already published: {committed}")
-            if committed is not None:
-                parent = _git_output(
-                    root,
-                    "rev-parse",
-                    "--verify",
-                    f"{committed}^",
-                    message="cannot read batch commit parent",
-                ).strip()
-                if parent == reviewed_sha and batch.base_commit == reviewed_sha:
-                    sys.stdout.write(f"Batch base already recorded: {reviewed_sha}\n")
-                    return 0
+            if (
+                committed is not None
+                and curation_refs.read(root, batch.id, "base") == reviewed_sha
+                and _is_ancestor(root, reviewed_sha, "HEAD")
+            ):
+                sys.stdout.write(f"Batch base already recorded: {reviewed_sha}\n")
+                return 0
 
-            _require_index_clean(root)
+            if committed is None:
+                _require_index_clean(root)
+            else:
+                require_clean_tree(root)
             upstream_status = _fetch_rebase_upstream(root)
             changes = (
                 curate_conflicts.page_changes(
                     root,
-                    _git_output(
-                        root,
-                        "rev-parse",
-                        "--verify",
-                        f"{committed}^",
-                        message="cannot read batch commit parent",
-                    ).strip(),
+                    curate_conflicts.commit_parent(root, committed),
                     committed,
                 )
                 if committed is not None
@@ -658,53 +753,45 @@ def _rebase_command(words: Sequence[str]) -> int:
             if upstream_status is not None:
                 upstream_sha = upstream_status.upstream_commit
                 assert upstream_sha is not None
-                remote_base = _rebase_remote_base(root, reviewed_sha, upstream_sha, batch.id)
                 curate_conflicts.refuse_overlaps(
                     root,
-                    remote_base,
+                    reviewed_sha,
                     changes,
                     run_id=batch.id,
+                    batch_commit=committed,
                     upstream_sha=upstream_sha,
                     upstream_name=f"origin/{upstream_status.branch}",
                     check_local=False,
                 )
-
-            batch = curation.with_last_upstream(
-                batch,
-                reviewed_sha if upstream_status is None else upstream_status.upstream_commit,
-            )
-            batch = dataclasses.replace(batch, base_commit=reviewed_sha)
-            _replace_manifest(git_directory, batch_path(root, batch.id), batch)
 
             if committed is None:
                 _finish(root, git_directory, batch.id, no_push=True, reviewed_rebase=True)
                 committed = _committed_batch(root, batch)
                 if committed is None:
                     raise KbError(f"{WHO}: batch commit was not created; run finish again")
-            else:
-                changes = tuple(_publication_changes(root, batch))
-                _amend_batch_commit(root, batch, changes)
-                committed = _committed_batch(root, batch)
-                if committed is None:
-                    raise KbError(f"{WHO}: batch commit could not be identified after amendment")
 
-            rebased = git.run(root, "rebase", reviewed_sha)
+            rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", reviewed_sha)
             if rebased.returncode != 0:
                 detail = rebased.stderr.rstrip("\n") or rebased.stdout.rstrip("\n")
+                if _rebase_in_progress(root):
+                    _record_review_refs(root, batch.id, reviewed_sha, upstream_status)
+                    raise KbError(
+                        f"{WHO}: rebase onto {reviewed_sha} stopped; resolve files, run "
+                        f"git add PATH... and git rebase --continue, then run: "
+                        f"kb curate finish {batch.id}" + (f"\n{detail}" if detail else "")
+                    )
                 raise KbError(
-                    f"{WHO}: rebase onto {reviewed_sha} stopped; resolve the files, run "
-                    f"git add PATH... and git rebase --continue, then run: "
-                    f"kb curate finish {batch.id}" + (f"\n{detail}" if detail else "")
+                    f"{WHO}: git rebase onto {reviewed_sha} failed; no rebase started"
+                    + (f"\n{detail}" if detail else "")
                 )
-            parent = _git_output(
-                root,
-                "rev-parse",
-                "--verify",
-                "HEAD^",
-                message="cannot verify the rebased batch parent",
-            ).strip()
-            if parent != reviewed_sha:
-                raise KbError(f"{WHO}: rebased batch parent is {parent}, expected {reviewed_sha}")
+            if not _is_ancestor(root, reviewed_sha, "HEAD"):
+                raise KbError(
+                    f"{WHO}: reviewed commit {reviewed_sha} is not an ancestor of HEAD after rebase"
+                )
+            committed = _committed_batch(root, batch)
+            if committed is None:
+                raise KbError(f"{WHO}: batch commit was not found after rebase")
+            _record_review_refs(root, batch.id, reviewed_sha, upstream_status)
             sys.stdout.write(f"Batch base: {reviewed_sha}\nRun: kb curate finish {batch.id}\n")
             return 0
     except lock.LockBusy as busy:
@@ -732,19 +819,30 @@ def _fetch_rebase_upstream(root: Path) -> remote.RemoteStatus | None:
     return remote_status
 
 
-def _rebase_remote_base(root: Path, reviewed_sha: str, upstream_sha: str, run_id: str) -> str:
-    """Choose the reviewed base for checking changes pushed after review."""
-    if _is_ancestor(root, reviewed_sha, upstream_sha):
-        return reviewed_sha
-    if _is_ancestor(root, upstream_sha, reviewed_sha):
-        return upstream_sha
-    merge_base = git.run(root, "merge-base", reviewed_sha, upstream_sha)
-    if merge_base.returncode != 0:
-        raise KbError(
-            f"{WHO}: {reviewed_sha} has no common history with origin; "
-            f"review the fetched branch and run: kb curate rebase {run_id} {upstream_sha}"
-        )
-    return merge_base.stdout.strip()
+def _record_review_refs(
+    root: Path,
+    run_id: str,
+    reviewed_sha: str,
+    upstream_status: remote.RemoteStatus | None,
+) -> None:
+    """Record the curator's base and the fetched upstream after validation."""
+    curation_refs.write(root, run_id, "base", reviewed_sha)
+    if upstream_status is not None:
+        assert upstream_status.upstream_commit is not None
+        curation_refs.write(root, run_id, "upstream", upstream_status.upstream_commit)
+
+
+def _rebase_in_progress(root: Path) -> bool:
+    """Whether Git left a rebase state directory in the current worktree."""
+    for name in ("rebase-merge", "rebase-apply"):
+        result = git.run(root, "rev-parse", "--git-path", name, optional_locks=False)
+        if result.returncode == 0:
+            path = Path(result.stdout.strip())
+            if not path.is_absolute():
+                path = root / path
+            if path.exists():
+                return True
+    return False
 
 
 def _finish(
@@ -770,15 +868,19 @@ def _finish(
     no_origin_refusal = not no_push and not has_origin and not batch.pages
     if not no_push and not has_origin and batch.pages:
         no_push = True
+    _refuse_unpublished_batch(root, exclude=run_id)
     committed = _committed_batch(root, batch)
     if committed is not None:
         if no_push and _is_published(root, committed, branch):
+            _complete_publication(root, run_id, committed, branch, local_only=False)
             sys.stdout.write(f"Already published: {committed}\n")
             return 0
-        batch_changes = curate_conflicts.page_changes(root, f"{committed}^", committed)
+        require_clean_tree(root)
+        batch_changes = curate_conflicts.page_changes(
+            root, curate_conflicts.commit_parent(root, committed), committed
+        )
         remote_status, fetch_error = _publication_preflight(
             root,
-            git_directory,
             batch,
             batch_changes,
             no_push=no_push,
@@ -802,7 +904,6 @@ def _finish(
     changes = _publication_changes(root, batch)
     remote_status, fetch_error = _publication_preflight(
         root,
-        git_directory,
         batch,
         changes,
         no_push=no_push,
@@ -813,6 +914,7 @@ def _finish(
     manifest = f"{BATCHES}/{batch.id}.json"
     if batch.pages and all(change.path == manifest for change in changes):
         batch_path(root, batch.id).unlink()
+        curation_refs.delete(root, batch.id)
         sys.stdout.write(f"Closed batch {batch.id} with nothing to publish.\n")
         return 0
     commit = commit_set(
@@ -823,7 +925,11 @@ def _finish(
         lambda staged: _publication_message(root, batch, staged),
     )
     if no_push:
-        sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
+        if not has_origin:
+            _complete_publication(root, batch.id, commit, branch, local_only=True)
+            sys.stdout.write(f"Commit: {commit}\nPublished locally; no origin configured\n")
+        else:
+            sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
         return 0
     if fetch_error is not None:
         return _defer_publication(commit, batch.id, fetch_error, new_commit=True)
@@ -836,7 +942,6 @@ def _finish(
 
 def _publication_preflight(
     root: Path,
-    git_directory: Path,
     batch: curation.Batch,
     changes: Sequence[publish.Change],
     *,
@@ -852,38 +957,35 @@ def _publication_preflight(
     if not no_push and _has_origin(root):
         branch = _branch(root)
         assert branch is not None
-        tracking_ref = f"refs/remotes/origin/{branch}"
-        previous = git.run(
-            root, "rev-parse", "--verify", "--quiet", tracking_ref, optional_locks=False
-        )
+        previous_tracking = _tracking_commit(root)
+        previous_upstream = curation_refs.read(root, batch.id, "upstream")
         remote_status, error = remote.fetch_status(root)
         if error is None:
             assert remote_status is not None
             upstream_sha = remote_status.upstream_commit
             assert upstream_sha is not None
             upstream_name = f"origin/{remote_status.branch}"
-            prior_upstream = batch.last_upstream
-            if prior_upstream is None and previous.returncode == 0:
-                prior_upstream = previous.stdout.strip()
-            if prior_upstream is None and batch_commit is not None:
-                prior_upstream = _git_output(
-                    root,
-                    "rev-parse",
-                    "--verify",
-                    f"{batch_commit}^",
-                    message="cannot read batch commit parent",
-                ).strip()
+            prior_upstream = previous_upstream
+            if prior_upstream is None:
+                reviewed_base = curation_refs.read(root, batch.id, "base")
+                if not (
+                    reviewed_base is not None and _is_ancestor(root, upstream_sha, reviewed_base)
+                ):
+                    prior_upstream = (
+                        curate_conflicts.commit_parent(root, batch_commit)
+                        if batch_commit is not None
+                        else previous_tracking
+                    )
             rewritten = prior_upstream is not None and not _is_ancestor(
                 root, prior_upstream, upstream_sha
             )
             if rewritten:
-                if prior_upstream is not None:
-                    _record_last_upstream(root, git_directory, batch, prior_upstream)
                 raise KbError(
                     f"{WHO}: upstream history for {upstream_name} was rewritten; "
                     f"checked commit {upstream_sha} cannot be reconciled automatically; "
                     f"review it and run: kb curate rebase {batch.id} {upstream_sha}"
                 )
+            _refuse_unpublished_batch(root, exclude=batch.id)
             if (
                 batch_commit is not None
                 and remote_status.ahead == 0
@@ -897,19 +999,7 @@ def _publication_preflight(
             # finish can fetch and check the remote before attempting any rebase.
             fetch_error = error
             remote_status = None
-    comparison_base = batch.base_commit
-    if batch_commit is not None and comparison_base is not None:
-        batch_parent = _git_output(
-            root,
-            "rev-parse",
-            "--verify",
-            f"{batch_commit}^",
-            message="cannot read batch commit parent",
-        ).strip()
-        if not _is_ancestor(root, comparison_base, batch_parent):
-            # A guarded rebase can move the batch onto a newer checked tip. Its
-            # parent is then the durable base for the next finish retry.
-            comparison_base = batch_parent
+    comparison_base = _finish_base(root, batch)
     if not skip_overlaps:
         try:
             curate_conflicts.refuse_overlaps(
@@ -921,27 +1011,23 @@ def _publication_preflight(
                 upstream_sha=upstream_sha,
                 upstream_name=upstream_name,
             )
-        except KbError as error:
-            if (
-                batch_commit is None
-                and upstream_sha is not None
-                and "batch pages overlap changes since" in str(error)
-            ):
-                _record_last_upstream(root, git_directory, batch, upstream_sha)
+        except curate_conflicts.OverlapError:
+            if upstream_sha is not None:
+                curation_refs.write(root, batch.id, "upstream", upstream_sha)
             raise
+    elif upstream_sha is not None:
+        curation_refs.write(root, batch.id, "upstream", upstream_sha)
     return remote_status, fetch_error
 
 
-def _record_last_upstream(
-    root: Path,
-    git_directory: Path,
-    batch: curation.Batch,
-    upstream_sha: str,
-) -> None:
-    """Persist the checked remote tip in an open manifest for rewrite detection."""
-    updated = curation.with_last_upstream(batch, upstream_sha)
-    if updated != batch:
-        _replace_manifest(git_directory, batch_path(root, batch.id), updated)
+def _finish_base(root: Path, batch: curation.Batch) -> str | None:
+    """Use the reviewed base only when it extends the batch's creation commit."""
+    if batch.base_commit is None:
+        return None
+    reviewed_base = curation_refs.read(root, batch.id, "base")
+    if reviewed_base is not None and _is_ancestor(root, batch.base_commit, reviewed_base):
+        return reviewed_base
+    return batch.base_commit
 
 
 def _publication_message(
@@ -965,36 +1051,8 @@ def _publication_message(
 
 def _require_commit_id(root: Path, commit_id: str) -> None:
     """Require the curator-supplied full commit ID to name a commit in this repository."""
-    result = git.run(root, "cat-file", "-e", f"{commit_id}^{{commit}}", optional_locks=False)
-    if result.returncode != 0:
+    if not curate_conflicts.commit_exists(root, commit_id):
         raise KbError(f"{WHO}: reviewed commit is unavailable: {commit_id}")
-
-
-def _amend_batch_commit(
-    root: Path,
-    batch: curation.Batch,
-    changes: Sequence[publish.Change],
-) -> None:
-    """Keep reconciled worktree edits and the reviewed base in the existing batch commit."""
-    paths = [change.path for change in changes]
-    staged = git.run(root, "add", "--", *paths)
-    if staged.returncode != 0:
-        detail = staged.stderr.rstrip("\n")
-        raise KbError(f"{WHO}: cannot stage the reviewed batch: {detail}")
-    try:
-        _publication_message(root, batch, changes)
-        amended = git.run(root, "commit", "--amend", "--no-edit")
-        if amended.returncode != 0:
-            detail = amended.stderr.rstrip("\n") or "Git refused the amendment"
-            raise KbError(f"{WHO}: cannot update the batch commit: {detail}")
-    except BaseException:
-        reset = git.run(root, "reset", "--quiet", "HEAD", "--", *paths)
-        if reset.returncode != 0:
-            detail = reset.stderr.rstrip("\n") or "Git refused to unstage the batch paths"
-            raise KbError(
-                f"{WHO}: could not unstage the reviewed batch paths; inspect Git status: {detail}"
-            ) from None
-        raise
 
 
 def _require_completed_members(
@@ -1090,7 +1148,11 @@ def _resume_publication(
     if not no_push:
         return _publish(root, commit, branch, run_id, remote_status=remote_status)
     if _is_published(root, commit, branch):
+        _complete_publication(root, run_id, commit, branch, local_only=False)
         sys.stdout.write(f"Already published: {commit}\n")
+    elif not _has_origin(root):
+        _complete_publication(root, run_id, commit, branch, local_only=True)
+        sys.stdout.write(f"Published locally: {commit}\n")
     else:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
     return 0
@@ -1129,37 +1191,68 @@ def _publish(
         and remote_status.behind == 0
         and _is_published(root, commit, branch)
     ):
+        _complete_publication(root, run_id, commit, branch, local_only=False)
         sys.stdout.write(f"Already published: {commit}\n")
         return 0
-    result = (
-        remote.integrate(root, remote_status, push=True)
-        if remote_status is not None
-        else remote.synchronize(root, push=True)
-    )
+    if remote_status is None:
+        raise KbError(f"{WHO}: missing checked upstream status; run finish again")
+    before_integrate = head_commit(root)
+    result = remote.integrate(root, remote_status, push=True)
     if result.pulled:
         commit = _git_output(
             root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD"
         ).strip()
-    if new_commit:
-        sys.stdout.write(f"Commit: {commit}\n")
-    if result.skipped_dirty or result.errors:
-        for message in result.errors:
+    if result.errors:
+        messages = list(result.errors)
+        conflict = any("rebase onto" in message for message in messages)
+        if result.pulled and not conflict:
+            try:
+                dirty = remote.dirty_paths(root)
+            except KbError:
+                dirty = ("unknown",)
+            if not dirty:
+                restored = git.run(root, "reset", "--hard", before_integrate, optional_locks=False)
+                if restored.returncode == 0:
+                    commit = before_integrate
+                else:
+                    detail = restored.stderr.rstrip("\n") or "no diagnostic available"
+                    messages.append(
+                        f"{WHO}: could not restore the pre-publish commit "
+                        f"{before_integrate}: {detail}"
+                    )
+        if new_commit:
+            sys.stdout.write(f"Commit: {commit}\n")
+        for message in messages:
             sys.stderr.write(f"{message}\n")
-        if result.skipped_dirty:
-            listing = _listing(list(result.skipped_dirty))
-            sys.stderr.write(f"{WHO}: uncommitted changes: {listing}\n")
-        conflict = any("rebase onto" in message for message in result.errors)
         hint = "Resolve the conflict" if conflict else "Resolve the cause"
         sys.stderr.write(
             f"{WHO}: Committed locally; not published. {hint}, then run: "
             f"kb curate finish {run_id}\n"
         )
         return 1
+    if new_commit:
+        sys.stdout.write(f"Commit: {commit}\n")
+    published = head_commit(root)
+    _complete_publication(root, run_id, published, branch, local_only=False)
     if result.pushed:
         sys.stdout.write(f"Published: origin/{branch}\n")
     else:
-        sys.stdout.write(f"Already published: {commit}\n")
+        sys.stdout.write(f"Already published: {published}\n")
     return 0
+
+
+def _complete_publication(
+    root: Path,
+    run_id: str,
+    commit: str,
+    branch: str,
+    *,
+    local_only: bool,
+) -> None:
+    """Release review refs after origin or a no-origin repository records publication."""
+    if not local_only and _has_origin(root):
+        curation_refs.write(root, run_id, "upstream", commit)
+    curation_refs.delete(root, run_id)
 
 
 def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Change]:
@@ -1443,6 +1536,8 @@ def _has_origin(root: Path) -> bool:
 
 def _is_published(root: Path, commit: str, branch: str) -> bool:
     """Whether origin's branch, as last fetched, contains the commit. Reads no remote."""
+    if not _has_origin(root):
+        return True
     tracking_ref = f"refs/remotes/origin/{branch}"
     exists = git.run(root, "show-ref", "--verify", "--quiet", tracking_ref)
     return exists.returncode == 0 and _is_ancestor(root, commit, tracking_ref)
@@ -2347,10 +2442,20 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
     Each finding names its batch and the command that settles it. Nothing is written.
     """
     directory = _fixed_directory(root, BATCHES, create=False, optional=True)
-    if directory is None:
-        return ()
     findings: list[str] = []
-    for path in sorted(directory.iterdir(), key=lambda candidate: candidate.name):
+    paths = (
+        []
+        if directory is None
+        else sorted(directory.iterdir(), key=lambda candidate: candidate.name)
+    )
+    manifests = {path.stem for path in paths if path.suffix == ".json"}
+    if git.run(root, "rev-parse", "--git-dir", optional_locks=False).returncode == 0:
+        findings.extend(
+            f"orphaned curation ref {name}; batch manifest is missing"
+            for name in curation_refs.refs(root)
+            if _ref_batch_id(name) not in manifests
+        )
+    for path in paths:
         if path.suffix == ".json":
             try:
                 batch = _load_batch_file(path)
@@ -2366,6 +2471,20 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
             else:
                 findings.extend(_settled_finding(root, batch))
     return tuple(findings)
+
+
+def _ref_batch_id(name: str) -> str | None:
+    """Extract a run ID from a curation ref name, or return None for malformed refs."""
+    parts = name.split("/")
+    if len(parts) != 5 or parts[:3] != ["refs", "kb", "curate"]:
+        return None
+    try:
+        curation.validate_run_id(parts[3])
+    except curation.StateError:
+        return None
+    if parts[4] not in {"base", "upstream"}:
+        return None
+    return parts[3]
 
 
 def _settled_finding(root: Path, batch: curation.Batch) -> list[str]:

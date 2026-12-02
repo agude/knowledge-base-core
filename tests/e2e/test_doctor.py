@@ -282,3 +282,50 @@ def test_a_ready_transcript_is_counted_with_the_retention_it_is_facing(remote_gi
         "WARN capture: 1 ready transcript(s) older than 20 days; Claude Code keeps transcripts "
         "for 30 days (default); Codex retention is unknown"
     ) in result.stdout
+
+
+def test_doctor_warns_when_sync_is_held_by_an_unpublished_batch(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    env = configured(kb)
+    page = kb.content / "knowledge/workflow.md"
+    page.write_text(
+        "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n# Workflow\n\nOriginal.\n",
+        encoding="utf-8",
+    )
+    run_git(kb.content, "add", "--", "knowledge/workflow.md")
+    run_git(kb.content, "commit", "-q", "-m", "Add workflow page")
+    run_git(kb.content, "push", "-q", "origin", "main")
+    started = kb("curate", "start", "--pages", "knowledge/workflow.md")
+    assert started.returncode == 0, started.stderr
+    run = started.stdout.splitlines()[0].removeprefix("Created batch: ")
+    page.write_text(page.read_text(encoding="utf-8") + "\nBatch change.\n", encoding="utf-8")
+    local = kb("curate", "finish", run, "--no-push")
+    assert local.returncode == 0, local.stderr
+
+    held = kb("sync")
+
+    assert held.returncode == 0, held.stderr
+    state = json.loads((kb.content / ".git/kb/sync-state.json").read_text(encoding="utf-8"))
+    assert state["last_outcome"] == "held"
+    assert state["message"] == f"batch {run} is committed locally but unpublished"
+    checked, lines = doctor(kb, env)
+    assert checked == 0
+    assert any(f"WARN sync: last run ended held: batch {run}" in line for line in lines)
+    assert any(
+        f"WARN curation: batch {run} is committed but not published" in line for line in lines
+    )
+
+
+def test_doctor_reports_a_curation_ref_without_a_manifest(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    env = configured(kb)
+    run = "20261026T120000-deadbeef"
+    run_git(kb.content, "update-ref", f"refs/kb/curate/{run}/upstream", "HEAD")
+
+    checked, lines = doctor(kb, env)
+
+    assert checked == 0
+    assert any(
+        f"WARN curation: orphaned curation ref refs/kb/curate/{run}/upstream" in line
+        for line in lines
+    )

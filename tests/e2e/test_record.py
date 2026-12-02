@@ -127,7 +127,7 @@ def test_supersede_commits_old_record_metadata_and_new_record_backlink(git_kb: K
     result = git_kb("curate", "finish", run, "--no-push")
 
     assert result.returncode == 0, result.stderr
-    assert "Committed locally" in result.stdout
+    assert "Published locally; no origin configured" in result.stdout
     assert git_kb.git("show", "HEAD:sources/vendor-guide.md") == old_path.read_text(
         encoding="utf-8"
     )

@@ -26,7 +26,8 @@ kb curate rebase RUN SHA
 ```
 
 Use the printed run ID for `RUN`. The batch includes the named pages and any
-new pages. `start --pages` is local and selects no observations. Use `kb edit`
+new pages. `start --pages` selects no observations and does not synchronize with
+origin. Use `kb edit`
 for content, `kb edit meta ARTICLE title TITLE` for the front-matter title,
 and `kb edit meta ARTICLE aliases ALIAS...` for the alias list. Use `--add`
 or `--remove` to change one alias. Use `--unset` for `ttl`, `verified`, or
@@ -143,9 +144,18 @@ Use the `RUN` printed by the command in every later command. The byte budget
 counts the UTF-8 bytes that `next` shows for each observation, including front
 matter, so a session transcript counts its curation view. Automatic selection follows creation date; supplied filenames keep
 their order. `start` requires a clean worktree and synchronizes with `origin`
-before it creates the batch. For explicitly requested offline work, use
-`kb curate start --no-sync --max-bytes N`; this creates a local batch that is
-not synchronized.
+before it creates an observation batch. If another batch commit is unpublished,
+every start mode refuses and prints `run: kb curate finish RUN`. Use
+`kb curate start --no-sync --max-bytes N` for an observation batch that does
+not synchronize. `kb curate start --pages` also does not synchronize.
+
+The manifest records `base_commit` but no per-clone upstream state. Each clone
+stores that state in `refs/kb/curate/RUN/upstream` and
+`refs/kb/curate/RUN/base`. Observation manifests use schema version 3; page
+manifests use version 4. Refs keep their commits alive until publication or
+abandonment. `kb curate abandon RUN` (also `kb curate drop RUN`) removes an
+untouched open batch; it refuses if files other than the manifest changed.
+Dropping a member with `drop RUN FILENAME --reason TEXT` keeps the batch open.
 
 Harvest skips Codex auto-approval reviewer sessions.
 
@@ -300,6 +310,7 @@ kb curate complete RUN FILENAME --disposition duplicate LOCATOR...
 kb curate complete RUN FILENAME --disposition ephemeral --reason TEXT
 kb curate defer RUN FILENAME --reason TEXT
 kb curate drop RUN FILENAME --reason TEXT
+kb curate abandon RUN
 ```
 
 If a recorded destination is wrong, correct it before finishing:
@@ -316,6 +327,11 @@ brief, single-line reason. Use `defer` when more research or a later decision
 is needed and the input is unchanged. Use `drop` only when another writer
 removed or changed the selected input; explain what happened. Defer and drop
 reasons and completion destinations are checked for possible secrets.
+
+An untouched batch can be abandoned with `kb curate abandon RUN` or
+`kb curate drop RUN`. The command removes its manifest and local review refs;
+it refuses when page or observation files changed. Dropping one member does
+not abandon the batch or remove its review refs.
 
 Resolve an open question with `kb resolve QUESTION --answer TEXT
 --destination LOCATOR` when evidence supports an answer, or use `--obsolete`
@@ -340,13 +356,16 @@ commit message uses heading slugs for section destinations and keeps the
 numbered locator when the slug is empty. Repeated slugs receive numeric
 suffixes in article order.
 Before committing, `finish` compares changed `knowledge/` pages with paths
-changed by local commits since `base_commit` and commits fetched from
-`origin/BRANCH`. Git rename detection checks old and new paths. A deletion or
+changed by local commits since the reviewed base and commits from the fetched
+`origin/BRANCH`. The reviewed base is `refs/kb/curate/RUN/base` when it extends
+the manifest's `base_commit`; otherwise it is `base_commit`. Git rename
+detection checks old and new paths. A deletion or
 rename on either side also overlaps when a changed page on the other side links
 to the removed path. The refusal lists each page, the full local HEAD or
-upstream commit SHA, the commit subject, and a `git diff` command. A missing
-base commit or rewritten upstream history refuses the check. Non-overlapping
-changes rebase and publish.
+upstream commit SHA, the commit subject, and a `git diff` command. An open
+batch's local overlap names `HEAD`; a committed batch's local overlap names the
+batch commit's parent. A missing base commit or rewritten upstream history
+refuses the check. Non-overlapping changes rebase and publish.
 
 Review each reported change against the exact commit it names:
 
@@ -354,8 +373,9 @@ Review each reported change against the exact commit it names:
 git diff BASE..SHA -- PAGE
 ```
 
-Keep the hand edit authoritative. For a local overlap, reconcile the page in
-the worktree. Then run the exact command printed by `finish`:
+Keep the hand edit authoritative. For an open batch, reconcile the page in the
+worktree. If the batch is already committed, make the reconciliation a normal
+commit on top of the batch. Then run the exact command printed by `finish`:
 
 ```sh
 kb curate rebase RUN SHA
@@ -363,23 +383,38 @@ kb curate rebase RUN SHA
 
 `kb curate rebase RUN SHA` fetches origin and checks for new overlapping
 changes after `SHA`. It commits an open batch with the same validation and
-message as `finish --no-push`, then runs `git rebase SHA` using that commit ID.
-If Git stops with conflicts, resolve the files, stage them, run
+message as `finish --no-push`, then rebases the batch and any later local
+commits onto that exact SHA. It never amends a commit. If Git stops with
+conflicts, resolve the files, stage them, run
 `git rebase --continue`, and then run `kb curate finish RUN`. Git shows add/add
 conflicts as conflict markers. Repeating rebase on the same base reports that
-the base is already recorded.
+the base is already recorded and makes no changes.
 
-`--no-push` checks local commits but does not fetch. A later `finish` checks
-upstream changes before rebasing. A failed fetch still checks local commits,
-then leaves the batch commit unpublished. `kb sync` and `kb curate start` skip
-integration while any batch commit is unpublished and print
-`run: kb curate finish RUN`. Repeat `kb curate finish RUN` when the remote is
-reachable; it checks upstream changes before rebasing. If publication fails
-after the local commit, resolve the reported cause and repeat
+Finish compares upstream rewrite history with the batch's `upstream` ref. A
+rewrite refusal leaves that ref unchanged, so retries keep refusing until the
+curator reviews the printed SHA and runs `kb curate rebase RUN SHA`. A successful
+review records the reviewed base and fetched upstream SHA. Older batches without
+refs use the batch commit's parent when committed and the pre-fetch tracking ref
+when open; those checks are weaker.
+
+`--no-push` checks local commits but does not fetch. With origin configured, a
+later `finish` checks upstream changes before publishing the local commit.
+Without origin, `finish --no-push` is publication and there are no unpublished
+batches. A failed fetch still checks local commits, then leaves the batch commit
+unpublished. `kb sync` records a held outcome and does not integrate while a
+batch commit is unpublished; `kb doctor` names that batch. Every `kb curate
+start` mode refuses and prints `run: kb curate finish RUN`. Repeat
+`kb curate finish RUN` when the remote is reachable; it checks upstream changes
+before rebasing. If publication fails after the local commit, resolve the reported cause and repeat
 `kb curate finish RUN`; it checks again and resumes the existing commit without
 making another curation commit. Use `--no-push` only when the user requests a
 local commit or the machine is offline. A later `finish` publishes it after
 checking upstream.
+
+The unpublished-batch check needs both `origin` and an existing
+`refs/remotes/origin/BRANCH` tracking ref. A synchronized observation start
+fetches before checking. `--pages` and `--no-sync` do not fetch, so they cannot
+identify an unpublished commit until that tracking ref exists.
 
 `finish` also refuses pending work, interrupted archives, staged changes, and
 files outside the batch. Lint errors in changed articles and newly broken

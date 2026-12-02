@@ -2,10 +2,11 @@
 
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from kb import curate_conflicts, model, publish
+from kb import curate_conflicts, git, model, publish
 
 
 @pytest.mark.parametrize(
@@ -76,7 +77,7 @@ def test_linked_targets_uses_markdown_links(name: str, body: str, expected: set[
             {"knowledge/old.md", "knowledge/new.md"},
         ),
         (
-            "batch rename reported as add and delete",
+            "batch add and delete pair only through a batch page deletion",
             (
                 publish.Change("A", "knowledge/new.md"),
                 publish.Change("D", "knowledge/old.md"),
@@ -91,13 +92,22 @@ def test_linked_targets_uses_markdown_links(name: str, body: str, expected: set[
             {"knowledge/old.md", "knowledge/new.md"},
         ),
         (
-            "other rename reported as add and delete",
+            "upstream add and delete pair when the deleted path is in the batch",
             (publish.Change("M", "knowledge/old.md"),),
             (
                 publish.Change("A", "knowledge/new.md"),
                 publish.Change("D", "knowledge/old.md"),
             ),
             {"knowledge/old.md", "knowledge/new.md"},
+        ),
+        (
+            "unrelated addition and deletion are not paired",
+            (publish.Change("M", "knowledge/new.md"),),
+            (
+                publish.Change("A", "knowledge/new.md"),
+                publish.Change("D", "knowledge/old.md"),
+            ),
+            {"knowledge/new.md"},
         ),
         (
             "delete overlaps edit",
@@ -219,3 +229,62 @@ def test_empty_batch_pages_return_before_git_diffs(monkeypatch: pytest.MonkeyPat
     )
 
     curate_conflicts.refuse_overlaps(Path("unused"), None, (), run_id="20261028T120000-a1b2c3d4")
+
+
+@pytest.mark.parametrize(
+    ("origin", "tracking", "log_output", "exclude", "expected"),
+    [
+        (False, False, "", None, None),
+        (True, False, "", None, None),
+        (True, True, "", None, None),
+        (
+            True,
+            True,
+            "a" * 40 + "\n",
+            None,
+            "20261028T120000-a1b2c3d4",
+        ),
+        (True, True, "a" * 40 + "\n", "20261028T120000-a1b2c3d4", None),
+    ],
+    ids=[
+        "without-origin",
+        "without-tracking-ref",
+        "no-unpublished-batch",
+        "find-batch",
+        "exclude-batch",
+    ],
+)
+def test_unpublished_batch_needs_origin_and_tracking_ref(
+    monkeypatch: pytest.MonkeyPatch,
+    origin: bool,
+    tracking: bool,
+    log_output: str,
+    exclude: str | None,
+    expected: str | None,
+) -> None:
+    run_id = "20261028T120000-a1b2c3d4"
+
+    def fake_run(_root: Path, *words: str, **_kwargs: object) -> SimpleNamespace:
+        if words == ("remote", "get-url", "origin"):
+            return SimpleNamespace(returncode=0 if origin else 2, stdout="", stderr="")
+        if words == ("show-ref", "--verify", "--quiet", "refs/remotes/origin/main"):
+            return SimpleNamespace(returncode=0 if tracking else 1, stdout="", stderr="")
+        if words == ("rev-parse", "--show-prefix"):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if words[:1] == ("log",):
+            return SimpleNamespace(returncode=0, stdout=log_output, stderr="")
+        if words[:1] == ("diff-tree",):
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f"observations/batches/{run_id}.json\n",
+                stderr="",
+            )
+        pytest.fail(f"unexpected git command: {words}")
+
+    monkeypatch.setattr(git, "run", fake_run)
+
+    actual = curate_conflicts.unpublished_batch(
+        Path("unused"), "main", who="curate", exclude=exclude
+    )
+
+    assert actual == expected
