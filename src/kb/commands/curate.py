@@ -929,6 +929,11 @@ def _finish(
     reviewed_rebase: bool = False,
 ) -> int:
     """Refuse unsafe states, then commit the publication set once and publish it."""
+    if _rebase_in_progress(root):
+        raise KbError(
+            f"{WHO}: a rebase is in progress; resolve conflicts, then run git rebase --continue, "
+            "or run git rebase --abort"
+        )
     batch = _read_batch(root, run_id)
     for member in batch.members:
         if member.status == "archiving":
@@ -936,11 +941,6 @@ def _finish(
             raise KbError(f"{WHO}: archive is interrupted for {member.filename}; resume: {resume}")
     if not curation.is_settled(batch):
         raise KbError(f"{WHO}: batch has pending work; run: kb curate status {batch.id}")
-    if _rebase_in_progress(root):
-        raise KbError(
-            f"{WHO}: a rebase is in progress; resolve conflicts, then run git rebase --continue, "
-            "or run git rebase --abort"
-        )
     branch = _branch(root)
     if branch is None:
         raise KbError(f"{WHO}: HEAD is detached; check out a branch before finishing")
@@ -2616,7 +2616,7 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
 
 
 def _clear_stranded_refs(root: Path, run_id: str) -> int:
-    """Clear the refs of a batch whose manifest no commit, stash, or worktree still holds.
+    """Clear refs only when no commit, stash, or worktree still holds the batch manifest.
 
     This is the state `git rebase --skip` of a batch commit leaves behind.
     """
@@ -2632,11 +2632,26 @@ def _clear_stranded_refs(root: Path, run_id: str) -> int:
     stashes = git.run(root, "stash", "list", "--format=%H", optional_locks=False)
     if stashes.returncode != 0:
         raise KbError(f"{WHO}: cannot list stashes")
+    stash_commits = stashes.stdout.split()
+    stash_parents: list[str] = []
+    for stash in stash_commits:
+        for parent_number in (2, 3):
+            parent = git.run(
+                root,
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                f"{stash}^{parent_number}",
+                optional_locks=False,
+            )
+            if parent.returncode == 0:
+                stash_parents.append(parent.stdout.strip())
     holders = git.run(
         root,
         "log",
         "--all",
-        *stashes.stdout.split(),
+        *stash_commits,
+        *stash_parents,
         "--format=%H",
         "--diff-filter=A",
         "--",

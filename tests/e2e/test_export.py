@@ -442,6 +442,36 @@ def test_malformed_conflict_is_listed_without_stopping_export(tmp_path: Path, kb
     ).read_text(encoding="utf-8")
 
 
+def test_unclosed_conflict_front_matter_is_listed_without_stopping_export(
+    tmp_path: Path, kb: Kb
+) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    question = archive / "questions" / "open" / "unclosed.md"
+    question.write_text(
+        "---\ntitle: Unclosed question\nkind: conflict\n"
+        "target: knowledge/area/page.md#same\nclaims:\n  - invalid\n",
+        encoding="utf-8",
+    )
+
+    result = kb(
+        "export",
+        str(tmp_path / "site"),
+        "--root",
+        str(archive),
+        "--git-dir",
+        str(bare),
+    )
+
+    assert result.returncode == 0, result.stderr
+    disputed = (tmp_path / "site/disputed.md").read_text(encoding="utf-8")
+    assert "## Unclosed question" in disputed
+    assert "Malformed question: questions/open/unclosed.md — front matter is unclosed" in disputed
+    assert (
+        "malformed conflict question questions/open/unclosed.md: front matter is unclosed"
+        in result.stderr
+    )
+
+
 def test_export_command_help_and_usage(kb: Kb) -> None:
     help_result = kb("export", "--help")
     usage_result = kb("export")

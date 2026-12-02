@@ -218,8 +218,17 @@ command printed by `finish`.
 
 If Git stops during that rebase, it leaves conflict markers in the files.
 Resolve the files, stage them, and run `git rebase --continue`. Rerun
-`kb curate rebase RUN SHA`, then finish the batch. Resolving conflict markers during a stopped rebase is
-the only time to edit article files by hand.
+`kb curate rebase RUN SHA`, then finish the batch. Resolving conflict markers
+during a stopped rebase is the only time to edit article files by hand.
+
+Do not rebase a batch by hand onto `origin`: a plain rebase replays commits
+that an upstream rewrite dropped. For a batch without an upstream ref,
+`kb curate rebase` refuses when HEAD holds commits below the batch that SHA
+lacks, and prints the commands to review and drop them.
+
+If `git rebase --skip` dropped a batch commit, `kb curate abandon RUN` clears
+the batch's refs. It refuses while a rebase is in progress or while any
+branch commit, stash, or linked worktree still holds the batch manifest.
 
 While a batch commit is unpublished, `kb sync` does not integrate changes and
 every `kb curate start` mode refuses. Finish the existing batch before

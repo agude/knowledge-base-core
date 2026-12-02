@@ -3,6 +3,7 @@
 import os
 import posixpath
 import re
+import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -104,7 +105,7 @@ def build(
             _write_text(staging / "recent.md", _recent_page(changes, documents))
             _write_text(staging / "disputed.md", _disputed_page(conflicts, documents))
             _write_text(staging / EXPORT_MARKER, EXPORT_MARKER_CONTENT)
-            _replace_output(staging, output, Path(temporary), force=force)
+            _replace_output(staging, output, force=force)
             for path, reason in sorted(set(skipped_paths)):
                 sys.stderr.write(f"kb export: skipped symlink: {path} ({reason})\n")
     except KbError:
@@ -174,14 +175,10 @@ def _validate_destination(
     root: Path,
     git_directory: Path,
     protected_roots: tuple[Path, ...] = (),
-    *,
-    home: Path | None = None,
 ) -> None:
     """Refuse output paths that can replace or overlap protected directories."""
-    resolved_home = Path.home().resolve() if home is None else home.resolve()
-    if output == Path("/"):
-        raise KbError(f"kb export: refusing unsafe output directory: {output}")
-    if output == resolved_home or resolved_home.is_relative_to(output):
+    resolved_home = Path.home().resolve()
+    if resolved_home.is_relative_to(output):
         raise KbError(
             f"kb export: output directory overlaps a protected directory: {resolved_home}"
         )
@@ -291,8 +288,12 @@ def _content_files(
                 continue
             if not resolved.is_file() or not _inside_areas(resolved, root, target_areas):
                 if path.is_symlink() and skipped_paths is not None:
-                    reason = "a directory" if resolved.is_dir() else "outside the exported areas"
-                    skipped_paths.append((path.relative_to(root).as_posix(), reason))
+                    skipped_paths.append(
+                        (
+                            path.relative_to(root).as_posix(),
+                            _symlink_reason(path, root, target_areas),
+                        )
+                    )
                 continue
             found.append((path.relative_to(root).as_posix(), resolved))
     return sorted(found)
@@ -311,8 +312,6 @@ def _symlink_reason(path: Path, root: Path, target_areas: tuple[str, ...]) -> st
         return "dangling"
     if resolved.is_dir():
         return "a directory"
-    if not resolved.is_file() or not _inside_areas(resolved, root, target_areas):
-        return "outside the exported areas"
     return "outside the exported areas"
 
 
@@ -374,6 +373,19 @@ def _open_conflicts(root: Path, skipped_paths: list[tuple[str, str]]) -> list[Co
     conflicts: list[Conflict] = []
     for path in paths:
         document = documents.read(path)
+        if document.front_matter_opened and not document.front_matter_closed:
+            recovered = model.parse_front_matter(path, "\n".join((*document.lines, "---")))
+            if question.kind(recovered) == "conflict":
+                conflicts.append(
+                    Conflict(
+                        path,
+                        locators.display_title(recovered),
+                        recovered.scalar("target"),
+                        (),
+                        "front matter is unclosed",
+                    )
+                )
+            continue
         if question.kind(document) != "conflict":
             continue
         target = document.scalar("target")
@@ -688,10 +700,10 @@ def _recent_page_title(change: Change, documents: dict[str, model.Document]) -> 
 def _plain_text(value: str) -> str:
     """Escape generated prose for Markdown and encode characters that can form HTML."""
     escaped: list[str] = []
-    list_marker = re.match(r"(?:[-+]|[0-9]+[.)])(?=\s|$)", value)
+    list_marker = re.match(r"[ \t]*(?:[-+]|[0-9]+[.)])(?=\s|$)", value)
     marker_character = -1
     if list_marker is not None:
-        marker_character = 0 if value[0] in "-+" else list_marker.end() - 1
+        marker_character = list_marker.end() - 1
     for index, character in enumerate(value):
         if character == "&":
             escaped.append("&amp;")
@@ -717,24 +729,24 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text.replace("\r\n", "\n").replace("\r", "\n"), encoding="utf-8", newline="\n")
 
 
-def _replace_output(staging: Path, output: Path, temporary: Path, *, force: bool) -> None:
+def _replace_output(staging: Path, output: Path, *, force: bool) -> None:
     """Replace the destination only after the entire export has been built."""
-    requires_marker = output.is_dir() and any(output.iterdir())
     _validate_existing_output(output, force)
     if not output.exists():
         staging.rename(output)
         return
-    backup = temporary / "previous"
-    output.rename(backup)
+    backup = Path(tempfile.mkdtemp(prefix="kb-export-previous-", dir=output.parent))
+    backup.rmdir()
     try:
+        output.rename(backup)
         _validate_existing_output(backup, force)
-        if requires_marker and not _has_export_marker(backup):
-            raise KbError(
-                f"kb export: refusing --force for a non-empty directory without a valid "
-                f"{EXPORT_MARKER} marker: {output}"
-            )
         staging.rename(output)
-    except (KbError, OSError):
-        if backup.exists() and not output.exists():
-            backup.rename(output)
+    except BaseException:
+        if backup.exists():
+            # Never delete what is now at DIR: it may be another process's directory.
+            if output.exists() or output.is_symlink():
+                sys.stderr.write(f"kb export: previous export kept at {backup}\n")
+            else:
+                backup.rename(output)
         raise
+    shutil.rmtree(backup, ignore_errors=True)

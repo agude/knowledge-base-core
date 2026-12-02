@@ -720,8 +720,10 @@ still pending, and the manifest is the only dirty worktree path. If any member
 has a recorded completion (including an interrupted completion), defer, or
 drop decision, settle the remaining members and finish the batch. If
 `git rebase --skip` removes a batch commit and its manifest, `kb doctor` points
-to `kb curate abandon RUN`; abandon clears the batch refs when no linked
-worktree has the manifest.
+to `kb curate abandon RUN`. In this stranded-ref case, abandon clears the refs
+only when no rebase is in progress, no commit on any branch or stash contains
+the manifest, and no linked worktree has the manifest. A missing manifest in
+the current worktree does not prove that the batch is gone.
 `kb curate drop` always requires `RUN FILENAME --reason TEXT`; it drops one
 pending observation and keeps the batch open.
 It pushes when `origin` is configured, unless you pass `--no-push`. Page batch
@@ -911,8 +913,12 @@ changes after `SHA`. It uses the validation and message from `finish --no-push`
 to commit an open batch. When the previous `upstream` shares history with HEAD,
 rebase uses that history to select the local commits to replay onto `SHA`.
 This preserves unpushed local commits and leaves dropped upstream commits out
-of the new branch. With no usable `upstream` ref, it uses a plain rebase onto
-`SHA`.
+of the new branch. A plain `git rebase origin/BRANCH` can replay commits that
+an upstream rewrite dropped. A batch without its own usable `upstream` ref
+borrows one from an earlier unpublished batch when available. If none is
+available, `kb curate rebase` refuses a plain rebase when `HEAD` contains
+commits below the batch that `SHA` lacks. It prints commands to review those
+commits and drop them with `git rebase --onto SHA PARENT`.
 
 If upstream history was rewritten, review the exact SHA printed by finish and
 run the printed rebase command. A rewrite refusal keeps the previous upstream
@@ -925,15 +931,18 @@ the previous upstream commit. Without the ref, a batch whose parent holds
 unpushed local commits is also refused this way; review the printed SHA and
 run the printed rebase command.
 
-When `git rebase` stops, it does not record the reviewed SHA in the refs.
-Resolve the files, stage them, and run `git rebase --continue`. Once it
-completes, rerun `kb curate rebase RUN SHA`; the command finds the batch
-already on `SHA` and records the refs. Then run `kb curate finish RUN`. An
+If the rebase stops before applying the batch commit, `kb curate finish RUN`
+reports that a rebase is in progress. When `kb curate rebase` encounters a
+stopped `git rebase`, it does not record the reviewed SHA in the refs. Resolve
+the files, stage them, and run `git rebase --continue`. Once it completes,
+rerun `kb curate rebase RUN SHA`; it runs `git rebase --onto SHA UPSTREAM`
+again. That rebase is a no-op when nothing was dropped, and the command then
+records the refs. Run `kb curate finish RUN` afterward. An
 aborted rebase leaves the previous review in effect. After an automatic
-rebase, finish records the checked upstream SHA in both refs before
-pushing. A rejected push leaves the rebased commits and review refs in place
-for the next finish. Publication releases the refs. Without origin, rebase
-also releases both refs.
+rebase, finish records the checked upstream SHA in both refs before pushing.
+A rejected push leaves the rebased commits and review refs in place for the
+next finish. Publication releases the refs. Without origin, rebase also
+releases both refs.
 
 `--no-push` checks local commits but does not fetch. With origin configured, it
 leaves the batch committed locally; finish checks upstream changes when it is
@@ -1126,9 +1135,9 @@ conflicts get warning callouts after resolvable target headings and are all
 listed in `disputed.md`, including conflicts with stale targets. A page-only
 target, `#top`, or `#title` places its callout at the page top: after the H1
 when the H1 is the first nonblank body line, and at the body start otherwise.
-Malformed conflict questions are listed in `disputed.md` with their parse
-errors, reported on stderr, and do not stop the export. Gap questions are
-omitted.
+Malformed conflict questions, including those with unclosed front matter, are
+listed in `disputed.md` with their parse errors, reported on stderr, and do
+not stop the export. Gap questions are omitted.
 
 `recent.md` lists the 100 newest commits that changed exported pages, newest
 first, with each commit's date and subject followed by its changed pages.
@@ -1483,9 +1492,11 @@ units in `~/.config/systemd/user/`, as the install section below describes.
 `kb doctor` prints one line per check, `PASS`, `WARN`, or `FAIL`, with the
 check's name and message. Each `WARN` or `FAIL` line is followed by a `fix:`
 line. The curation check names refs retained by a committed batch and points
-to `kb curate finish RUN`; it calls a ref orphaned only when no linked worktree
-has that batch's manifest and points to `kb curate abandon RUN` to clear an
-orphaned ref. Doctor exits 1 when a check fails. It only reads: it
+to `kb curate finish RUN`. It reports a ref as orphaned when no linked
+worktree has that batch's manifest and points to `kb curate abandon RUN`;
+abandon checks branches, stashes, and rebase state before clearing those refs.
+The missing worktree manifest alone does not prove that the batch is gone.
+Doctor exits 1 when a check fails. It only reads: it
 takes no lock, sets
 `GIT_OPTIONAL_LOCKS=0`, never fetches, and writes no file. A check that cannot
 gather its facts reports why, and the other checks still run.

@@ -220,7 +220,7 @@ def test_observation_locators_are_plain_only_inside_footnote_definitions(
     output = export._render_page("knowledge/area/page.md", text)
 
     assert "Inline `observations/archived/outside.md#1` stays." in output
-    assert expected in output
+    assert expected in output.splitlines()
     assert "[^two]: [record](../../sources/record.md#history)." in output
     assert "[^three]: Alex, 2026-11-30" in output
 
@@ -319,6 +319,27 @@ def test_disputed_page_includes_stale_targets_and_claim_sources() -> None:
     assert r"Target: [knowledge/page.md\#existing](knowledge/page.md#existing)" in result
     assert r"- Claim — observations/archived/old.md\#1" in result
     assert r"- Fact — [sources/fact.md](sources/fact.md)" in result
+
+
+@pytest.mark.parametrize(
+    ("claim_text", "rendered"),
+    [(" 1. x", r" 1\. x"), ("\t- x", "\t\\- x")],
+    ids=["indented-ordered-list", "tabbed-unordered-list"],
+)
+def test_claim_list_markers_after_whitespace_are_escaped(claim_text: str, rendered: str) -> None:
+    conflict = export.Conflict(
+        "questions/open/list.md",
+        "Question",
+        "knowledge/page.md#section",
+        (Claim(claim_text, "Alex, 2026-11-30"),),
+    )
+
+    callout = export._callout_lines(conflict, "knowledge/page.md")
+    disputed = export._disputed_page([conflict], {})
+
+    expected = f"{rendered} — Alex, 2026-11-30"
+    assert callout == ["> [!warning] Disputed: Question", f"> - {expected}"]
+    assert f"- {expected}" in disputed.splitlines()
 
 
 @pytest.mark.parametrize(
@@ -806,11 +827,9 @@ def test_force_requires_the_export_marker(
     assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
 
 
-@pytest.mark.parametrize("replacement_has_file", [False, True], ids=["emptied", "unmarked"])
 def test_replace_output_rechecks_the_moved_tree_and_restores_an_invalid_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    replacement_has_file: bool,
 ) -> None:
     output = tmp_path / "site"
     output.mkdir()
@@ -818,13 +837,10 @@ def test_replace_output_rechecks_the_moved_tree_and_restores_an_invalid_director
     original = tmp_path / "original"
     replacement = tmp_path / "replacement"
     replacement.mkdir()
-    if replacement_has_file:
-        (replacement / "keep.txt").write_text("keep", encoding="utf-8")
+    (replacement / "keep.txt").write_text("keep", encoding="utf-8")
     staging = tmp_path / "staging"
     staging.mkdir()
     (staging / "new.txt").write_text("new", encoding="utf-8")
-    temporary = tmp_path / "temporary"
-    temporary.mkdir()
     validate = export._validate_existing_output
 
     def replace_after_validation(path: Path, force: bool) -> None:
@@ -836,16 +852,63 @@ def test_replace_output_rechecks_the_moved_tree_and_restores_an_invalid_director
     monkeypatch.setattr(export, "_validate_existing_output", replace_after_validation)
 
     with pytest.raises(KbError, match="without a valid"):
-        export._replace_output(staging, output, temporary, force=True)
+        export._replace_output(staging, output, force=True)
 
-    if replacement_has_file:
-        assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
-    else:
-        assert list(output.iterdir()) == []
+    assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
     assert (original / export.EXPORT_MARKER).read_text(encoding="utf-8") == (
         export.EXPORT_MARKER_CONTENT
     )
     assert (staging / "new.txt").read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.parametrize("failure", ["interrupt", "recreated-output"])
+def test_replace_output_restores_the_old_tree_after_install_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    output = tmp_path / "site"
+    output.mkdir()
+    (output / export.EXPORT_MARKER).write_text(export.EXPORT_MARKER_CONTENT, encoding="utf-8")
+    (output / "old.txt").write_text("old", encoding="utf-8")
+    temporary = tmp_path / "temporary"
+    staging = temporary / "tree"
+    staging.mkdir(parents=True)
+    (staging / "new.txt").write_text("new", encoding="utf-8")
+    rename = Path.rename
+
+    def fail_install(path: Path, destination: Path) -> Path:
+        if path == staging and destination == output:
+            backups = list(tmp_path.glob("kb-export-previous-*"))
+            assert len(backups) == 1
+            assert (backups[0] / "old.txt").read_text(encoding="utf-8") == "old"
+            assert not list(temporary.glob("previous"))
+            if failure == "recreated-output":
+                output.mkdir()
+                (output / "other.txt").write_text("other", encoding="utf-8")
+                raise OSError("destination appeared during replacement")
+            raise KeyboardInterrupt
+        return rename(path, destination)
+
+    monkeypatch.setattr(Path, "rename", fail_install)
+    error = OSError if failure == "recreated-output" else KeyboardInterrupt
+    with pytest.raises(error):
+        export._replace_output(staging, output, force=True)
+
+    assert (staging / "new.txt").read_text(encoding="utf-8") == "new"
+    if failure == "recreated-output":
+        # The directory that appeared at DIR is never deleted; the old export is kept aside.
+        assert (output / "other.txt").read_text(encoding="utf-8") == "other"
+        (backup,) = tmp_path.glob("kb-export-previous-*")
+        assert (backup / "old.txt").read_text(encoding="utf-8") == "old"
+        assert f"previous export kept at {backup}" in capsys.readouterr().err
+        return
+    assert (output / "old.txt").read_text(encoding="utf-8") == "old"
+    assert (output / export.EXPORT_MARKER).read_text(encoding="utf-8") == (
+        export.EXPORT_MARKER_CONTENT
+    )
+    assert not list(tmp_path.glob("kb-export-previous-*"))
 
 
 def test_recent_changes_group_merge_pages_and_bound_the_history(
