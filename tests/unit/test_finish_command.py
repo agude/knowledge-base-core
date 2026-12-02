@@ -1206,6 +1206,42 @@ def test_reviewed_batch_refuses_upstream_rewind(
     assert "Upstream hand edit" not in git(root, "log", "--format=%s", "origin/main")
 
 
+@pytest.mark.parametrize("ref_state", ["no-refs", "no-tracking-at-start", "reflog-off"])
+def test_rewind_after_another_fetch_refuses_a_batch_without_an_upstream_ref(
+    make_content: Callable[..., Path], capsys: pytest.CaptureFixture[str], ref_state: str
+) -> None:
+    root = make_content()
+    writer = _writer(root)
+    initial = git(writer, "rev-parse", "HEAD").strip()
+    page = "knowledge/workflow.md"
+    _commit_page(writer, page, ARTICLE + "\nMistaken hand edit.\n", "Mistake")
+    git(writer, "push", "-q", "origin", "main")
+    if ref_state == "reflog-off":
+        git(root, "config", "core.logAllRefUpdates", "false")
+    git(root, "pull", "-q", "--ff-only")
+    if ref_state == "no-tracking-at-start":
+        git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    run = _start_page(root, capsys, page)
+    code, _, error = _run(capsys, "finish", run, "--no-push")
+    assert code == 0, error
+    if ref_state == "no-refs":
+        git(root, "update-ref", "-d", f"refs/kb/curate/{run}/base")
+    git(root, "update-ref", "-d", f"refs/kb/curate/{run}/upstream")
+    git(writer, "reset", "-q", "--hard", initial)
+    _commit_page(writer, "knowledge/replacement.md", ARTICLE, "Rewrite upstream")
+    git(writer, "push", "-q", "--force", "origin", "main")
+    git(root, "fetch", "-q", "origin")
+    if ref_state == "reflog-off":
+        git(root, "reflog", "expire", "--expire=now", "--all")
+
+    for _ in range(2):
+        code, _, error = _run(capsys, "finish", run)
+        assert code == 1
+        assert "was rewritten" in error
+    git(writer, "pull", "-q", "--ff-only")
+    assert "Mistaken hand edit." not in (writer / page).read_text()
+
+
 def test_rebase_without_origin_releases_review_refs(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],

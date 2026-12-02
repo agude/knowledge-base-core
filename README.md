@@ -889,10 +889,14 @@ of the new branch. With no usable `upstream` ref, it uses a plain rebase onto
 
 If upstream history was rewritten, review the exact SHA printed by finish and
 run the printed rebase command. A rewrite refusal keeps the previous upstream
-as the comparison point. If the `upstream` ref is missing, finish falls back
-to the pre-fetch tracking commit or the parent of the earliest unpublished
-batch commit that it can identify. If another fetch already recorded the
-rewrite, the tracking reflog can supply the previous upstream commit.
+as the comparison point. If the `upstream` ref is missing (a batch from an
+older kb, or one started before origin was fetched), finish refuses as
+rewritten when either the pre-fetch tracking commit or the parent of the
+earliest unpublished batch commit is missing from the fetched branch. If
+another fetch already recorded the rewrite, the tracking reflog can supply
+the previous upstream commit. Without the ref, a batch whose parent holds
+unpushed local commits is also refused this way; review the printed SHA and
+run the printed rebase command.
 
 If Git stops with conflicts, resolve the files, stage them, run
 `git rebase --continue`, and then run `kb curate finish RUN`. On a successful

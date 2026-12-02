@@ -1087,14 +1087,25 @@ def _publication_preflight(
             tracking = _tracking_before_rewrite(
                 root, run_id, remote_status.branch, previous_tracking
             )
-        prior_upstream = recorded_upstream or tracking
-        if prior_upstream is None and earliest_commit is not None:
-            prior_upstream = curate_conflicts.commit_parent(root, earliest_commit)
-        if prior_upstream is not None and not _is_ancestor(root, prior_upstream, upstream_sha):
-            if recorded_upstream is None and tracking is not None:
+        if recorded_upstream is not None:
+            rewritten = not _is_ancestor(root, recorded_upstream, upstream_sha)
+        else:
+            # Without a recorded upstream, another command may already have fetched the
+            # rewritten tip, so the tracking ref alone cannot show the rewind. The batch
+            # parent also counts: a commit it holds that origin lacks may be a dropped one.
+            tracking_rewound = tracking is not None and not _is_ancestor(
+                root, tracking, upstream_sha
+            )
+            parent_missing = earliest_commit is not None and not _is_ancestor(
+                root, curate_conflicts.commit_parent(root, earliest_commit), upstream_sha
+            )
+            rewritten = tracking_rewound or parent_missing
+            if tracking_rewound:
+                assert tracking is not None
                 curation_refs.write(
                     root, run_id, base=_finish_base(root, checked_batch), upstream=tracking
                 )
+        if rewritten:
             errors.append(_rewrite_refusal(run_id, remote_status, upstream_sha))
             continue
         try:
