@@ -5,7 +5,7 @@ import sys
 
 from .harness import Kb
 
-WORKING = ("recall", "read", "map", "questions", "evidence", "observe", "gap")
+WORKING = ("recall", "read", "map", "questions", "evidence", "observe", "gap", "propose")
 
 
 def test_print_instructions_writes_the_block_with_the_content_policy(kb: Kb) -> None:
@@ -42,7 +42,7 @@ def test_print_allow_claude_writes_the_working_rules_for_each_shell_tool(kb: Kb)
     }
 
 
-def test_print_allow_codex_writes_the_seven_working_rules(kb: Kb) -> None:
+def test_print_allow_codex_writes_the_working_rules(kb: Kb) -> None:
     result = kb("setup", "--print", "allow-codex")
 
     assert result.returncode == 0, result.stderr

@@ -20,7 +20,7 @@ SPEC = Spec(
     usage="propose --title TITLE --target PATH --body TEXT",
     summary=(
         "Queue a proposal for a file outside the content repository and commit the question. "
-        "PATH is absolute, ~/relative, or REPO:PATH with an absolute or ~/ repository root. "
+        "PATH is POSIX or Windows absolute, ~/relative, or REPO:PATH with an absolute or ~/ root. "
         "The body is TEXT, or standard input when TEXT is -."
     ),
     valued=frozenset({"--title", "--target", "--body"}),
@@ -46,7 +46,6 @@ def run(words: Sequence[str]) -> int:
     wait = _wait()
     try:
         root = load(os.environ, sys.platform, Path.home()).root
-        proposal.validate_target(arguments.target, root)
         when = dates.now(os.environ)
         fixed_directory(root, OPEN_QUESTIONS, command=WHO, create=False, optional=True)
         name = _record(root, arguments, wait, when)
@@ -54,8 +53,6 @@ def run(words: Sequence[str]) -> int:
         raise KbError(
             f"{WHO}: content repository is busy (waited {busy.waited}s for the lock)"
         ) from None
-    except proposal.InvalidTarget as error:
-        raise KbError(f"{WHO}: {error}") from None
     except KbError as error:
         if str(error).startswith((WHO + ":", "Usage:")):
             raise
@@ -120,7 +117,9 @@ def _record(root: Path, arguments: ProposalArguments, wait: int, when: datetime)
             proposal=True,
         )
         document = model.parse_front_matter(f"{OPEN_QUESTIONS}/new.md", text)
-        findings = lint.question_document_findings(document, content=content)
+        findings = lint.question_document_findings(
+            document, content=content, proposal_target_is_valid=True
+        )
         errors = [finding.message for finding in findings if finding.severity == "error"]
         if errors:
             raise KbError("\n".join(f"{WHO}: {message}" for message in errors))

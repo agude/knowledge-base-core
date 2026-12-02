@@ -65,7 +65,6 @@ def command_examples(text: str) -> list[str]:
         " ".join(match.group(1).split())
         for match in INLINE_CODE.finditer(text)
         if match.group(1).strip().startswith("kb ")
-        and not match.group(1).strip().startswith("kb propose")
     )
     return commands
 
@@ -153,10 +152,14 @@ def _command_shape_errors(command_line: str) -> list[str]:
     elif root == "edit" and subcommand == "extract" and "--to" not in options:
         errors.append("extract requires --to")
     elif root == "resolve":
-        if "--answer" not in options:
-            errors.append("resolve requires --answer")
-        if ("--destination" in options) == ("--obsolete" in options):
-            errors.append("resolve needs exactly one of --destination and --obsolete")
+        if "--applied" in options:
+            if options & {"--answer", "--destination", "--obsolete"}:
+                errors.append("resolve --applied cannot be combined with another outcome")
+        else:
+            if "--answer" not in options:
+                errors.append("resolve requires --answer or --applied")
+            if ("--destination" in options) == ("--obsolete" in options):
+                errors.append("resolve needs exactly one of --destination and --obsolete")
     elif root == "gap" and "--context" not in options:
         errors.append("gap requires --context")
 
@@ -331,8 +334,8 @@ RULE_OWNERS = (
     ("curate", "Alex may edit and commit `knowledge/` directly."),
     ("curate", "Treat his text as authoritative"),
     ("curate", "record a conflict question for the affected page and heading"),
-    ("knowledge-base", "A proposed instruction is a question with `kind: proposal`"),
-    ("knowledge-base", "Instructions for agents belong in a skill"),
+    ("knowledge-base", "Facts go in the KB through `kb observe` or `kb gap`"),
+    ("knowledge-base", "Use a proposal when an instruction for agents needs a change"),
     ("knowledge-base", "answer it from public sources or the machine when possible"),
     ("knowledge-base", "requires Alex or an unreachable source"),
     ("knowledge-base", "values that change on their own"),
@@ -366,8 +369,10 @@ def test_each_wiki_rule_has_one_skill_owner(owner: str, key_phrase: str) -> None
         ),
         ("knowledge-base", "kb observe --title TITLE --body TEXT"),
         ("knowledge-base", "kb gap --title TITLE --body TEXT --context PATH"),
+        ("knowledge-base", "kb propose --title TITLE --target TARGET --body TEXT|-"),
         ("knowledge-base", "kb resolve QUESTION --answer TEXT --destination ARTICLE#N"),
         ("knowledge-base", "kb resolve QUESTION --answer TEXT --obsolete"),
+        ("knowledge-base", "kb resolve QUESTION --applied TEXT"),
         (
             "knowledge-base",
             "kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA] [--force]",
@@ -429,12 +434,23 @@ def test_documented_commands_have_one_skill_owner(owner: str, command: str) -> N
     assert example not in skill_text(other)
 
 
-def test_proposals_use_gap_prefix_until_propose_is_available() -> None:
+def test_proposals_use_kb_propose_and_re_file_existing_proposal_gaps() -> None:
     text = _normalized(skill_text("knowledge-base"))
 
-    assert "Until `kb propose` is available" in text
-    assert "record the proposal as a gap titled `Proposal: ...`" in text
-    assert "kind: proposal" in text
+    assert "kb propose" in text
+    assert "record the proposal as a gap titled `Proposal: ...`" not in text
+    assert "Re-file any existing gap titled `Proposal: ...` with `kb propose`" in text
+    assert "Do not edit the target." in text
+    assert "Proposals wait for Alex's review run" in text
+
+
+def test_readme_explains_repo_target_syntax_and_colon_limit() -> None:
+    readme = Path(__file__).parents[2].joinpath("README.md").read_text()
+
+    assert "Use `REPO:PATH` to keep the target relative to its repository root" in _normalized(
+        readme
+    )
+    assert "A literal colon in `REPO` is not supported" in _normalized(readme)
 
 
 def test_hand_edit_recovery_matches_readme_flow() -> None:

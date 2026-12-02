@@ -45,13 +45,21 @@ which person or source is needed. Do not record values that change on their
 own, such as balances, pay, or prices. Set `--context` to the closest
 existing area that contains the question.
 
-Facts belong in the KB. Instructions for agents belong in a skill or the
-`AGENTS.md` that governs the relevant directory. A proposed instruction is a
-question with `kind: proposal` and a target path. Until `kb propose` is
-available, record the proposal as a gap titled `Proposal: ...`; put the
-intended target path and instruction in its body. Set its context to the area
-the proposal governs, or `knowledge` when no narrower area fits. Do not use
-`--context AGENTS.md`; the context must resolve under a KB area.
+Facts go in the KB through `kb observe` or `kb gap`. Use a proposal when an
+instruction for agents needs a change in a skill, a governing `AGENTS.md`, or
+another file outside the KB:
+
+`kb propose --title T --target TARGET --body TEXT|-`
+
+`--target` accepts a POSIX or Windows absolute path, a `~/` path, or
+`REPO:PATH`, where `REPO` is an absolute or `~/` repository root and `PATH`
+is relative to it. Targets must be outside the content repository except its
+root `AGENTS.md`. Do not edit the target. Proposals wait for Alex's review run
+(`kb questions --kind proposal`, then `kb resolve --applied TEXT` or
+`kb resolve --answer TEXT --obsolete`).
+
+Re-file any existing gap titled `Proposal: ...` with `kb propose`, then resolve
+that gap with `kb resolve --answer TEXT --obsolete`.
 
 ## Record conflicts
 
@@ -91,6 +99,8 @@ must already be committed.
 - `kb observe --title TITLE --body TEXT` — record and commit one observation.
 - `kb gap --title TITLE --body TEXT --context PATH` — record and commit an open question.
 - `kb gap --title TITLE --body TEXT --context PATH --kind conflict --target ARTICLE#SLUG --claim TEXT=SOURCE --claim TEXT=SOURCE` — record competing claims against a heading.
+- `kb propose --title TITLE --target TARGET --body TEXT|-` — queue a proposal for an external change.
 - `kb resolve QUESTION --answer TEXT --destination ARTICLE#N` — answer and resolve a question.
 - `kb resolve QUESTION --answer TEXT --obsolete` — resolve a question that no longer applies.
+- `kb resolve QUESTION --applied TEXT` — record an applied proposal.
 - `kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA] [--force]` — build a publishable Markdown tree; `contrib/site/` holds the Quartz site that uses it.

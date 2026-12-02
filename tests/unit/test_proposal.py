@@ -54,6 +54,63 @@ def test_refuses_invalid_target_forms(tmp_path: Path, target: str, message: str)
         proposal.validate_target(target, content_root, home=tmp_path / "home")
 
 
+@pytest.mark.parametrize(
+    ("target", "message"),
+    [
+        pytest.param(" /tmp/other.md", "leading or trailing whitespace", id="leading-space"),
+        pytest.param("/tmp/other.md ", "leading or trailing whitespace", id="trailing-space"),
+        pytest.param("~/", "below ~/", id="home-only"),
+        pytest.param("~/Projects/../other:AGENTS.md", "'..'", id="repo-root-traversal"),
+        pytest.param("~/Projects/foo:bar:AGENTS.md", "literal colon", id="colon-in-repo"),
+        pytest.param("/tmp/a\u200e.md", "Unicode format", id="format-character"),
+        pytest.param("/tmp/a\u2028.md", "Unicode format or line separator", id="line-separator"),
+        pytest.param(
+            "/tmp/a\u2029.md", "Unicode format or line separator", id="paragraph-separator"
+        ),
+        pytest.param("/" + "a" * 4096, "4096 characters", id="too-long"),
+        pytest.param("/tmp/\udcff", "not valid UTF-8", id="non-utf8"),
+    ],
+)
+def test_refuses_ambiguous_or_invalid_target_text(
+    tmp_path: Path, target: str, message: str
+) -> None:
+    content_root = tmp_path / "content"
+    content_root.mkdir()
+
+    with pytest.raises(proposal.InvalidTarget, match=message):
+        proposal.validate_target(target, content_root, home=tmp_path / "home")
+
+
+@pytest.mark.parametrize(
+    ("target", "flavor"),
+    [
+        pytest.param("/home/alex/project/AGENTS.md", "posix", id="posix-absolute"),
+        pytest.param(r"C:\Users\alex\project\AGENTS.md", "windows", id="windows-absolute"),
+    ],
+)
+@pytest.mark.parametrize("host_name", ["posix", "nt"], ids=["posix-host", "windows-host"])
+def test_absolute_target_flavor_is_host_independent(
+    target: str, flavor: proposal.PathFlavor, host_name: str
+) -> None:
+    assert proposal._absolute_flavor(target) == flavor
+    assert proposal._target_flavor(target) == flavor
+    assert proposal._flavor_matches_host(flavor, host_name) is (
+        flavor == host_name.replace("nt", "windows")
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["/tmp/outside/AGENTS.md", r"C:\outside\AGENTS.md"],
+    ids=["posix-absolute", "windows-absolute"],
+)
+def test_accepts_absolute_syntax_from_either_path_flavor(tmp_path: Path, target: str) -> None:
+    content_root = tmp_path / "content"
+    content_root.mkdir()
+
+    assert proposal.validate_target(target, content_root) == target
+
+
 @pytest.mark.parametrize("area", proposal.CONTENT_AREAS)
 def test_refuses_absolute_targets_in_content_areas(tmp_path: Path, area: str) -> None:
     content_root = tmp_path / "content"
@@ -87,6 +144,17 @@ def test_refuses_tilde_and_symlink_aliases_into_content_areas(tmp_path: Path) ->
         proposal.validate_target("~/knowledge/page.md", content_root, home=content_root)
     with pytest.raises(proposal.InvalidTarget, match="content areas"):
         proposal.validate_target(str(outside / "knowledge-link" / "page.md"), content_root)
+
+
+def test_refuses_case_swapped_content_root_paths_on_case_insensitive_filesystems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content_root = tmp_path / "Knowledge"
+    (content_root / "knowledge").mkdir(parents=True)
+    monkeypatch.setattr(proposal, "_case_insensitive_filesystem", lambda _root: True)
+
+    with pytest.raises(proposal.InvalidTarget, match="content areas"):
+        proposal.validate_target("~/knowledge/knowledge/x.md", content_root, home=tmp_path)
 
 
 def test_repo_relative_target_follows_symlinks_for_content_checks(tmp_path: Path) -> None:

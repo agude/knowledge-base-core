@@ -154,11 +154,18 @@ def question_document_findings(
     *,
     content: snapshot.Content,
     resolver: areas.PathResolver | None = None,
+    proposal_target_is_valid: bool = False,
 ) -> list[Finding]:
     """Validate one question with the same V6 rules used for snapshots."""
     cached_documents = {document.path: document}
     path_resolver = areas.PathResolver(content) if resolver is None else resolver
-    findings = _question_document_findings(document, content, cached_documents, path_resolver)
+    findings = _question_document_findings(
+        document,
+        content,
+        cached_documents,
+        path_resolver,
+        proposal_target_is_valid=proposal_target_is_valid,
+    )
     if question.kind(document) == "proposal":
         return findings
     return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
@@ -169,6 +176,8 @@ def _question_document_findings(
     content: snapshot.Content,
     documents: dict[str, Document],
     context_resolver: areas.PathResolver,
+    *,
+    proposal_target_is_valid: bool = False,
 ) -> list[Finding]:
     """Check the shared metadata, context, target, and claims of one question."""
     findings = _question_field_findings(document)
@@ -180,7 +189,8 @@ def _question_document_findings(
         findings.append(Finding(document.path, line, "error", f"unknown question kind: {kind}"))
         return findings
     if kind == "proposal":
-        findings.extend(_proposal_target_findings(document, content.root))
+        if not proposal_target_is_valid:
+            findings.extend(_proposal_target_findings(document, content.root))
         return findings
     findings.extend(_question_context_findings(document, context_resolver))
     if kind == "gap":

@@ -57,6 +57,23 @@ def test_render_resolution_uses_existing_line_endings_and_preserves_a_bom() -> N
     )
 
 
+def test_applied_text_stays_in_the_resolution_section_without_a_front_matter_field() -> None:
+    original = "---\ntitle: Accepted proposal\nkind: proposal\n---\n\nProposal.\n"
+
+    result = question.render_resolution(
+        original,
+        "applied",
+        "First change.\nSecond change.\n",
+        None,
+        TODAY,
+    )
+
+    front_matter = result.split("---", 2)[1]
+    assert "resolution: applied\n" in front_matter
+    assert "applied:" not in front_matter
+    assert result.endswith("## Resolution (2026-10-26)\n\nFirst change.\nSecond change.\n\n")
+
+
 def test_render_resolution_refuses_existing_resolution_fields() -> None:
     with pytest.raises(FrontMatterEditError, match="resolution fields already exist"):
         question.render_resolution(

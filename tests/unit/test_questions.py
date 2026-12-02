@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from kb import corpus, model
 from kb.commands import questions
 from kb.context import Context
 from kb.errors import KbError
@@ -83,8 +84,35 @@ def test_default_listing_counts_but_does_not_list_proposals(context: Context) ->
     assert "proposal.md" not in default
     assert "1 proposal queued (kb questions --kind proposal)" in all_questions
     assert "old-proposal.md" not in all_questions
-    assert "1 proposal queued (kb questions --kind proposal)" in scoped
+    assert "proposal queued" not in scoped
     assert "proposal.md" not in scoped
+
+
+def test_default_listing_reads_each_open_question_once(
+    context: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_question(
+        context.root,
+        "questions/open/proposal.md",
+        "Proposal",
+        None,
+        "2026-10-20",
+        kind="proposal",
+        target="~/Projects/other:AGENTS.md",
+    )
+    original_read = corpus.read_document
+    reads: dict[str, int] = {}
+
+    def count_read(root: Path, path: str) -> model.Document:
+        reads[path] = reads.get(path, 0) + 1
+        return original_read(root, path)
+
+    monkeypatch.setattr(corpus, "read_document", count_read)
+
+    questions.answer(context, False, 20, None)
+
+    open_paths = corpus.markdown_files(context.root, "questions/open")
+    assert reads == dict.fromkeys(open_paths, 1)
 
 
 def test_kind_filters_gap_and_conflict_and_proposals_group_by_target(context: Context) -> None:

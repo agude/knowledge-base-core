@@ -18,6 +18,7 @@ import pytest
 from kb import (
     archive,
     config,
+    corpus,
     curate_conflicts,
     curation,
     curation_view,
@@ -197,6 +198,15 @@ def test_start_snapshots_selection_and_reports_open_questions(
     original_head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
     ).stdout
+    original_read = corpus.read_document
+    question_reads: dict[str, int] = {}
+
+    def count_question_read(content_root: Path, path: str) -> model.Document:
+        if path.startswith("questions/open/"):
+            question_reads[path] = question_reads.get(path, 0) + 1
+        return original_read(content_root, path)
+
+    monkeypatch.setattr(corpus, "read_document", count_question_read)
 
     exit_code = curate._start(_context(root), root / ".git", budget, [], synchronize=False)
     output = capsys.readouterr().out
@@ -207,6 +217,7 @@ def test_start_snapshots_selection_and_reports_open_questions(
     assert "Larger than budget: 1 observation(s)" in output
     assert "created date is invalid" in output
     assert "Open questions: 1" in output
+    assert question_reads == {"questions/open/question.md": 1, "questions/open/proposal.md": 1}
     manifest_paths = list((root / "observations" / "batches").glob("*.json"))
     assert len(manifest_paths) == 1
     manifest = json.loads(manifest_paths[0].read_text(encoding="utf-8"))

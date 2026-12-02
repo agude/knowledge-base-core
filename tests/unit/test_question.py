@@ -10,6 +10,14 @@ from kb import model, observation, question
 WHEN = datetime(2026, 10, 26, 12, 0, 5, tzinfo=UTC)
 
 
+def test_kind_reads_documents_and_indexed_question_scalars() -> None:
+    document = model.parse_front_matter("questions/open/proposal.md", "---\nkind: proposal\n---\n")
+
+    assert question.kind(document) == "proposal"
+    assert question.kind({"kind": "proposal"}) == "proposal"
+    assert question.kind({}) == "gap"
+
+
 def test_render_writes_fields_in_contract_order_and_escapes_quoted_values() -> None:
     text = question.render(
         'Say "hi" \\ café',
@@ -170,7 +178,8 @@ def test_applied_proposal_resolution_records_its_outcome() -> None:
         date(2026, 10, 26),
     )
 
-    assert 'resolution: applied\napplied: "Added the rule to the repository guide."' in rendered
+    assert "resolution: applied\n" in rendered
+    assert 'applied: "Added the rule to the repository guide."' not in rendered
     assert rendered.endswith(
         "## Resolution (2026-10-26)\n\nAdded the rule to the repository guide.\n"
     )

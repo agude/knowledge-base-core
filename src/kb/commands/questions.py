@@ -95,8 +95,7 @@ def answer(
             return "No proposals match.\n"
         return _proposal_listing(context.root, limit)
 
-    rows = _rows(context.root, include_resolved, scope, resolver, kind_filter)
-    proposal_count = _proposal_count(context.root) if kind_filter is None else 0
+    rows, proposal_count = _rows(context.root, include_resolved, scope, resolver, kind_filter)
     if not rows:
         output = "No questions match.\n"
         return output + _proposal_count_line(proposal_count)
@@ -128,7 +127,7 @@ def _rows(
     scope: str | None,
     resolver: areas.PathResolver | None = None,
     kind_filter: str | None = None,
-) -> list[Row]:
+) -> tuple[list[Row], int]:
     """Read selected question documents once, filter, and sort by date then path."""
     path_resolver = areas.PathResolver(snapshot.Worktree(root)) if resolver is None else resolver
     directories = (OPEN, RESOLVED) if include_resolved else (OPEN,)
@@ -136,10 +135,15 @@ def _rows(
         {path for directory in directories for path in corpus.markdown_files(root, directory)}
     )
     rows = []
+    proposal_count = 0
     for path in paths:
         document = corpus.read_document(root, path)
         kind = question.kind(document)
-        if kind == "proposal" or (kind_filter is not None and kind != kind_filter):
+        if kind == "proposal":
+            if path.startswith(f"{OPEN}/") and kind_filter is None and scope is None:
+                proposal_count += 1
+            continue
+        if kind_filter is not None and kind != kind_filter:
             continue
         context_area = path_resolver.canonical_area(document.scalar("context"))
         if scope is not None and not _within(context_area, scope):
@@ -156,7 +160,7 @@ def _rows(
                 title=search.clip(locators.display_title(document), evidence.TITLE_WIDTH),
             )
         )
-    return sorted(rows, key=_sort_key)
+    return sorted(rows, key=_sort_key), proposal_count
 
 
 def _proposal_listing(root: Path, limit: int) -> str:
@@ -195,14 +199,6 @@ def _proposal_listing(root: Path, limit: int) -> str:
         shown += len(rows)
     lines.append(READ_WITH)
     return "\n".join(lines) + "\n"
-
-
-def _proposal_count(root: Path) -> int:
-    """Count open proposals for the default one-line queue notice."""
-    return sum(
-        question.kind(corpus.read_document(root, path)) == "proposal"
-        for path in corpus.markdown_files(root, OPEN)
-    )
 
 
 def _proposal_count_line(count: int) -> str:

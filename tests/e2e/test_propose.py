@@ -271,16 +271,23 @@ def test_questions_keeps_proposals_in_the_explicit_target_queue(git_kb: Kb) -> N
     default = git_kb("questions")
     all_questions = git_kb("questions", "--all")
     scoped = git_kb("questions", "--context", "infra")
+    scoped_all = git_kb("questions", "--all", "--context", "infra")
     proposals = git_kb("questions", "--kind", "proposal")
     scoped_proposals = git_kb("questions", "--kind", "proposal", "--context", "infra")
 
     assert (
-        gap.returncode == default.returncode == all_questions.returncode == scoped.returncode == 0
+        gap.returncode
+        == default.returncode
+        == all_questions.returncode
+        == scoped.returncode
+        == scoped_all.returncode
+        == 0
     )
     assert "1 proposal queued (kb questions --kind proposal)" in default.stdout
     assert "1 proposal queued (kb questions --kind proposal)" in all_questions.stdout
-    assert "1 proposal queued (kb questions --kind proposal)" in scoped.stdout
-    assert relative not in default.stdout + all_questions.stdout + scoped.stdout
+    assert "proposal queued" not in scoped.stdout
+    assert "proposal queued" not in scoped_all.stdout
+    assert relative not in default.stdout + all_questions.stdout + scoped.stdout + scoped_all.stdout
     assert "Update the external rules" in git_kb("questions", "--kind", "gap").stdout
     assert f"Target: ~/Projects/other:AGENTS.md\n{relative}" in proposals.stdout
     assert scoped_proposals.stdout == "No proposals match.\n"
@@ -317,7 +324,7 @@ def test_proposal_resolve_records_applied_and_rejected_outcomes(git_kb: Kb) -> N
     applied_relative = applied_path.replace("questions/open/", "questions/resolved/")
     applied_text = (git_kb.content / applied_relative).read_text(encoding="utf-8")
     assert "resolution: applied\n" in applied_text
-    assert 'applied: "Added the review rule."\n' in applied_text
+    assert "applied:" not in applied_text.split("---", 2)[1]
     assert applied_text.endswith("## Resolution (2026-10-26)\n\nAdded the review rule.\n")
 
     rejected_path = _proposal(git_kb, "~/Projects/other:AGENTS.md", "Rejected rule")
@@ -332,9 +339,39 @@ def test_proposal_resolve_records_applied_and_rejected_outcomes(git_kb: Kb) -> N
     )
 
 
+def test_applied_stdin_keeps_multiline_and_trailing_newline_in_resolution_section(
+    git_kb: Kb,
+) -> None:
+    proposal_path = _proposal(git_kb, "~/Projects/other:AGENTS.md", "Applied multiline rule")
+    applied_note = "Added the first rule.\nAdded the second rule.\n"
+
+    result = git_kb("resolve", proposal_path, "--applied", "-", stdin=applied_note)
+
+    assert result.returncode == 0, result.stderr
+    resolved_path = proposal_path.replace("questions/open/", "questions/resolved/")
+    resolved_text = (git_kb.content / resolved_path).read_text(encoding="utf-8")
+    assert "applied:" not in resolved_text.split("---", 2)[1]
+    assert resolved_text.endswith(
+        "## Resolution (2026-10-26)\n\nAdded the first rule.\nAdded the second rule.\n\n"
+    )
+
+
+def test_proposal_rejection_accepts_a_custom_answer(git_kb: Kb) -> None:
+    proposal_path = _proposal(git_kb, "~/Projects/other:AGENTS.md", "Rejected with reason")
+    reason = "The target already has this rule."
+
+    result = git_kb("resolve", proposal_path, "--answer", reason, "--obsolete")
+
+    assert result.returncode == 0, result.stderr
+    resolved_path = proposal_path.replace("questions/open/", "questions/resolved/")
+    resolved_text = (git_kb.content / resolved_path).read_text(encoding="utf-8")
+    assert "resolution: obsolete\n" in resolved_text
+    assert resolved_text.endswith(f"## Resolution (2026-10-26)\n\n{reason}\n")
+
+
 def test_resolve_refuses_proposal_and_gap_outcomes_used_on_the_wrong_kind(git_kb: Kb) -> None:
     proposal_path = _proposal(git_kb, "~/Projects/other:AGENTS.md")
-    normal = git_kb("resolve", proposal_path, "--answer", "A gap answer.", "--obsolete")
+    normal = git_kb("resolve", proposal_path, "--answer", "A proposal rejection reason.")
     gap = git_kb(
         "resolve",
         "questions/open/20261001T090000-bbbb2222.md",
@@ -349,10 +386,22 @@ def test_resolve_refuses_proposal_and_gap_outcomes_used_on_the_wrong_kind(git_kb
         "--destination",
         "knowledge/infra/nas.md#1",
     )
+    missing_obsolete_answer = git_kb(
+        "resolve", "questions/open/20261001T090000-bbbb2222.md", "--obsolete"
+    )
 
-    assert normal.returncode == gap.returncode == answer_destination.returncode == 1
-    assert "proposals use --applied TEXT or --obsolete" in normal.stderr
+    assert (
+        normal.returncode
+        == gap.returncode
+        == answer_destination.returncode
+        == missing_obsolete_answer.returncode
+        == 1
+    )
+    assert "exactly one of --destination and --obsolete is required" in normal.stderr
     assert "--applied is only valid for proposals" in gap.stderr
     assert "proposals do not accept --destination" in answer_destination.stderr
+    assert (
+        "--obsolete for gaps and conflicts requires --answer TEXT" in missing_obsolete_answer.stderr
+    )
     assert (git_kb.content / proposal_path).is_file()
     assert git_kb.git("status", "--porcelain") == ""

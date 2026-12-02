@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -26,9 +26,12 @@ class InvalidClaims(ValueError):
     """A question's claims field does not contain text/source entries."""
 
 
-def kind(document: model.Document) -> str:
+def kind(question: model.Document | Mapping[str, str]) -> str:
     """The question kind, with questions written before the field treated as gaps."""
-    return document.scalar("kind") or "gap"
+    value = (
+        question.scalar("kind") if isinstance(question, model.Document) else question.get("kind")
+    )
+    return value or "gap"
 
 
 def disputed_index(
@@ -217,8 +220,6 @@ def render_resolution(
     rendered = model.edit_front_matter(rendered, "resolution", resolution)
     if destination is not None:
         rendered = model.edit_front_matter(rendered, "destination", destination, quoted=True)
-    elif resolution == "applied":
-        rendered = model.edit_front_matter(rendered, "applied", answer, quoted=True)
 
     ending = _line_ending(rendered)
     trailing = re.search(r"((?:\r\n|\n|\r)+)$", rendered)

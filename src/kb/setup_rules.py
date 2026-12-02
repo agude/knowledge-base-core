@@ -23,7 +23,16 @@ END_MARKER = "<!-- kb:end -->"
 POLICY_PLACEHOLDER = "{content_policy}"
 POLICY_CLAUSE = " Content policy: " + POLICY_PLACEHOLDER
 MAX_BLOCK_LINES = 12
-WORKING_COMMANDS = ("recall", "read", "map", "questions", "evidence", "observe", "gap")
+WORKING_COMMANDS = (
+    "recall",
+    "read",
+    "map",
+    "questions",
+    "evidence",
+    "observe",
+    "gap",
+    "propose",
+)
 ITEMS = ("instructions", "allow-claude", "allow-codex")
 CODEX_RULES_HEADER = (
     "# kb working-agent commands. Install as a regular file under $CODEX_HOME/rules/;"

@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 
-from kb import chunks, dates, locators, search
+from kb import chunks, dates, locators, question, search
 from kb.entries import (
     ChunkTokens,
     Entry,
@@ -88,7 +88,7 @@ def select(
 
     for entry in entries:
         if entry.path.startswith(("questions/open/", "questions/resolved/")) and (
-            entry.scalars.get("kind") == "proposal"
+            question.kind(entry.scalars) == "proposal"
         ):
             continue
         kind = evidence_kind(entry.path, entry.scalars.get("source"))

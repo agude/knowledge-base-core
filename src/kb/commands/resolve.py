@@ -32,6 +32,7 @@ from kb.locators import parse_locator
 WHO = "resolve"
 OPEN = "questions/open"
 RESOLVED = "questions/resolved"
+DEFAULT_REJECTION_TEXT = "Rejected during proposal review."
 SPEC = Spec(
     usage=(
         "resolve QUESTION [--answer TEXT --destination LOCATOR | --answer TEXT --obsolete | "
@@ -39,7 +40,7 @@ SPEC = Spec(
     ),
     summary=(
         "Resolve a gap or conflict to a knowledge locator, mark a question obsolete, or record "
-        "an applied proposal. Proposals use --applied TEXT or --obsolete. "
+        "an applied proposal. Proposals use --applied TEXT or --answer TEXT --obsolete. "
         "Use --answer - or --applied - to read text from standard input."
     ),
     valued=frozenset({"--answer", "--destination", "--applied"}),
@@ -160,17 +161,19 @@ def _resolve(
             if applied is not None:
                 resolution: Literal["answered", "obsolete", "applied"] = "applied"
                 resolution_text = applied
-            elif obsolete and answer is None:
+            elif obsolete:
                 resolution = "obsolete"
-                resolution_text = "Rejected during proposal review."
+                resolution_text = answer if answer is not None else DEFAULT_REJECTION_TEXT
             else:
-                raise KbError(
-                    f"{WHO}: proposals use --applied TEXT or --obsolete; --answer is for gaps and conflicts"
-                )
+                raise KbError(f"{WHO}: proposals use --applied TEXT or --answer TEXT --obsolete")
         else:
             if applied is not None:
                 raise KbError(f"{WHO}: --applied is only valid for proposals")
             if answer is None:
+                if obsolete:
+                    raise KbError(
+                        f"{WHO}: --obsolete for gaps and conflicts requires --answer TEXT"
+                    )
                 raise SPEC.usage_error()
             canonical_destination = (
                 None if obsolete else _destination_locator(root, destination_word or "")

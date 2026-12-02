@@ -497,8 +497,9 @@ def _start(
         max_bytes,
         explicit_names if explicit_names else None,
     )
+    question_documents = corpus.Documents(root)
     open_question_count = sum(
-        question.kind(corpus.read_document(root, path)) != "proposal"
+        question.kind(question_documents.read(path)) != "proposal"
         for path in corpus.markdown_files(root, "questions/open")
     )
 

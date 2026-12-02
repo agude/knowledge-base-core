@@ -38,7 +38,7 @@ kb record {add,supersede} ...
 kb mv OLD NEW [--title NEW_TITLE]
 kb rm PATH
 kb resolve QUESTION [--answer TEXT --destination LOCATOR | --answer TEXT --obsolete]
-kb resolve QUESTION [--applied TEXT | --obsolete]  # for proposals
+kb resolve QUESTION [--applied TEXT | --answer TEXT --obsolete | --obsolete]  # for proposals
 kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
 kb gap --title TITLE --body TEXT --context PATH \
@@ -155,11 +155,12 @@ locator, creation date, status, stored context, and title; use `kb read
 LOCATOR` to inspect the question body.
 
 Proposals are omitted from normal and `--all` listings. When open proposals
-exist, the default listing ends with `N proposals queued (kb questions --kind
-proposal)`. Proposal listings group by target in lexical order. Within each
-target, questions sort newest first, then by content-relative path. `--context`
-filters gaps and conflicts only; it does not include proposals, even with
-`--kind proposal`.
+exist, the default and unscoped `--all` listings end with
+`N proposals queued (kb questions --kind proposal)`. A `--context` listing
+does not show the queue count. Proposal listings group by target in lexical
+order. Within each target, questions sort newest first, then by
+content-relative path. `--context` filters gaps and conflicts only; it does
+not include proposals, even with `--kind proposal`.
 
 `--context PATH` selects questions whose context is that area or one of its
 descendants. A shorthand such as `infra` is read as `knowledge/infra`. Contexts
@@ -297,10 +298,12 @@ kb propose --title "Update a shared skill" --target /srv/skills/example.md --bod
 kb questions --kind proposal
 ```
 
-`--target` accepts an absolute path, a `~/`-relative path, or `REPO:PATH`.
-For the repository-relative form, `REPO` is an absolute or `~/`-relative
-repository root and `PATH` is relative to it. The target need not exist on the
-current host. The stored target keeps its original spelling, including `~`.
+`--target` accepts a POSIX or Windows absolute path, a `~/`-relative path, or
+`REPO:PATH`. Use `REPO:PATH` to keep the target relative to its repository
+root; `REPO` is an absolute or `~/`-relative root and `PATH` is relative to
+it. The target need not exist on the current host. The stored target keeps
+its original spelling, including `~`. A literal colon in `REPO` is not
+supported, except for the colon in a Windows drive prefix such as `C:\`.
 Targets cannot contain `..` components or control characters and cannot
 resolve inside the content repository's `knowledge/`, `sources/`,
 `observations/`, or `questions/` areas. The content repository's root
@@ -318,12 +321,15 @@ changes through that target's normal review, and then resolve each proposal:
 ```sh
 kb resolve questions/open/PROPOSAL.md --applied "Added the rule to AGENTS.md."
 kb resolve questions/open/REJECTED.md --obsolete
+kb resolve questions/open/REJECTED-WITH-REASON.md \
+  --answer "The rule duplicates existing guidance." --obsolete
 ```
 
-`--applied TEXT` records the application outcome; `--obsolete` records a
-rejection. Both move the question to `questions/resolved/` and commit the move
-outside an open curation batch. The rejected proposal's resolution text is
-`Rejected during proposal review.`.
+`--applied TEXT` records an accepted change. `--obsolete` rejects a proposal
+with the default text `Rejected during proposal review.`; add
+`--answer TEXT --obsolete` to supply a rejection reason. Both outcomes move
+the question to `questions/resolved/` and commit the move outside an open
+curation batch.
 
 `kb observe` and `kb gap` use the current UTC time for both `created` and the
 filename. Set `KB_NOW` to a timezone-aware ISO timestamp to fix that clock;
@@ -697,17 +703,20 @@ drops a leading byte-order mark, and stores CRLF line endings as LF; the answer
 must contain non-whitespace text.
 
 For a proposal, use `--applied TEXT` to record an accepted change, or
-`--obsolete` to record a rejection. `--applied -` reads its text from standard
-input. A rejected proposal records `Rejected during proposal review.`.
+`--obsolete` to record a rejection. Add `--answer TEXT` with `--obsolete` to
+record a specific rejection reason. Without `--answer`, the rejection text is
+`Rejected during proposal review.`. `--applied -` reads its text from standard
+input.
 
 An answered gap or conflict adds a quoted `destination` field. An applied
-proposal adds a quoted `applied` field and sets `resolution: applied`. The
-resolved copy keeps the open question's filename under `questions/resolved/`.
-It preserves the original text and appends `resolved` and `resolution` front
-matter fields, then adds `## Resolution (YYYY-MM-DD)` and the answer or
-application note. The command scans the destination and resolution text for
-possible secrets. A refusal names the detector and either `at destination` or
-`at answer line N`, without printing the secret.
+proposal sets `resolution: applied`; its application text stays in the
+resolution section. The resolved copy keeps the open question's filename
+under `questions/resolved/`. It preserves the original text and appends
+`resolved` and `resolution` front matter fields, then adds
+`## Resolution (YYYY-MM-DD)` and the answer or application note. The command
+scans the destination and resolution text for possible secrets. A refusal
+names the detector and either `at destination` or `at answer line N`, without
+printing the secret.
 
 `kb resolve` refuses a question outside `questions/open/`, an invalid
 destination, a proposal outcome used on a gap or conflict, a gap outcome used

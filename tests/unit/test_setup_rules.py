@@ -9,7 +9,7 @@ import pytest
 from kb import setup_rules
 from kb.errors import KbError
 
-WORKING = ("recall", "read", "map", "questions", "evidence", "observe", "gap")
+WORKING = ("recall", "read", "map", "questions", "evidence", "observe", "gap", "propose")
 BLOCK_CONTENT = "/data/content"
 
 
