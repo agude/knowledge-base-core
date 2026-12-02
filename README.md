@@ -664,6 +664,7 @@ kb curate complete RUN FILENAME --disposition ephemeral --reason TEXT
 kb curate defer RUN FILENAME --reason TEXT
 kb curate drop RUN FILENAME --reason TEXT
 kb curate finish [RUN] [--no-push]
+kb curate rebase RUN
 kb curate triage [--dry-run]
 ```
 
@@ -825,7 +826,54 @@ files or staging. A retry after the publication commit already exists publishes 
 commit instead of creating another.
 
 Finish stages exactly the publication set, checks the staged paths against it,
-and commits once. The message lists the counts, each article changed, every
+and commits once. Before the commit, it compares changed `knowledge/` pages
+with pages changed by local commits since `base_commit` and by fetched commits
+from `origin/BRANCH`. Git rename detection checks both old and new paths. An
+upstream deletion or rename also blocks when a page changed by the batch links
+to the removed path. Finish lists each overlapping page, the local or upstream
+commit hash and subject, and a `git diff` command for the change. A missing
+`base_commit`, unrelated history, or rewritten upstream history refuses the
+check instead of skipping it. Non-overlapping changes still rebase and publish.
+
+If `finish` reports an overlap, read every listed change and reconcile the
+batch page with the authoritative text before proceeding. For an open batch,
+preserve the worktree while integrating the fetched branch, then reapply and
+resolve the batch edits:
+
+```sh
+git stash push -u -m "pause curation batch"
+git rebase origin/BRANCH
+```
+
+If rebase stops, resolve each conflict, stage the resolved files, and run
+`git rebase --continue`. Then reapply the batch edits and resolve any conflicts:
+
+```sh
+git stash pop
+# Resolve any conflicts using the upstream page you reviewed.
+git reset
+kb curate rebase RUN
+kb curate finish RUN
+```
+
+`git reset` clears staged batch files while keeping their worktree contents.
+`kb curate rebase RUN` records the current branch as the reviewed base for an
+open batch. It requires the fetched origin branch to be integrated. For a
+batch already committed locally, rebase that commit after reviewing and
+resolving the overlap, then run `kb curate rebase RUN`; it records the
+rebased commit's parent in the manifest with a follow-up metadata commit.
+Repeat `finish` to publish it. This procedure keeps the reviewed upstream text
+in the page before the batch is committed or published.
+
+`--no-push` checks local commits but does not fetch; finish checks upstream
+changes when the local commit is published later. A failed fetch still checks
+local commits, then leaves the publication commit unpublished. Repeat `finish`
+after connectivity returns; it checks upstream changes before any rebase.
+Finish fetches before making a new publication commit, so an overlap leaves an
+open, uncommitted batch. In the already-committed resume path, it checks before
+any rebase.
+
+The message lists the counts, each article changed, every
 outcome with its locator or reason, and each question resolved. Section
 destinations use heading slugs such as `knowledge/home/hvac.md#weekly-timer-behavior`.
 Repeated slugs receive numeric suffixes in article order. An empty slug keeps the
@@ -837,12 +885,16 @@ finish unstages only the paths it staged and leaves worktree bytes unchanged.
 If Git cannot unstage them, finish preserves the files and reports the paths that need
 inspection. When an interrupted commit's outcome cannot be established, finish
 preserves its files and index and directs you to inspect Git status and HEAD
-before retrying. After the commit, finish fetches, rebases, and pushes. A rebase
-conflict or a failed push exits 1 with `Committed locally; not published`.
-Resolve the cause, then run `kb sync` or repeat `kb curate finish RUN`; the
-repeat pushes the existing commit and makes no other. `--no-push` stops after
-the commit. Success prints the commit hash and `Published: origin/BRANCH`. A
-repeated finish after publication prints `Already published`.
+before retrying. Finish fetches and checks upstream before making the batch
+commit, then rebases that checked snapshot and pushes. A failed fetch checks
+local commits, creates the local batch commit, and exits 1 without rebasing;
+repeat `kb curate finish RUN` to check upstream before publication. An overlap
+refuses before a new commit or rebase. A rebase conflict or a failed push exits
+1 with `Committed locally; not published`. Resolve the cause, then repeat
+`kb curate finish RUN`; it checks again and resumes the existing commit without
+making another curation commit. `--no-push` stops after the commit. Success prints the commit hash and
+`Published: origin/BRANCH`. A repeated finish after publication prints
+`Already published`.
 
 `kb curate status` reports the publication state from local refs: unpublished,
 committed locally, or published as the commit that holds the manifest.

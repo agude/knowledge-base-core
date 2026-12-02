@@ -1,13 +1,13 @@
 """End-to-end tests for `kb curate finish`: validate, commit the publication set once, push."""
 
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from .harness import (
-    GIT_ISOLATION,
     Kb,
     make_linked_worktree_kb,
     make_subdirectory_kb,
@@ -114,6 +114,23 @@ def _settled_batch(kb: Kb) -> str:
     return run
 
 
+def _page_batch(kb: Kb, *pages: str) -> str:
+    started = kb("curate", "start", "--pages", *pages)
+    assert started.returncode == 0, started.stderr
+    run_id = RUN_RE.search(started.stdout)
+    assert run_id is not None, started.stdout
+    return run_id.group(1)
+
+
+def _seed_workflow_page(kb: Kb) -> None:
+    path = kb.content / "knowledge/workflow.md"
+    path.write_text(ARTICLE, encoding="utf-8")
+    run_git(kb.content, "add", "--", "knowledge/workflow.md")
+    run_git(kb.content, "commit", "-q", "-m", "Add workflow page")
+    if kb.origin is not None:
+        run_git(kb.content, "push", "-q", "origin", "main")
+
+
 def _changed_paths(kb: Kb, commit: str) -> set[str]:
     output = run_git(kb.content, "show", "--name-only", "--no-renames", "--format=", commit)
     return {line for line in output.splitlines() if line}
@@ -217,11 +234,11 @@ def test_a_renamed_article_is_named_as_a_rename_in_the_commit_message(
     remote_git_kb: Kb,
 ) -> None:
     kb = remote_git_kb
-    run = _settled_batch(kb)
     extra = ARTICLE.replace("Workflow evidence", "Extra evidence")
     (kb.content / "knowledge/extra.md").write_text(extra, encoding="utf-8")
     run_git(kb.content, "add", "--", "knowledge/extra.md")
     run_git(kb.content, "commit", "-q", "-m", "Add extra article", "--", "knowledge/extra.md")
+    run = _settled_batch(kb)
     (kb.content / "knowledge/extra.md").rename(kb.content / "knowledge/moved.md")
 
     result = kb("curate", "finish", run)
@@ -458,63 +475,57 @@ def test_a_behind_origin_is_rebased_then_published(remote_git_kb: Kb) -> None:
     assert kb("curate", "finish", run).stdout == f"Already published: {_head(kb)}\n"
 
 
-def test_a_rebase_conflict_keeps_the_commit_and_resumes_after_resolution(
+def test_a_rebase_overlap_stays_open_until_the_curator_resolves_it(
     remote_git_kb: Kb,
 ) -> None:
     kb = remote_git_kb
+    _seed_workflow_page(kb)
     run = _settled_batch(kb)
     writer = _clone(kb, "writer")
     _push_from(writer, "knowledge/workflow.md", ARTICLE.replace("A durable", "Remote"))
+    before = _head(kb)
 
-    result = kb("curate", "finish", run)
+    refused = kb("curate", "finish", run)
 
-    assert result.returncode == 1
-    assert "sync: rebase onto origin/main failed; local commits kept" in result.stderr
-    assert (
-        "Committed locally; not published. Resolve the conflict, then run: kb sync" in result.stderr
-    )
-    commit = _head(kb)
-    count = _commit_count(kb)
-    assert kb("curate", "finish", run).returncode == 1
-    assert _commit_count(kb) == count
-    assert _head(kb) == commit
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert "Change knowledge/workflow.md" in refused.stderr
+    assert _head(kb) == before
+    assert not (kb.content / ".git" / "rebase-merge").exists()
 
-    environment = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": str(kb.home),
-        "GIT_EDITOR": "true",
-        **GIT_ISOLATION,
-    }
-    rebase = subprocess.run(
-        ["git", "rebase", "origin/main"],
+    run_git(kb.content, "stash", "push", "--include-untracked", "-m", "pause curation batch")
+    run_git(kb.content, "rebase", "origin/main")
+    reapplied = subprocess.run(
+        ["git", "stash", "pop"],
         cwd=kb.content,
-        env=environment,
+        env=kb.environment({}),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
-    assert rebase.returncode != 0
-    (kb.content / "knowledge/workflow.md").write_text(ARTICLE, encoding="utf-8")
+    assert reapplied.returncode != 0
+    assert "CONFLICT" in reapplied.stdout
+    page = kb.content / "knowledge/workflow.md"
+    page.write_text(
+        ARTICLE.replace("A durable workflow fact.", "Remote workflow fact, confirmed."),
+        encoding="utf-8",
+    )
     run_git(kb.content, "add", "--", "knowledge/workflow.md")
-    resumed = subprocess.run(
-        ["git", "rebase", "--continue"],
-        cwd=kb.content,
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert resumed.returncode == 0, resumed.stderr
+    run_git(kb.content, "reset", "-q", "HEAD")
+    acknowledged = kb("curate", "rebase", run)
+
+    assert acknowledged.returncode == 0, acknowledged.stderr
+    assert "Batch base:" in acknowledged.stdout
 
     finished = kb("curate", "finish", run)
 
     assert finished.returncode == 0, finished.stderr
     assert "Published: origin/main\n" in finished.stdout
     assert _origin_head(kb) == _head(kb)
-    # The rebase adds the writer's commit to local history; finish adds no commit.
-    assert _commit_count(kb) == count + 1
-    subjects = run_git(kb.content, "log", "--format=%s").splitlines()
-    assert sum(subject.startswith("Curate ") for subject in subjects) == 1
+    assert kb.origin is not None
+    published = run_git(kb.origin, "show", "refs/heads/main:knowledge/workflow.md")
+    assert "Remote workflow fact, confirmed." in published
 
 
 def test_a_rejected_push_keeps_the_commit_and_resumes_without_another(remote_git_kb: Kb) -> None:
@@ -529,7 +540,10 @@ def test_a_rejected_push_keeps_the_commit_and_resumes_without_another(remote_git
 
     assert failed.returncode == 1
     assert "sync: push origin/main failed" in failed.stderr
-    assert "Committed locally; not published. Resolve the cause, then run: kb sync" in failed.stderr
+    assert (
+        f"Committed locally; not published. Resolve the cause, then run: kb curate finish {run}"
+        in failed.stderr
+    )
     commit = _head(kb)
     count = _commit_count(kb)
     reject.unlink()
@@ -577,7 +591,7 @@ def test_an_interruption_between_commit_and_push_is_reported_and_resumed(
         "from kb import remote\n"
         "def stop(*_args, **_kwargs):\n"
         "    raise SystemExit(3)\n"
-        "remote.synchronize = stop\n"
+        "remote.integrate = stop\n"
         f"raise SystemExit(cli.main({['curate', 'finish', run]!r}))\n"
     )
     interrupted = subprocess.run(
@@ -626,3 +640,420 @@ def test_finish_refuses_an_unknown_batch_and_takes_usage_errors(remote_git_kb: K
     usage = remote_git_kb("curate", "finish")
     assert usage.returncode == 1
     assert usage.stderr == "Usage: kb curate finish [RUN] [--no-push]\n"
+
+
+def test_a_local_hand_commit_to_another_page_does_not_block_finish(git_kb: Kb) -> None:
+    kb = git_kb
+    run = _settled_batch(kb)
+    hand_page = "knowledge/infra/nas.md"
+    path = kb.content / hand_page
+    path.write_text(path.read_text(encoding="utf-8") + "\nHand edit.\n", encoding="utf-8")
+    run_git(kb.content, "add", "--", hand_page)
+    run_git(kb.content, "commit", "-q", "-m", "Hand edit NAS page")
+
+    finished = kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    assert "Committed locally; not published" in finished.stdout
+    assert _changed_paths(kb, "HEAD") == {
+        "knowledge/workflow.md",
+        f"observations/batches/{run}.json",
+        "observations/archived/incorporated.md",
+        "observations/archived/duplicate.md",
+        "observations/archived/ephemeral.md",
+        "observations/pending/incorporated.md",
+        "observations/pending/duplicate.md",
+        "observations/pending/ephemeral.md",
+        "observations/pending/dropped.md",
+        QUESTION,
+        RESOLVED,
+    }
+
+
+def test_local_hand_commit_to_the_same_page_refuses_before_commit(
+    remote_git_kb: Kb,
+) -> None:
+    kb = remote_git_kb
+    run = _settled_batch(kb)
+    page = kb.content / "knowledge/workflow.md"
+    run_git(kb.content, "checkout", "HEAD", "--", "knowledge/workflow.md")
+    hand_edit = ARTICLE.replace("A durable workflow fact.", "A hand-edited workflow fact.")
+    page.write_text(hand_edit, encoding="utf-8")
+    run_git(kb.content, "add", "--", "knowledge/workflow.md")
+    run_git(kb.content, "commit", "-q", "-m", "Hand edit workflow page")
+    hand_commit = run_git(kb.content, "rev-parse", "--short", "HEAD").strip()
+    page.write_text(hand_edit.replace("A hand-edited", "A re-read and updated"), encoding="utf-8")
+    before = _head(kb)
+
+    refused = kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert f"local commit: {hand_commit} Hand edit workflow page" in refused.stderr
+    assert "see: git diff " in refused.stderr
+    assert "..HEAD -- knowledge/workflow.md" in refused.stderr
+    assert _head(kb) == before
+    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
+    assert run_git(kb.content, "status", "--porcelain", "--untracked-files=all")
+
+
+def test_an_origin_only_change_to_the_same_page_refuses_before_the_batch_commit(
+    remote_git_kb: Kb,
+) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _settled_batch(kb)
+    writer = _clone(kb, "writer")
+    remote_text = ARTICLE + "\n## 3. Remote hand edit\n\nKeep this paragraph.\n"
+    _push_from(writer, "knowledge/workflow.md", remote_text)
+    remote_commit = run_git(writer, "rev-parse", "--short", "HEAD").strip()
+    before = _head(kb)
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert f"origin/main: {remote_commit} Change knowledge/workflow.md" in refused.stderr
+    assert "see: git diff " in refused.stderr
+    assert "..origin/main -- knowledge/workflow.md" in refused.stderr
+    assert _head(kb) == before
+    assert _origin_head(kb) != before
+    assert "Keep this paragraph." not in (kb.content / "knowledge/workflow.md").read_text(
+        encoding="utf-8"
+    )
+    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "direction", ["upstream-renames-batch-page", "batch-renames-upstream-page"]
+)
+def test_renames_overlap_on_either_old_or_new_path(remote_git_kb: Kb, direction: str) -> None:
+    kb = remote_git_kb
+    old_path = "knowledge/workflow.md"
+    new_path = "knowledge/renamed-workflow.md"
+    _seed_workflow_page(kb)
+    if direction == "upstream-renames-batch-page":
+        run = _page_batch(kb, old_path)
+        page = kb.content / old_path
+        page.write_text(ARTICLE + "\nBatch edit.\n", encoding="utf-8")
+        writer = _clone(kb, "writer")
+        writer_run = _page_batch(Kb(kb.home, writer, kb.origin), old_path)
+        moved = kb("mv", old_path, new_path, cwd=writer, env={"KB_CONTENT": str(writer)})
+        assert moved.returncode == 0, moved.stderr
+        (writer / "observations/batches" / f"{writer_run}.json").unlink()
+        run_git(writer, "add", "--all")
+        run_git(writer, "commit", "-q", "-m", "Rename workflow page")
+        run_git(writer, "push", "-q", "origin", "main")
+    else:
+        run = _page_batch(kb, old_path)
+        moved = kb("mv", old_path, new_path)
+        assert moved.returncode == 0, moved.stderr
+        writer = _clone(kb, "writer")
+        _push_from(
+            writer,
+            old_path,
+            ARTICLE.replace("A durable workflow fact.", "A hand-edited workflow fact."),
+        )
+    before = _head(kb)
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert old_path in refused.stderr or new_path in refused.stderr
+    assert "Rename workflow page" in refused.stderr or "Change knowledge/workflow.md" in (
+        refused.stderr
+    )
+    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
+    assert _head(kb) == before
+
+
+def test_upstream_deletion_of_a_batch_changed_page_refuses(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _settled_batch(kb)
+    writer = _clone(kb, "writer")
+    run_git(writer, "rm", "--", "knowledge/workflow.md")
+    run_git(writer, "commit", "-q", "-m", "Delete workflow page")
+    run_git(writer, "push", "-q", "origin", "main")
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert "Delete workflow page" in refused.stderr
+    assert (kb.content / "knowledge/workflow.md").is_file()
+    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
+
+
+def test_both_sides_creating_the_same_page_refuses(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    run = _settled_batch(kb)
+    new_page = "knowledge/new-shared-page.md"
+    (kb.content / new_page).write_text(
+        "---\ntitle: Shared page\n---\n# Shared page\n\nBatch text.\n", encoding="utf-8"
+    )
+    writer = _clone(kb, "writer")
+    _push_from(
+        writer,
+        new_page,
+        "---\ntitle: Shared page\n---\n# Shared page\n\nHand text.\n",
+    )
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert new_page in refused.stderr
+    assert "Change knowledge/new-shared-page.md" in refused.stderr
+    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
+
+
+@pytest.mark.parametrize("operation", ["delete", "rename"])
+def test_upstream_removal_of_a_page_linked_from_a_batch_page_refuses(
+    remote_git_kb: Kb, operation: str
+) -> None:
+    kb = remote_git_kb
+    run = _settled_batch(kb)
+    source = kb.content / "knowledge/workflow.md"
+    source.write_text(ARTICLE + "\nSee [NAS](infra/nas.md).\n", encoding="utf-8")
+    writer = _clone(kb, "writer")
+    if operation == "delete":
+        run_git(writer, "rm", "--", "knowledge/infra/nas.md")
+        message = "Remove linked NAS page"
+        run_git(writer, "commit", "-q", "-m", message)
+    else:
+        run_git(writer, "mv", "knowledge/infra/nas.md", "knowledge/infra/nas-new.md")
+        message = "Rename linked NAS page"
+        run_git(writer, "commit", "-q", "-m", message)
+    run_git(writer, "push", "-q", "origin", "main")
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert "knowledge/infra/nas.md (linked from knowledge/workflow.md)" in refused.stderr
+    assert message in refused.stderr
+    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "knowledge/infra/nas.md",
+        "questions/resolved/remote-note.md",
+        "observations/archived/remote-note.md",
+        "sources/remote-note.md",
+    ],
+)
+def test_upstream_changes_outside_the_batch_pages_rebase(remote_git_kb: Kb, path: str) -> None:
+    kb = remote_git_kb
+    run = _settled_batch(kb)
+    writer = _clone(kb, "writer")
+    _push_from(writer, path, "Upstream change outside the batch pages.\n")
+
+    finished = kb("curate", "finish", run)
+
+    assert finished.returncode == 0, finished.stderr
+    assert "Published: origin/main" in finished.stdout
+    assert _origin_head(kb) == _head(kb)
+    assert (
+        run_git(kb.content, "show", f"HEAD:{path}") == "Upstream change outside the batch pages.\n"
+    )
+
+
+def test_no_push_defers_the_remote_overlap_check_until_publication(
+    remote_git_kb: Kb,
+) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _settled_batch(kb)
+    writer = _clone(kb, "writer")
+    _push_from(
+        writer,
+        "knowledge/workflow.md",
+        ARTICLE + "\n## 3. Remote hand edit\n\nKeep this paragraph.\n",
+    )
+
+    local = kb("curate", "finish", run, "--no-push")
+
+    assert local.returncode == 0, local.stderr
+    committed = _head(kb)
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert "Keep this paragraph." not in (kb.content / "knowledge/workflow.md").read_text(
+        encoding="utf-8"
+    )
+    assert _head(kb) == committed
+
+
+def test_failed_fetch_still_checks_local_same_page_commits(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    run = _settled_batch(kb)
+    page = kb.content / "knowledge/workflow.md"
+    run_git(kb.content, "checkout", "HEAD", "--", "knowledge/workflow.md")
+    page.write_text(ARTICLE.replace("A durable", "A hand-edited"), encoding="utf-8")
+    run_git(kb.content, "add", "--", "knowledge/workflow.md")
+    run_git(kb.content, "commit", "-q", "-m", "Hand edit workflow page")
+    page.write_text(ARTICLE.replace("A durable", "A reconciled hand edit"), encoding="utf-8")
+    run_git(kb.content, "remote", "set-url", "origin", str(kb.home / "missing-origin.git"))
+    before = _head(kb)
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert "Hand edit workflow page" in refused.stderr
+    assert _head(kb) == before
+
+
+def test_failed_fetch_leaves_the_batch_committed_for_a_checked_retry(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    run = _settled_batch(kb)
+    writer = _clone(kb, "writer")
+    assert kb.origin is not None
+    run_git(kb.content, "remote", "set-url", "origin", str(kb.home / "offline-origin.git"))
+
+    deferred = kb("curate", "finish", run)
+
+    assert deferred.returncode == 1
+    assert "fetch origin/main failed" in deferred.stderr
+    assert "Committed locally; not published" in deferred.stderr
+    committed = _head(kb)
+    _push_from(writer, "knowledge/workflow.md", ARTICLE + "\n## 3. Remote edit\n\nKeep it.\n")
+    run_git(kb.content, "remote", "set-url", "origin", str(kb.origin))
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert "Change knowledge/workflow.md" in refused.stderr
+    assert _head(kb) == committed
+
+
+def test_a_missing_batch_base_refuses_instead_of_skipping_the_guard(git_kb: Kb) -> None:
+    kb = git_kb
+    run = _settled_batch(kb)
+    manifest = kb.content / "observations/batches" / f"{run}.json"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(
+            f'"base_commit": "{run_git(kb.content, "rev-parse", "HEAD").strip()}",',
+            '"base_commit": null,',
+        ),
+        encoding="utf-8",
+    )
+
+    refused = kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert "batch has no base_commit" in refused.stderr
+    assert manifest.is_file()
+
+
+def test_a_rewritten_upstream_history_refuses_the_batch(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    run = _settled_batch(kb)
+    replacement = kb.home / "replacement"
+    run_git(kb.home, "init", "-q", "-b", "main", str(replacement))
+    (replacement / "knowledge").mkdir()
+    (replacement / "knowledge/unrelated.md").write_text("Unrelated history.\n", encoding="utf-8")
+    run_git(replacement, "add", "--all")
+    run_git(replacement, "commit", "-q", "-m", "Replace upstream history")
+    run_git(replacement, "remote", "add", "origin", str(kb.origin))
+    run_git(replacement, "push", "-q", "--force", "origin", "main")
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert "base_commit" in refused.stderr
+    assert "origin/main" in refused.stderr
+    assert "was rewritten" in refused.stderr
+    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
+
+
+def test_a_local_overlap_is_checked_without_an_origin(git_kb: Kb) -> None:
+    kb = git_kb
+    run = _settled_batch(kb)
+    page = kb.content / "knowledge/workflow.md"
+    run_git(kb.content, "checkout", "HEAD", "--", "knowledge/workflow.md")
+    page.write_text(ARTICLE.replace("A durable", "A hand-edited"), encoding="utf-8")
+    run_git(kb.content, "add", "--", "knowledge/workflow.md")
+    run_git(kb.content, "commit", "-q", "-m", "Hand edit workflow page")
+    page.write_text(ARTICLE.replace("A durable", "A reconciled hand edit"), encoding="utf-8")
+
+    refused = kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert "knowledge/workflow.md" in refused.stderr
+    assert "Hand edit workflow page" in refused.stderr
+
+
+def test_review_rebase_and_finish_preserves_the_remote_page_edit(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _settled_batch(kb)
+    writer = _clone(kb, "writer")
+    remote_text = ARTICLE + "\n## 3. Remote hand edit\n\nKeep this paragraph.\n"
+    _push_from(writer, "knowledge/workflow.md", remote_text)
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    assert _head(kb) == run_git(kb.content, "rev-parse", "HEAD").strip()
+    run_git(kb.content, "stash", "push", "--include-untracked", "-m", "pause curation batch")
+    run_git(kb.content, "rebase", "origin/main")
+    run_git(kb.content, "stash", "pop")
+    reconciled = kb("curate", "rebase", run)
+
+    assert reconciled.returncode == 0, reconciled.stderr
+    assert "Batch base:" in reconciled.stdout
+    page = (kb.content / "knowledge/workflow.md").read_text(encoding="utf-8")
+    assert "A durable workflow fact, confirmed." in page
+    assert "Keep this paragraph." in page
+
+    finished = kb("curate", "finish", run)
+
+    assert finished.returncode == 0, finished.stderr
+    assert "Published: origin/main" in finished.stdout
+    assert _origin_head(kb) == _head(kb)
+    assert kb.origin is not None
+    published = run_git(kb.origin, "show", "refs/heads/main:knowledge/workflow.md")
+    assert "A durable workflow fact, confirmed." in published
+    assert "Keep this paragraph." in published
+
+
+def test_resume_rebase_and_finish_preserves_the_remote_page_edit(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _settled_batch(kb)
+    local = kb("curate", "finish", run, "--no-push")
+    assert local.returncode == 0, local.stderr
+    writer = _clone(kb, "writer")
+    _push_from(
+        writer,
+        "knowledge/workflow.md",
+        ARTICLE + "\n## 3. Remote hand edit\n\nKeep this paragraph.\n",
+    )
+
+    refused = kb("curate", "finish", run)
+
+    assert refused.returncode == 1
+    batch_commit = _head(kb)
+    assert "origin/main:" in refused.stderr
+    assert _head(kb) == batch_commit
+    run_git(kb.content, "rebase", "origin/main")
+    rebased = _head(kb)
+    acknowledged = kb("curate", "rebase", run)
+
+    assert acknowledged.returncode == 0, acknowledged.stderr
+    assert "Batch base:" in acknowledged.stdout
+    assert _head(kb) != rebased
+
+    finished = kb("curate", "finish", run)
+
+    assert finished.returncode == 0, finished.stderr
+    assert "Published: origin/main" in finished.stdout
+    assert _origin_head(kb) == _head(kb)
+    assert kb.origin is not None
+    published = run_git(kb.origin, "show", "refs/heads/main:knowledge/workflow.md")
+    assert "A durable workflow fact, confirmed." in published
+    assert "Keep this paragraph." in published

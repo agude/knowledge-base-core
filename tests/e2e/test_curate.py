@@ -128,7 +128,7 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
         "       kb curate start --pages PATH... [--title TEXT]\n\n"
     )
     assert git_kb("curate").stdout.startswith(
-        "Usage: kb curate {start,status,next,complete,amend,defer,drop,finish,triage} ..."
+        "Usage: kb curate {start,status,next,complete,amend,defer,drop,finish,rebase,triage} ..."
     )
 
     missing = git_kb("curate", "start")

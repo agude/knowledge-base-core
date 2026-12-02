@@ -22,6 +22,7 @@ kb edit replace knowledge/b.md#top < lead.txt
 kb curate status RUN
 kb lint knowledge/a.md knowledge/b.md
 kb curate finish RUN
+kb curate rebase RUN
 ```
 
 Use the printed run ID for `RUN`. The batch includes the named pages and any
@@ -335,20 +336,59 @@ unique, and names `kb curate amend` for any other changed destination. The
 commit message uses heading slugs for section destinations and keeps the
 numbered locator when the slug is empty. Repeated slugs receive numeric
 suffixes in article order.
-`finish` validates the publication set, commits it once, then fetches, rebases,
-and pushes. It refuses pending work, interrupted archives, staged changes,
-and files outside the batch. Lint errors in changed articles and newly broken
+Before committing, `finish` compares changed `knowledge/` pages with paths
+changed by local commits since `base_commit` and commits fetched from
+`origin/BRANCH`. Git rename detection checks old and new paths. An upstream
+deletion or rename also overlaps when a changed batch page links to the removed
+path. The refusal lists each page, the commit hash and subject, and a `git diff`
+command. A missing base commit or rewritten upstream history refuses the check.
+Non-overlapping changes rebase and publish as before.
+
+Read each reported change and reconcile the batch page with the authoritative
+text before proceeding. For an open batch, preserve the worktree while
+integrating upstream, then reapply the edits and resolve any conflict:
+
+```sh
+git stash push -u -m "pause curation batch"
+git rebase origin/BRANCH
+```
+
+If rebase stops, resolve each conflict, stage the resolved files, and run
+`git rebase --continue`. Then reapply the batch edits and resolve any conflicts:
+
+```sh
+git stash pop
+# Resolve any conflicts using the upstream page you reviewed.
+git reset
+kb curate rebase RUN
+kb curate finish RUN
+```
+
+`git reset` clears staged batch files but keeps their worktree contents.
+`kb curate rebase RUN` records the current branch as the reviewed base; origin
+must already be integrated. If the batch commit already exists, rebase it
+after reviewing and resolving the overlap, then run `kb curate rebase RUN`.
+That command records the batch commit's new parent in the manifest with a
+follow-up metadata commit. Run `finish` again to publish it.
+
+`--no-push` checks local commits but does not fetch. A later `finish` checks
+upstream changes before rebasing. A failed fetch still checks local commits,
+then leaves the batch commit unpublished. Repeat `kb curate finish RUN` when
+the remote is reachable; it checks upstream changes before rebasing. If
+publication fails after the local commit, resolve the reported cause and
+repeat `kb curate finish RUN`; it checks again and resumes the existing commit
+without making another curation commit. Use `--no-push` only when the user
+requests a local commit or the machine is offline. A later `finish` publishes
+it after checking upstream.
+
+`finish` also refuses pending work, interrupted archives, staged changes, and
+files outside the batch. Lint errors in changed articles and newly broken
 references in unchanged articles block publication. When the batch touches
 `knowledge/`, finish lists warnings in changed articles and preexisting
 reference errors and summarizes the remaining findings in unchanged
-articles. Source-only changes run V5 and reference checks for vanished
-paths. Moves from an open question path to its resolved path are allowed.
-Run `kb lint --verbose` to see article lint details.
-If publication fails after the local commit,
-resolve the reported cause and run `kb sync` or repeat `kb curate finish RUN`;
-the repeat pushes the existing commit without creating another. Use
-`--no-push` only when the user requests a local commit or the machine is
-offline. A later `kb sync` publishes it.
+articles. Source-only changes run V5 and reference checks for vanished paths.
+Moves from an open question path to its resolved path are allowed. Run
+`kb lint --verbose` to see article lint details.
 
 ## Repeat until the queue is empty
 

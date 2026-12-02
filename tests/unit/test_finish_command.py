@@ -641,11 +641,11 @@ def test_publication_reports_each_remote_failure_and_keeps_the_commit(
     outcomes = [
         (
             remote.Result(errors=("sync: rebase onto origin/main failed; local commits kept",)),
-            "Resolve the conflict, then run: kb sync",
+            f"Resolve the conflict, then run: kb curate finish {run}",
         ),
         (
             remote.Result(errors=("sync: push origin/main failed: refused",)),
-            "Resolve the cause, then run: kb sync",
+            f"Resolve the cause, then run: kb curate finish {run}",
         ),
         (
             remote.Result(skipped_dirty=("loose.txt",)),
@@ -653,7 +653,7 @@ def test_publication_reports_each_remote_failure_and_keeps_the_commit(
         ),
     ]
     for outcome, expected in outcomes:
-        monkeypatch.setattr(remote, "synchronize", lambda *_args, value=outcome, **_kw: value)
+        monkeypatch.setattr(remote, "integrate", lambda *_args, value=outcome, **_kw: value)
         code, _, err = _run(capsys, "curate", "finish", run)
         assert code == 1
         assert "Committed locally; not published" in err
@@ -663,16 +663,13 @@ def test_publication_reports_each_remote_failure_and_keeps_the_commit(
 def test_publication_reports_a_commit_that_origin_already_has(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = make_content()
     run = _settled(root, capsys)
     code, _, err = _run(capsys, "curate", "finish", run, "--no-push")
     assert code == 0, err
     commit = git(root, "rev-parse", "HEAD").strip()
-    monkeypatch.setattr(
-        remote, "synchronize", lambda *_args, **_kw: remote.Result(already_in_sync=True)
-    )
+    git(root, "push", "origin", "main")
 
     code, out, err = _run(capsys, "curate", "finish", run)
 
