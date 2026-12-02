@@ -381,8 +381,8 @@ To fix a record added in your latest commit, first verify that the commit
 has never been pushed and that the index has no unrelated changes. Run
 `git reset --soft HEAD~1` to move HEAD to the parent while keeping the
 commit's changes staged. Edit the record, stage the correction, then run
-`git commit` (plain). The content hook checks the correction during that
-commit.
+`git commit -C ORIG_HEAD`, which makes a new commit with the original message.
+The content hook checks the correction during that commit.
 
 #### `kb lint`
 
@@ -829,15 +829,6 @@ by triage; run `kb curate triage` for those transcripts. It synchronizes by
 default; pass `--no-sync` for offline work. `--stale`, `--observation`,
 `--pages`, and explicit observation filenames are separate start modes.
 
-### Upgrading from 0.6.6
-
-Before upgrading, use 0.6.6 to finish and publish every open batch. Upgrade
-every host that curates the same content repository together: 0.6.6 cannot
-read schema-4 page manifests created with `--pages` or `--stale`, and its lint
-and pre-commit hook reject footnotes that cite `observations/archived/…`.
-Existing pages keep working with deprecation warnings. Run `kb lint --strict`
-to list the migrations required.
-
 An observation batch requires a byte budget. It counts the UTF-8 bytes that `next` shows for
 each observation, including front matter: the curation view of a session
 transcript, or the whole file for anything else. It selects ordinary Markdown
@@ -1025,7 +1016,10 @@ commits below the batch that `SHA` lacks. Review them with
 `git log --oneline SHA..PARENT`. If it shows only your own unpushed commits,
 keep them with `kb curate rebase RUN PARENT`. If it shows commits that origin
 dropped in a rewrite, run `git rebase --onto SHA PARENT`, then
-`kb curate rebase RUN SHA`.
+`kb curate rebase RUN SHA`. If the list mixes both kinds, or the keep path
+refuses because upstream also changed a batch page, take the drop path, finish
+the batch, then `git cherry-pick` your own commits from the list and run
+`kb sync`.
 
 If upstream history was rewritten, review the exact SHA printed by finish and
 run the printed rebase command. A rewrite refusal keeps the previous upstream
@@ -1506,6 +1500,23 @@ available. Running
 the script again replaces the task. Remove it with
 `Unregister-ScheduledTask -TaskName kb-sync`.
 
+## Upgrading from 0.6.6
+
+Before upgrading, use 0.6.6 to finish and publish every open batch.
+
+Upgrade every host that works on the same content repository together:
+
+- 0.6.6 cannot read schema-4 page manifests, which `kb curate start --pages`
+  and `--stale` write. Once such a batch is published, `kb curate status`,
+  `next`, and `start` fail on every 0.6.6 host.
+- 0.6.6 lint requires `ttl` and `verified`. Its pre-commit hook therefore
+  rejects commits that stage pages created with `kb new` or edited with
+  `kb edit meta FIELD --unset`.
+
+Existing pages keep working: retired fields and section markers produce
+deprecation warnings, never errors. Run `kb lint --strict` to list the
+migrations required.
+
 ## Setup and diagnosis
 
 ### `kb setup`
@@ -1580,8 +1591,8 @@ dotfiles install this text.
   command, each with `decision = "allow"`. Install it as a regular file under
   `$CODEX_HOME/rules/`. Codex 0.165.0 skips a symlinked rules file.
 
-The working-agent commands are `recall`, `read`, `map`, `questions`,
-`evidence`, `observe`, and `gap`. No rule approves another `kb` command or a
+The working-agent commands are `recall`, `read`, `map`, `links`,
+`questions`, `evidence`, `observe`, `gap`, and `propose`. No rule approves another `kb` command or a
 bare `kb`. Codex matches a rule against a command's argument list, so an agent
 must call `kb` by name. The Codex matcher does not unwrap a shell wrapper such
 as `bash -c`.

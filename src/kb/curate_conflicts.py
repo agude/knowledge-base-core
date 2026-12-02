@@ -50,9 +50,13 @@ def refuse_overlaps(
     if not batch_pages:
         return
     if base_commit is None:
+        reviewed = (
+            upstream_sha
+            or git_output(root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD").strip()
+        )
         raise OverlapError(
             f"curate: batch has no base_commit; cannot check for overlapping changes; "
-            f"recover with: kb curate rebase {run_id} SHA"
+            f"review the batch pages, then recover with: kb curate rebase {run_id} {reviewed}"
         )
     _require_commit(root, base_commit)
     head = git_output(root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD").strip()

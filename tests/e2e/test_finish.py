@@ -1058,7 +1058,8 @@ def test_a_missing_batch_base_refuses_instead_of_skipping_the_guard(git_kb: Kb) 
 
     assert refused.returncode == 1
     assert "batch has no base_commit" in refused.stderr
-    assert f"kb curate rebase {run} SHA" in refused.stderr
+    head = run_git(kb.content, "rev-parse", "HEAD").strip()
+    assert f"kb curate rebase {run} {head}" in refused.stderr
     assert manifest.is_file()
 
 

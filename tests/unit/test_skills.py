@@ -197,13 +197,13 @@ def test_skill_option_check_handles_git_command_examples(text: str, expected: se
     assert kb_options(text) == expected
 
 
-def test_curate_skill_uses_a_plain_commit_after_a_soft_reset() -> None:
+def test_curate_skill_makes_a_new_commit_after_a_soft_reset() -> None:
     text = skill_text("curate")
     correction = re.search(r"For a source-record correction.*?(?=\n\n)", text, re.DOTALL)
 
     assert correction is not None
     assert "`git reset --soft HEAD~1`" in correction[0]
-    assert "`git commit` (plain)" in correction[0]
+    assert "`git commit -C ORIG_HEAD`" in correction[0]
     assert "`git commit --amend`" not in correction[0]
 
 

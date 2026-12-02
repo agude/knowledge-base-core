@@ -113,7 +113,8 @@ anchor is a section number, or `top` with `--after` for a new first H2.
 For a source-record correction in the latest commit, verify that the commit
 has never been pushed and that the index has no unrelated changes. Run
 `git reset --soft HEAD~1`, edit and stage the correction, then run
-`git commit` (plain). The content hook checks the correction during that commit.
+`git commit -C ORIG_HEAD`, which reuses the original commit message. The
+content hook checks the correction during that commit.
 `kb record supersede` writes front-matter fields to both records.
 
 ## Supersede a value
@@ -241,7 +242,8 @@ that an upstream rewrite dropped. For a batch without an upstream ref,
 lacks. Review them with `git log --oneline SHA..PARENT`. If it shows only your
 own unpushed commits, keep them with `kb curate rebase RUN PARENT`. If it shows
 commits that origin dropped in a rewrite, run `git rebase --onto SHA PARENT`,
-then `kb curate rebase RUN SHA`.
+then `kb curate rebase RUN SHA`. If the list mixes both kinds, or the keep path
+refuses with an overlap, stop and ask the user.
 
 If `git rebase --skip` dropped a batch commit, `kb curate abandon RUN` clears
 the batch's refs. It refuses while a rebase is in progress or while any
