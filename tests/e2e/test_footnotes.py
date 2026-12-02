@@ -88,6 +88,23 @@ def test_lint_reports_footnote_errors_at_their_source_lines(git_kb: Kb) -> None:
     assert result.stdout.endswith("Lint: 8 errors, 0 warnings in 1 file(s)\n")
 
 
+def test_lint_reports_observation_locator_inside_multiline_inline_code(git_kb: Kb) -> None:
+    path = "knowledge/multiline-footnote.md"
+    _write(
+        git_kb,
+        path,
+        "---\ntitle: Multiline footnote\nupdated: 2026-11-30\n---\n"
+        "# Multiline footnote\n\nClaim.[^1]\n\n"
+        "[^1]: See `\nobservations/archived/missing.md#s`\n",
+    )
+
+    result = git_kb("lint", path)
+
+    assert result.returncode == 1
+    assert f"{path}:" in result.stdout
+    assert "unresolved footnote observation: observations/archived/missing.md#s" in result.stdout
+
+
 def test_replace_move_and_remove_keep_shared_footnotes_at_end(git_kb: Kb) -> None:
     shared = "[^shared]: Alex, 2026-10-12\n"
     first = "## First\n\nFirst.[^shared]\n"

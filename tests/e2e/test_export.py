@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from .harness import GIT_ISOLATION, Kb, run_git
 
 
@@ -179,9 +181,15 @@ def test_export_builds_bare_repo_history_and_preserves_relative_tree(
     result = kb("export", str(output), "--git-dir", str(bare), "--root", str(archive))
 
     assert result.returncode == 0, result.stderr
+    assert (output / ".kb-export").read_text(encoding="utf-8") == "kb export tree\n"
     assert (output / "knowledge/area/page.md").is_file()
     assert (output / "sources/guide.md").is_file()
     assert (output / "index.md").is_file()
+    assert (
+        (output / "index.md")
+        .read_text(encoding="utf-8")
+        .startswith('---\ntitle: "Knowledge base"\n---\n')
+    )
     assert (
         (output / "knowledge/index.md")
         .read_text(encoding="utf-8")
@@ -207,20 +215,20 @@ def test_export_builds_bare_repo_history_and_preserves_relative_tree(
     assert "The schedule is weekly" in disputed
     assert "Unanswered gap" not in disputed
     assert "> [!warning] Disputed: Backup schedule dispute" in page
-    assert "> - The schedule is weekly — [sources/guide.md#1](../../sources/guide.md#1)" in page
-    assert "> - The schedule is daily — Alex, 2026-11-30" in page
+    assert r"> - The schedule is weekly — [sources\/guide\.md\#1](../../sources/guide.md#1)" in page
+    assert r"> - The schedule is daily — Alex\, 2026\-11\-30" in page
 
     recent = (output / "recent.md").read_text(encoding="utf-8")
-    assert "2026-11-08 — [Merged page](knowledge/area/merged.md) — Merge side content" in recent
+    assert "- 2026-11-08 — Merge side content" in recent
+    assert "  - [Merged page](knowledge/area/merged.md)" in recent
     assert "Add merged page" not in recent
-    assert (
-        "2026-11-02 — [Renamed current title](knowledge/area/renamed.md) — Move the page" in recent
-    )
-    renamed = next(line for line in recent.splitlines() if "Move the page" in line)
-    assert "[Renamed current title](knowledge/area/renamed.md)" in renamed
+    assert "- 2026-11-02 — Move the page" in recent
+    renamed = next(line for line in recent.splitlines() if "Renamed current title" in line)
+    assert renamed == "  - [Renamed current title](knowledge/area/renamed.md)"
     assert "knowledge/area/old.md" not in renamed
-    deleted = next(line for line in recent.splitlines() if "gone.md" in line)
-    assert "[" not in deleted and "Remove obsolete page" in deleted
+    deleted = next(line for line in recent.splitlines() if "gone\\.md" in line)
+    assert deleted == r"  - knowledge\/area\/gone\.md"
+    assert "- 2026-11-03 — Remove obsolete page" in recent
     assert "Record observation only" not in recent
     assert "Update a page with an observation" in recent
 
@@ -270,6 +278,115 @@ def test_nonempty_output_without_force_is_refused_without_writing(tmp_path: Path
     assert result.returncode == 1
     assert "not empty" in result.stderr
     assert list(output.iterdir()) == [sentinel]
+
+
+def test_force_refuses_an_unmarked_directory_without_deleting_files(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "victim"
+    output.mkdir()
+    sentinel = output / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+
+    result = kb(
+        "export",
+        str(output),
+        "--root",
+        str(archive),
+        "--git-dir",
+        str(bare),
+        "--force",
+    )
+
+    assert result.returncode == 1
+    assert "without a valid .kb-export marker" in result.stderr
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("configured_by", ["environment", "config"], ids=["KB_CONTENT", "config"])
+def test_explicit_root_still_protects_the_configured_content_root(
+    tmp_path: Path, kb: Kb, configured_by: str
+) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    configured_root = tmp_path / "configured-content"
+    configured_root.mkdir()
+    sentinel = configured_root / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    environment: dict[str, str | None]
+    if configured_by == "config":
+        kb.config_file.parent.mkdir(parents=True, exist_ok=True)
+        kb.config_file.write_text(f'content = "{configured_root}"\n', encoding="utf-8")
+        environment = {"KB_CONTENT": None}
+    else:
+        environment = {"KB_CONTENT": str(configured_root)}
+
+    result = kb(
+        "export",
+        str(configured_root),
+        "--root",
+        str(archive),
+        "--git-dir",
+        str(bare),
+        "--force",
+        env=environment,
+    )
+
+    assert result.returncode == 1
+    assert "overlaps a protected directory" in result.stderr
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+def test_export_lists_skipped_symlinks_on_stderr(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    observations = archive / "observations" / "archived"
+    observations.mkdir(parents=True)
+    target = observations / "secret.md"
+    target.write_text("Secret observation.\n", encoding="utf-8")
+    link = archive / "knowledge" / "area" / "secret.md"
+    link.symlink_to(target)
+
+    result = kb(
+        "export",
+        str(tmp_path / "site"),
+        "--root",
+        str(archive),
+        "--git-dir",
+        str(bare),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "skipped unsafe symlink: knowledge/area/secret.md" in result.stderr
+    assert not (tmp_path / "site/knowledge/area/secret.md").exists()
+
+
+def test_malformed_conflict_is_listed_without_stopping_export(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    question = archive / "questions" / "open" / "malformed.md"
+    question.write_text(
+        "---\ntitle: Malformed question\nkind: conflict\n"
+        "target: knowledge/area/page.md#same\n"
+        "conflict: |\n  Detail that must not become part of the title\n"
+        "claims: invalid\n---\n\nQuestion body.\n",
+        encoding="utf-8",
+    )
+
+    result = kb(
+        "export",
+        str(tmp_path / "site"),
+        "--root",
+        str(archive),
+        "--git-dir",
+        str(bare),
+    )
+
+    assert result.returncode == 0, result.stderr
+    disputed = (tmp_path / "site/disputed.md").read_text(encoding="utf-8")
+    assert "## Malformed question" in disputed
+    assert "Detail that must not become part of the title" not in disputed
+    assert r"Malformed question: questions\/open\/malformed\.md" in disputed
+    assert "questions/open/malformed.md" in result.stderr
+    assert "> [!warning] Disputed: Malformed question" not in (
+        tmp_path / "site/knowledge/area/page.md"
+    ).read_text(encoding="utf-8")
 
 
 def test_export_command_help_and_usage(kb: Kb) -> None:

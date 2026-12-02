@@ -475,10 +475,14 @@ def _without_legacy_markers(text: str) -> str:
 def strip_legacy_markers(text: str) -> str:
     """Drop parsed legacy section-marker lines outside code fences."""
     document = model.parse("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    code_lines = markdown.code_block_lines(document.lines) | markdown.code_span_lines(
+        document.lines
+    )
     markers = {
         index
         for comment in document.metadata_comments
         if not comment.diagnostics
+        and not any(index in code_lines for index in range(comment.span.start, comment.span.end))
         for index in range(comment.span.start, comment.span.end)
     }
     return "\n".join(line for index, line in enumerate(document.lines) if index not in markers)

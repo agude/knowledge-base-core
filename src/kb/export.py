@@ -2,29 +2,39 @@
 
 import os
 import posixpath
-import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from string import punctuation
 from urllib.parse import quote
 
-from kb import corpus, links, locators, model, question, sections
+from kb import corpus, git, links, locators, model, observation, publish, question, sections
 from kb.errors import KbError
 
 AREAS = ("knowledge", "sources")
 DEPRECATED_FIELDS = frozenset({"ttl", "verified", "sources", "conflict"})
 RECENT_LIMIT = 100
 _LOG_FORMAT = "%x1e%H%x00%cs%x00%s%x00"
+EXPORT_MARKER = ".kb-export"
+EXPORT_MARKER_CONTENT = "kb export tree\n"
 
 
 @dataclass(frozen=True)
 class Change:
-    """One changed Markdown page and the commit that changed it."""
+    """One Markdown page changed by a commit."""
 
     path: str
+    deleted: bool
+
+
+@dataclass(frozen=True)
+class RecentCommit:
+    """One commit and its changed Markdown pages."""
+
     date: str
     subject: str
-    deleted: bool
+    pages: tuple[Change, ...]
 
 
 @dataclass(frozen=True)
@@ -33,11 +43,19 @@ class Conflict:
 
     path: str
     title: str
-    target: str
+    target: str | None
     claims: tuple[question.Claim, ...]
+    malformed: str | None = None
 
 
-def build(destination: Path, root: Path, git_directory: Path | None, *, force: bool) -> None:
+def build(
+    destination: Path,
+    root: Path,
+    git_directory: Path | None,
+    *,
+    force: bool,
+    protected_roots: tuple[Path, ...] = (),
+) -> None:
     """Export curated pages and generated indexes, conflict notices, and recent changes."""
     destination = destination.expanduser()
     content_root = root.resolve()
@@ -48,29 +66,35 @@ def build(destination: Path, root: Path, git_directory: Path | None, *, force: b
     if destination.is_symlink():
         raise KbError(f"kb export: output directory must not be a symlink: {destination}")
     output = destination.resolve()
-    _validate_destination(output, content_root, resolved_git_directory)
-    if output.exists():
-        if not output.is_dir():
-            raise KbError(f"kb export: output path is not a directory: {destination}")
-        if any(output.iterdir()) and not force:
-            raise KbError(f"kb export: output directory is not empty: {destination} (use --force)")
+    _validate_destination(output, content_root, resolved_git_directory, protected_roots)
+    _validate_existing_output(output, force)
 
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="kb-export-", dir=output.parent) as temporary:
             staging = Path(temporary) / "tree"
             staging.mkdir()
-            documents = _copy_content(content_root, staging)
-            conflicts = _read_conflicts(content_root)
+            skipped_paths: list[str] = []
+            documents = _copy_content(content_root, staging, skipped_paths)
+            conflicts = _open_conflicts(content_root, skipped_paths)
+            for conflict in conflicts:
+                if conflict.malformed is not None:
+                    sys.stderr.write(
+                        f"kb export: malformed conflict question {conflict.path}: "
+                        f"{conflict.malformed}\n"
+                    )
             _write_conflict_notices(staging, documents, conflicts)
             _write_indexes(staging, documents)
             changes = _recent_changes(content_root, resolved_git_directory, documents)
             _write_text(staging / "recent.md", _recent_page(changes, documents))
             _write_text(staging / "disputed.md", _disputed_page(conflicts, documents))
-            _replace_output(staging, output, Path(temporary))
+            _write_text(staging / EXPORT_MARKER, EXPORT_MARKER_CONTENT)
+            _replace_output(staging, output, Path(temporary), force=force)
+            for path in sorted(set(skipped_paths)):
+                sys.stderr.write(f"kb export: skipped unsafe symlink: {path}\n")
     except KbError:
         raise
-    except (OSError, RuntimeError, UnicodeError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, UnicodeError, ValueError) as error:
         raise KbError(f"kb export: {error}") from error
 
 
@@ -81,23 +105,32 @@ def _git_directory(root: Path, supplied: Path | None) -> Path:
         if not result.is_dir():
             raise KbError(f"kb export: Git directory is not a directory: {supplied}")
         return result
-    git_directory = _run_git(root, None, ("rev-parse", "--absolute-git-dir")).strip()
+    git_result = git.run(root, "rev-parse", "--absolute-git-dir", optional_locks=False)
+    if git_result.returncode != 0:
+        message = git_result.stderr.strip() or "Git command failed"
+        raise KbError(f"kb export: {message}")
+    git_directory = git_result.stdout.strip()
     if not git_directory:
         raise KbError(f"kb export: cannot find the Git directory for {root}")
     return Path(git_directory).resolve()
 
 
-def _validate_destination(output: Path, root: Path, git_directory: Path) -> None:
+def _validate_destination(
+    output: Path,
+    root: Path,
+    git_directory: Path,
+    protected_roots: tuple[Path, ...] = (),
+    *,
+    home: Path | None = None,
+) -> None:
     """Refuse output paths that can replace or overlap protected directories."""
-    home = Path.home().resolve()
-    if output == Path("/") or output == home:
+    resolved_home = Path.home().resolve() if home is None else home.resolve()
+    if output == Path("/"):
         raise KbError(f"kb export: refusing unsafe output directory: {output}")
-    if _overlaps(output, root):
-        raise KbError(f"kb export: output directory must be outside the content root: {root}")
-    if _overlaps(output, git_directory):
-        raise KbError(
-            f"kb export: output directory must be outside the Git directory: {git_directory}"
-        )
+    for protected in (resolved_home, root, git_directory, *protected_roots):
+        resolved = protected.resolve()
+        if _overlaps(output, resolved):
+            raise KbError(f"kb export: output directory overlaps a protected directory: {resolved}")
 
 
 def _overlaps(left: Path, right: Path) -> bool:
@@ -105,36 +138,41 @@ def _overlaps(left: Path, right: Path) -> bool:
     return left == right or left.is_relative_to(right) or right.is_relative_to(left)
 
 
-def _run_git(root: Path, git_directory: Path | None, arguments: tuple[str, ...]) -> str:
-    """Run Git against its explicit directory, or against the content worktree."""
-    command = ["git"]
-    if git_directory is None:
-        command.extend(("-C", str(root)))
-    else:
-        command.append(f"--git-dir={git_directory}")
-    command.extend(arguments)
+def _validate_existing_output(output: Path, force: bool) -> None:
+    """Require a valid export marker before replacing a non-empty directory."""
+    if not output.exists():
+        return
+    if not output.is_dir():
+        raise KbError(f"kb export: output path is not a directory: {output}")
+    if not any(output.iterdir()):
+        return
+    if not force:
+        raise KbError(f"kb export: output directory is not empty: {output} (use --force)")
+    marker = output / EXPORT_MARKER
     try:
-        result = subprocess.run(
-            command,
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"},
+        has_marker = (
+            not marker.is_symlink()
+            and marker.is_file()
+            and marker.read_bytes() == EXPORT_MARKER_CONTENT.encode("utf-8")
         )
-    except subprocess.CalledProcessError as error:
-        message = error.stderr.strip() or "Git command failed"
-        raise KbError(f"kb export: {message}") from error
-    return result.stdout
+    except OSError:
+        has_marker = False
+    if not has_marker:
+        raise KbError(
+            f"kb export: refusing --force for a non-empty directory without a valid "
+            f"{EXPORT_MARKER} marker: {output}"
+        )
 
 
-def _copy_content(root: Path, output: Path) -> dict[str, model.Document]:
+def _copy_content(
+    root: Path, output: Path, skipped_paths: list[str] | None = None
+) -> dict[str, model.Document]:
     """Copy both curated trees and render Markdown pages through the export transforms."""
     documents: dict[str, model.Document] = {}
     for area in AREAS:
         (output / area).mkdir(parents=True, exist_ok=True)
-        for relative, path in _content_files(root, area):
-            data = _read_file(path, root)
+        for relative, path in _content_files(root, area, skipped_paths):
+            data = _read_file(path, root, AREAS)
             destination = output / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             if relative.endswith(".md"):
@@ -146,33 +184,60 @@ def _copy_content(root: Path, output: Path) -> dict[str, model.Document]:
     return documents
 
 
-def _content_files(root: Path, area: str) -> list[tuple[str, Path]]:
-    """List regular files in an exported area, retaining safe file-symlink names."""
+def _content_files(
+    root: Path,
+    area: str,
+    skipped_paths: list[str] | None = None,
+    *,
+    target_areas: tuple[str, ...] = AREAS,
+) -> list[tuple[str, Path]]:
+    """List files whose symlink targets stay within the permitted content areas."""
     start = root / area
     if not start.is_dir() or start.is_symlink():
+        if start.is_symlink() and skipped_paths is not None:
+            skipped_paths.append(start.relative_to(root).as_posix())
         return []
     found: list[tuple[str, Path]] = []
     for directory, subdirectories, filenames in os.walk(start, followlinks=False):
         current = Path(directory)
-        subdirectories[:] = sorted(
-            name for name in subdirectories if not (current / name).is_symlink()
-        )
+        kept_directories = []
+        for name in sorted(subdirectories):
+            path = current / name
+            if path.is_symlink():
+                if skipped_paths is not None:
+                    skipped_paths.append(path.relative_to(root).as_posix())
+            else:
+                kept_directories.append(name)
+        subdirectories[:] = kept_directories
         for name in sorted(filenames):
             path = current / name
             try:
                 resolved = path.resolve(strict=True)
             except (OSError, RuntimeError):
+                if path.is_symlink() and skipped_paths is not None:
+                    skipped_paths.append(path.relative_to(root).as_posix())
                 continue
-            if not resolved.is_relative_to(root) or not resolved.is_file():
+            if not resolved.is_file() or not _inside_areas(resolved, root, target_areas):
+                if path.is_symlink() and skipped_paths is not None:
+                    skipped_paths.append(path.relative_to(root).as_posix())
                 continue
             found.append((path.relative_to(root).as_posix(), resolved))
     return sorted(found)
 
 
-def _read_file(path: Path, root: Path) -> bytes:
+def _inside_areas(path: Path, root: Path, areas: tuple[str, ...]) -> bool:
+    """Whether a resolved file is within one of the permitted content areas."""
+    return any(path.is_relative_to(root / area) for area in areas)
+
+
+def _read_file(path: Path, root: Path, allowed_areas: tuple[str, ...] | None = None) -> bytes:
     """Read a file target after confirming that it remains inside the content root."""
     resolved = path.resolve(strict=True)
-    if not resolved.is_relative_to(root) or not resolved.is_file():
+    if (
+        not resolved.is_relative_to(root)
+        or not resolved.is_file()
+        or (allowed_areas is not None and not _inside_areas(resolved, root, allowed_areas))
+    ):
         raise OSError(f"file target is outside the content root: {path}")
     return resolved.read_bytes()
 
@@ -192,7 +257,7 @@ def _render_page(path: str, text: str) -> str:
 def _plain_observation_footnotes(document: model.Document, text: str) -> str:
     """Remove inline-code delimiters from observation locators inside footnote definitions."""
     starts = [0]
-    for line in text.splitlines(keepends=True):
+    for line in model.split_raw_lines(text):
         starts.append(starts[-1] + len(line))
     spans = [
         (
@@ -208,21 +273,38 @@ def _plain_observation_footnotes(document: model.Document, text: str) -> str:
     return text
 
 
-def _read_conflicts(root: Path) -> list[Conflict]:
-    """Read open conflict questions in content-path order."""
-    conflicts = []
-    for path, file in _content_files(root, "questions/open"):
-        document = model.parse_front_matter(path, corpus.decode_text(_read_file(file, root)))
+def _open_conflicts(root: Path, skipped_paths: list[str]) -> list[Conflict]:
+    """Read open conflicts through the shared question index and front matter parser."""
+    files = _content_files(
+        root,
+        "questions/open",
+        skipped_paths,
+        target_areas=("questions/open",),
+    )
+    paths = [path for path, _ in files]
+    documents = corpus.Documents(root)
+    for path, file in files:
+        text = corpus.decode_text(_read_file(file, root, ("questions/open",)))
+        documents.parse(path, text)
+
+    disputes = question.disputed_index(root, paths=paths, documents=documents)
+    conflicts: list[Conflict] = []
+    for path in paths:
+        document = documents.read(path)
         if question.kind(document) != "conflict":
             continue
         target = document.scalar("target")
-        if target is None:
-            continue
+        indexed_titles = disputes.get(target or "", ())
+        title = next(
+            (indexed for indexed in indexed_titles if indexed == document.title),
+            locators.display_title(document),
+        )
         try:
             claims = question.read_claims(document)
         except question.InvalidClaims as error:
-            raise KbError(f"kb export: {path}: {error}") from error
-        conflicts.append(Conflict(path, locators.display_title(document), target, claims))
+            conflicts.append(Conflict(path, title, target, (), str(error)))
+            continue
+        conflicts.append(Conflict(path, title, target, claims))
     return sorted(conflicts, key=lambda conflict: conflict.path)
 
 
@@ -234,33 +316,45 @@ def _write_conflict_notices(
     """Insert resolved conflict callouts directly after their target heading lines."""
     notices: dict[tuple[str, int], list[Conflict]] = {}
     for conflict in conflicts:
+        if conflict.malformed is not None or conflict.target is None:
+            continue
         locator = locators.parse_locator(conflict.target)
         document = documents.get(locator.path)
-        if document is None or locator.fragment is None:
+        if document is None:
             continue
-        anchor = locators.heading_anchor(document, locator.fragment)
-        if anchor is None:
-            continue
-        line = next(
-            (line for line, value in locators.heading_anchors(document).items() if value == anchor),
-            None,
-        )
-        if line is not None:
-            notices.setdefault((locator.path, line), []).append(conflict)
+        if locator.fragment in (None, "top", "title"):
+            h1 = next((line for line in document.h1_positions if line >= document.body_start), None)
+            insertion_line = h1 + 1 if h1 is not None else document.body_start
+        else:
+            anchor = locators.heading_anchor(document, locator.fragment)
+            if anchor is None:
+                continue
+            heading_line = next(
+                (
+                    line
+                    for line, value in locators.heading_anchors(document).items()
+                    if value == anchor
+                ),
+                None,
+            )
+            if heading_line is None:
+                continue
+            insertion_line = heading_line + 1
+        notices.setdefault((locator.path, insertion_line), []).append(conflict)
 
-    for (path, heading_line), found in sorted(
+    for (path, insertion_line), found in sorted(
         notices.items(), key=lambda item: (item[0][0], -item[0][1])
     ):
         page = output / path
-        lines = page.read_text(encoding="utf-8").splitlines()
+        lines = model.split_lines(page.read_text(encoding="utf-8"))
         insertion: list[str] = []
         for conflict in found:
             if insertion:
                 insertion.append("")
             insertion.extend(_callout_lines(conflict, path))
-        if heading_line + 1 < len(lines) and lines[heading_line + 1].strip():
+        if insertion_line < len(lines) and lines[insertion_line].strip():
             insertion.append("")
-        lines[heading_line + 1 : heading_line + 1] = insertion
+        lines[insertion_line:insertion_line] = insertion
         _write_text(page, "\n".join(lines).rstrip("\n") + "\n")
         documents[path] = model.parse(path, page.read_text(encoding="utf-8"))
 
@@ -269,7 +363,7 @@ def _callout_lines(conflict: Conflict, page_path: str) -> list[str]:
     """Render one warning callout with the claim sources visible."""
     lines = [f"> [!warning] Disputed: {_plain_text(conflict.title)}"]
     for claim in conflict.claims:
-        text = " ".join(claim.text.splitlines())
+        text = _plain_text(" ".join(model.split_lines(claim.text)))
         source = _claim_source(claim.source, page_path)
         lines.append(f"> - {text} — {source}")
     return lines
@@ -293,20 +387,31 @@ def _disputed_page(conflicts: list[Conflict], documents: dict[str, model.Documen
         if index:
             lines.append("")
         lines.extend((f"## {_plain_text(conflict.title)}", ""))
+        if conflict.malformed is not None:
+            lines.append(
+                f"Malformed question: {_plain_text(conflict.path)} — "
+                f"{_plain_text(conflict.malformed)}"
+            )
+            continue
+        if conflict.target is None:
+            lines.append(f"Question: {_plain_text(conflict.path)}")
+            continue
         locator = locators.parse_locator(conflict.target)
         if _target_resolves(locator, documents):
-            href = _relative_href("disputed.md", locator.path, locator.fragment)
+            href = _relative_href(
+                "disputed.md", locator.path, _resolved_fragment(locator, documents)
+            )
             lines.append(f"Target: [{_plain_text(conflict.target)}]({href})")
         else:
             lines.append(f"Target: {_plain_text(conflict.target)}")
         if conflict.claims:
             lines.append("")
             lines.extend(
-                f"- {' '.join(claim.text.splitlines())} — "
+                f"- {_plain_text(' '.join(model.split_lines(claim.text)))} — "
                 f"{_claim_source(claim.source, 'disputed.md')}"
                 for claim in conflict.claims
             )
-    return "\n".join(lines).rstrip() + "\n"
+    return _generated_page("Disputed", "\n".join(lines).rstrip() + "\n")
 
 
 def _target_resolves(locator: locators.Locator, documents: dict[str, model.Document]) -> bool:
@@ -314,9 +419,21 @@ def _target_resolves(locator: locators.Locator, documents: dict[str, model.Docum
     document = documents.get(locator.path)
     if document is None:
         return False
-    return (
-        locator.fragment is None or locators.heading_anchor(document, locator.fragment) is not None
+    return locator.fragment in (None, "top", "title") or (
+        locators.heading_anchor(document, locator.fragment) is not None
     )
+
+
+def _resolved_fragment(
+    locator: locators.Locator, documents: dict[str, model.Document]
+) -> str | None:
+    """Return a canonical heading anchor for a resolved target, or no fragment for the page top."""
+    if locator.fragment in (None, "top", "title"):
+        return None
+    document = documents.get(locator.path)
+    if document is None:
+        return None
+    return locators.heading_anchor(document, locator.fragment)
 
 
 def _write_indexes(output: Path, documents: dict[str, model.Document]) -> None:
@@ -334,7 +451,8 @@ def _write_indexes(output: Path, documents: dict[str, model.Document]) -> None:
     }
     for area in sorted(area_directories):
         index_path = generated_paths[area]
-        lines = [f"# {_plain_text(PurePosixPath(area).name.title())}", ""]
+        title = PurePosixPath(area).name.title()
+        lines = [f"# {_plain_text(title)}", ""]
         pages = sorted(path for path in page_paths if PurePosixPath(path).parent.as_posix() == area)
         children = sorted(
             child
@@ -352,7 +470,7 @@ def _write_indexes(output: Path, documents: dict[str, model.Document]) -> None:
                 f"- {_markdown_link(PurePosixPath(child).name, index_path, generated_paths[child])}"
                 for child in children
             )
-        _write_text(output / index_path, "\n".join(lines).rstrip() + "\n")
+        _write_text(output / index_path, _generated_page(title, "\n".join(lines).rstrip() + "\n"))
 
     root_lines = ["# Knowledge base", "", "## Areas", ""]
     root_lines.extend(
@@ -360,7 +478,10 @@ def _write_indexes(output: Path, documents: dict[str, model.Document]) -> None:
         for area in AREAS
         if area in generated_paths
     )
-    _write_text(output / "index.md", "\n".join(root_lines).rstrip() + "\n")
+    _write_text(
+        output / "index.md",
+        _generated_page("Knowledge base", "\n".join(root_lines).rstrip() + "\n"),
+    )
 
 
 def _area_index_path(area: str, page_paths: set[str]) -> str:
@@ -401,75 +522,51 @@ def _recent_changes(
     root: Path,
     git_directory: Path,
     documents: dict[str, model.Document],
-) -> list[Change]:
-    """Read first-parent page changes newest-first from Git's name-status log."""
-    output = _run_git(
+) -> list[RecentCommit]:
+    """Read the newest 100 first-parent commits that changed exported Markdown pages."""
+    result = git.run(
         root,
-        git_directory,
-        (
-            "log",
-            "--first-parent",
-            "--diff-merges=first-parent",
-            "--no-decorate",
-            "--no-notes",
-            "--no-show-signature",
-            "--name-status",
-            "-z",
-            f"--format={_LOG_FORMAT}",
-        ),
+        f"--git-dir={git_directory}",
+        "log",
+        "--first-parent",
+        "--no-decorate",
+        "--no-notes",
+        "--no-show-signature",
+        "--name-status",
+        "-z",
+        "--max-count=100",
+        f"--format={_LOG_FORMAT}",
+        "--",
+        ":(top,glob)knowledge/**/*.md",
+        ":(top,glob)sources/**/*.md",
+        optional_locks=False,
     )
-    changes: list[Change] = []
-    for commit in _parse_log(output):
-        pages = sorted({path for _, path in commit.paths if _is_page(path)})
-        for path in pages:
-            deleted = path not in documents
-            changes.append(Change(path, commit.date, commit.subject, deleted))
-    return changes[:RECENT_LIMIT]
+    if result.returncode != 0:
+        message = result.stderr.strip() or "Git command failed"
+        raise KbError(f"kb export: {message}")
 
-
-@dataclass(frozen=True)
-class _Commit:
-    date: str
-    subject: str
-    paths: tuple[tuple[str, str], ...]
-
-
-def _parse_log(output: str) -> list[_Commit]:
-    """Parse Git's NUL-separated name-status records and rename pairs."""
-    commits = []
-    for record in output.split("\x1e")[1:]:
-        fields = record.split("\x00")
-        if len(fields) < 3:
+    commits: list[RecentCommit] = []
+    for record in result.stdout.split("\x1e")[1:]:
+        fields = record.split("\x00", 3)
+        if len(fields) != 4:
             continue
         commit_date, subject = fields[1], fields[2]
-        status_fields = fields[3:]
-        if status_fields:
-            if status_fields[0] == "":
-                status_fields.pop(0)
-            if status_fields:
-                status_fields[0] = status_fields[0].removeprefix("\n")
-            if status_fields and status_fields[-1].endswith("\n"):
-                status_fields[-1] = status_fields[-1][:-1]
-        changes: list[tuple[str, str]] = []
-        index = 0
-        while index < len(status_fields):
-            status = status_fields[index]
-            index += 1
-            if not status:
+        name_status = fields[3].removeprefix("\x00").removeprefix("\n").removesuffix("\n")
+        changes = publish.parse_name_status(name_status) if name_status else []
+        pages: dict[str, Change] = {}
+        for change in changes:
+            if not _is_page(change.path):
                 continue
-            if status[0] in {"R", "C"}:
-                if index + 1 >= len(status_fields):
-                    break
-                index += 1
-                path = status_fields[index]
-                index += 1
-            else:
-                if index >= len(status_fields):
-                    break
-                path = status_fields[index]
-                index += 1
-            changes.append((status, path))
-        commits.append(_Commit(commit_date, subject, tuple(changes)))
+            pages[change.path] = Change(
+                change.path,
+                change.status == "D" or change.path not in documents,
+            )
+        if pages:
+            commits.append(
+                RecentCommit(commit_date, subject, tuple(pages[path] for path in sorted(pages)))
+            )
+        if len(commits) == RECENT_LIMIT:
+            break
     return commits
 
 
@@ -478,28 +575,47 @@ def _is_page(path: str) -> bool:
     return path.endswith(".md") and path.startswith(("knowledge/", "sources/"))
 
 
-def _recent_page(changes: list[Change], documents: dict[str, model.Document]) -> str:
-    """Render up to 100 per-page changes with the commit's date and subject."""
+def _recent_page(changes: list[RecentCommit], documents: dict[str, model.Document]) -> str:
+    """Render up to 100 commits with their changed pages as nested lists."""
     lines = ["# Recent changes", ""]
     if not changes:
         lines.append("No recent page changes.")
-    for change in changes:
-        if change.deleted:
-            title = _plain_text(change.path)
-        else:
-            document = documents.get(change.path)
-            title = (
-                _markdown_link(locators.display_title(document), "recent.md", change.path)
-                if document is not None
-                else _markdown_link(PurePosixPath(change.path).stem, "recent.md", change.path)
-            )
-        lines.append(f"- {change.date} — {title} — {_plain_text(change.subject)}")
-    return "\n".join(lines) + "\n"
+    for commit in changes:
+        lines.append(f"- {commit.date} — {_plain_text(commit.subject)}")
+        lines.extend(f"  - {_recent_page_title(change, documents)}" for change in commit.pages)
+    return _generated_page("Recent changes", "\n".join(lines) + "\n")
+
+
+def _recent_page_title(change: Change, documents: dict[str, model.Document]) -> str:
+    """Render a changed page link, leaving deleted paths unlinked."""
+    if change.deleted:
+        return _plain_text(change.path)
+    document = documents.get(change.path)
+    if document is None:
+        return _markdown_link(PurePosixPath(change.path).stem, "recent.md", change.path)
+    return _markdown_link(locators.display_title(document), "recent.md", change.path)
 
 
 def _plain_text(value: str) -> str:
-    """Escape Markdown label and prose punctuation without changing its visible text."""
-    return value.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("|", "\\|")
+    """Escape generated prose for Markdown and encode characters that can form HTML."""
+    escaped: list[str] = []
+    for character in value:
+        if character == "&":
+            escaped.append("&amp;")
+        elif character == "<":
+            escaped.append("&lt;")
+        elif character == ">":
+            escaped.append("&gt;")
+        elif character in punctuation:
+            escaped.append("\\" + character)
+        else:
+            escaped.append(character)
+    return "".join(escaped)
+
+
+def _generated_page(title: str, body: str) -> str:
+    """Add stable title metadata to a generated Markdown page."""
+    return f'---\ntitle: "{observation.escape(title)}"\n---\n\n{body}'
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -508,8 +624,9 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text.replace("\r\n", "\n").replace("\r", "\n"), encoding="utf-8", newline="\n")
 
 
-def _replace_output(staging: Path, output: Path, temporary: Path) -> None:
+def _replace_output(staging: Path, output: Path, temporary: Path, *, force: bool) -> None:
     """Replace the destination only after the entire export has been built."""
+    _validate_existing_output(output, force)
     if not output.exists():
         staging.rename(output)
         return

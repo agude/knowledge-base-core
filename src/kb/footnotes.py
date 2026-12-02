@@ -234,13 +234,11 @@ def _scan(
         column = bases[line_offset] + match.start() - previous_newline - 1
         if label := match["label"]:
             references.append(Reference(label.casefold(), line, column))
-        elif (code := match["code"]) is not None and "\n" not in code:
+        elif (code := match["code"]) is not None:
             locator = code.replace("\n", " ").strip()
             if locator.startswith("observations/"):
-                previous_newline = newlines[line_offset - 1] if line_offset else -1
-                column = bases[line_offset] + match.start() - previous_newline - 1
                 observations.append(
-                    Observation(locator, line, column, column + len(match[0]), code)
+                    Observation(locator, line, column, column + len(match[0]), locator)
                 )
     return tuple(references), tuple(observations)
 

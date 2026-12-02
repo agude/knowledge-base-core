@@ -1078,8 +1078,9 @@ deprecated `ttl`, `verified`, `sources`, and `conflict` front-matter fields.
 Observation locators in footnotes become plain text. Local links to content
 outside the exported tree become their visible label; links between exported
 pages and links to source records remain links. Non-Markdown files are copied
-byte-for-byte. Internal file symlinks are dereferenced; external file symlinks
-and symlinked directories are skipped.
+byte-for-byte. File symlinks are dereferenced only when their resolved target
+is inside `knowledge/` or `sources/`. Other file symlinks, symlinked
+directories, and dangling symlinks are skipped and listed on stderr.
 
 The root `index.md` links to area indexes. Each directory containing pages gets
 an index; when a real `index.md` already exists, the generated index uses
@@ -1088,18 +1089,21 @@ conflicts get warning callouts after resolvable target headings and are all
 listed in `disputed.md`, including conflicts with stale targets. Gap questions
 are omitted.
 
-`recent.md` lists up to 100 page changes from Git, newest first, using each
-commit's date and subject. Merge commits are compared with their first parent;
-the log follows the first-parent history. Renames use the new path, while
-deleted pages appear as unlinked paths. `--git-dir` reads history from a bare
-repository without running Git against `--root`; this supports exporting a
-plain directory created by `git archive`. Without `--git-dir`, the content
-root must be a Git worktree.
+`recent.md` lists the 100 newest commits that changed exported pages, newest
+first, with each commit's date and subject followed by its changed pages.
+Merge commits are compared with their first parent; the log follows the
+first-parent history. Renames use the new path, while deleted pages appear as
+unlinked paths. `--git-dir` reads history from a bare repository without
+running Git against `--root`; this supports exporting a plain directory
+created by `git archive`. Without `--git-dir`, the content root must be a Git
+worktree.
 
-Output Markdown uses UTF-8 and LF line endings. An existing non-empty `DIR`
-requires `--force`, which replaces it with exactly the new export. The command
-refuses paths that overlap the content root or Git directory, `/`, and the
-home directory.
+Output Markdown uses UTF-8 and LF line endings. Every export writes the fixed
+marker file `DIR/.kb-export`. `--force` replaces a non-empty `DIR` only when
+that marker file has the expected content; otherwise the command refuses.
+The command refuses `DIR` when it equals, is inside, or contains the home
+directory, `--root`, the configured content root (`KB_CONTENT` or config), or
+the Git directory. It also refuses `/`.
 
 ### `kb observe`
 

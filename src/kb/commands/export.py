@@ -30,17 +30,27 @@ def run(words: Sequence[str]) -> int:
         raise SPEC.usage_error()
 
     supplied_root = parsed.values.get("--root")
+    settings_path = config_file(os.environ, sys.platform, Path.home())
+    configured_root = (
+        Path(os.environ["KB_CONTENT"]).expanduser()
+        if os.environ.get("KB_CONTENT")
+        else config.read_content_setting(settings_path)
+    )
     if supplied_root is None:
-        root = config.content_root(
-            os.environ,
-            config_file(os.environ, sys.platform, Path.home()),
-        )
+        root = config.content_root(os.environ, settings_path)
     else:
         root = Path(supplied_root).expanduser()
     git_directory = (
         Path(parsed.values["--git-dir"]).expanduser() if "--git-dir" in parsed.values else None
     )
     destination = Path(parsed.words[0]).expanduser()
-    export.build(destination, root, git_directory, force="--force" in parsed.switches)
+    protected_roots = () if configured_root is None else (configured_root.resolve(),)
+    export.build(
+        destination,
+        root,
+        git_directory,
+        force="--force" in parsed.switches,
+        protected_roots=protected_roots,
+    )
     sys.stdout.write(f"Exported: {destination}\n")
     return 0

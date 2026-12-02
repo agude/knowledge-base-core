@@ -1,10 +1,11 @@
 """Tests for the site export transformations and generated content."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from kb import export, locators, model
+from kb import export, git, locators, model
 from kb.errors import KbError
 from kb.question import Claim
 
@@ -26,8 +27,37 @@ from kb.question import Claim
             "# Page\n\n```md\n<!-- kb-section: sources=example -->\n```\n\n"
             "Inline `<!-- kb-section: ttl=1 -->` stays.\n",
         ),
+        (
+            "# Page\r\n\r\n<!-- kb-section: ttl=5 -->\r\n\r\nText.\r\n",
+            "# Page\n\n\nText.\n",
+        ),
+        (
+            "# Page\n\n- Example\n\n  ```md\n  <!-- kb-section: ttl=5 -->\n  ```\n",
+            "# Page\n\n- Example\n\n  ```md\n  <!-- kb-section: ttl=5 -->\n  ```\n",
+        ),
+        (
+            "# Page\n\n    <!-- kb-section: ttl=5 -->\n",
+            "# Page\n\n    <!-- kb-section: ttl=5 -->\n",
+        ),
+        (
+            "# Page\n\n`example\n<!-- kb-section: ttl=5 -->\nexample`\n",
+            "# Page\n\n`example\n<!-- kb-section: ttl=5 -->\nexample`\n",
+        ),
+        (
+            "# Page\n\n<!-- kb-section: ttl=5 --> trailing\n",
+            "# Page\n\n<!-- kb-section: ttl=5 --> trailing\n",
+        ),
     ],
-    ids=["single-line", "multi-line", "fenced-and-inline-code"],
+    ids=[
+        "single-line",
+        "multi-line",
+        "fenced-and-inline-code",
+        "crlf",
+        "fence-nested-in-list",
+        "indented-code",
+        "multiline-code-span",
+        "malformed-trailing-text",
+    ],
 )
 def test_strips_section_markers_with_the_existing_parser(text: str, expected: str) -> None:
     assert export._render_page("knowledge/example.md", text) == expected
@@ -93,11 +123,64 @@ def test_unlinks_local_targets_outside_the_exported_tree(body: str, expected: st
     assert export._render_page("knowledge/area/page.md", text) == f"# Page\n\n{expected}\n"
 
 
-def test_observation_locators_are_plain_only_inside_footnote_definitions() -> None:
+@pytest.mark.parametrize(
+    "separator",
+    ["\u2028", "\u2029", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85"],
+    ids=[
+        "line-separator",
+        "paragraph-separator",
+        "vertical-tab",
+        "form-feed",
+        "file-separator",
+        "group-separator",
+        "record-separator",
+        "next-line",
+    ],
+)
+def test_export_positions_split_only_on_lf(separator: str, tmp_path: Path) -> None:
+    path = "knowledge/page.md"
+    text = (
+        f"# Main{separator} title\n\n"
+        f"Body{separator} text [outside](../../questions/open/q.md). Claim{separator}.[^one]\n\n"
+        f"## Head{separator}ing\n\n"
+        f"[^one]: See{separator} `observations/archived/missing.md#s`\n"
+    )
+    rendered = export._render_page(path, text)
+    page = tmp_path / path
+    page.parent.mkdir(parents=True)
+    page.write_text(rendered, encoding="utf-8")
+    documents = {path: model.parse(path, rendered)}
+    conflict = export.Conflict("questions/open/q.md", "Question", f"{path}#heading", ())
+
+    export._write_conflict_notices(tmp_path, documents, [conflict])
+    output = page.read_text(encoding="utf-8")
+
+    assert f"Body{separator} text outside. Claim{separator}.[^one]" in output
+    assert f"[^one]: See{separator} observations/archived/missing.md#s" in output
+    assert f"## Head{separator}ing\n> [!warning]" in output
+
+
+@pytest.mark.parametrize(
+    ("definition", "expected"),
+    [
+        (
+            "[^one]: `observations/archived/archived.md#s` (including a still-pending copy).",
+            "[^one]: observations/archived/archived.md#s (including a still-pending copy).",
+        ),
+        (
+            "[^one]: See `\nobservations/archived/missing.md#s`",
+            "[^one]: See observations/archived/missing.md#s",
+        ),
+    ],
+    ids=["single-line-code", "multiline-code"],
+)
+def test_observation_locators_are_plain_only_inside_footnote_definitions(
+    definition: str, expected: str
+) -> None:
     text = (
         "# Page\n\nInline `observations/archived/outside.md#1` stays.\n\n"
         "Claim.[^one] Record.[^two] Alex.[^three]\n\n"
-        "[^one]: `observations/archived/archived.md#s` (including a still-pending copy).\n"
+        f"{definition}\n"
         "[^two]: [record](../../sources/record.md#history).\n"
         "[^three]: Alex, 2026-11-30\n"
     )
@@ -105,7 +188,7 @@ def test_observation_locators_are_plain_only_inside_footnote_definitions() -> No
     output = export._render_page("knowledge/area/page.md", text)
 
     assert "Inline `observations/archived/outside.md#1` stays." in output
-    assert "[^one]: observations/archived/archived.md#s" in output
+    assert expected in output
     assert "[^two]: [record](../../sources/record.md#history)." in output
     assert "[^three]: Alex, 2026-11-30" in output
 
@@ -175,8 +258,8 @@ def test_conflict_callouts_resolve_duplicate_anchors_and_keep_stable_order(
     assert rendered.index("> [!warning] Disputed: Third duplicate question") == (
         third_heading + len("## Same") + 1
     )
-    assert "> - First claim — [sources/record.md#1](../../sources/record.md#1)" in rendered
-    assert "> - Later claim — Alex, 2026-11-30" in rendered
+    assert r"> - First claim — [sources\/record\.md\#1](../../sources/record.md#1)" in rendered
+    assert r"> - Later claim — Alex\, 2026\-11\-30" in rendered
     assert "> [!warning] Disputed: Stale question" not in rendered
     assert rendered.count("> [!warning]") == 4
 
@@ -200,10 +283,123 @@ def test_disputed_page_includes_stale_targets_and_claim_sources() -> None:
 
     result = export._disputed_page(conflicts, {page.path: page})
 
-    assert "Target: knowledge/page.md#removed" in result
-    assert "Target: [knowledge/page.md#existing](knowledge/page.md#existing)" in result
-    assert "- Claim — observations/archived/old.md#1" in result
-    assert "- Fact — [sources/fact.md](sources/fact.md)" in result
+    assert r"Target: knowledge\/page\.md\#removed" in result
+    assert r"Target: [knowledge\/page\.md\#existing](knowledge/page.md#existing)" in result
+    assert r"- Claim — observations\/archived\/old\.md\#1" in result
+    assert r"- Fact — [sources\/fact\.md](sources/fact.md)" in result
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "knowledge/page.md",
+        "knowledge/page.md#top",
+        "knowledge/page.md#title",
+    ],
+    ids=["page-only", "top", "title"],
+)
+def test_page_top_conflicts_resolve_and_call_out_after_the_h1(tmp_path: Path, target: str) -> None:
+    output = tmp_path / "tree"
+    page_path = "knowledge/page.md"
+    page = output / page_path
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        "---\ntitle: Page\n---\n# Page\n\nLead paragraph.\n\n## Details\n",
+        encoding="utf-8",
+    )
+    documents = {page_path: model.parse(page_path, page.read_text(encoding="utf-8"))}
+    conflict = export.Conflict("questions/open/top.md", "Question", target, ())
+
+    export._write_conflict_notices(output, documents, [conflict])
+    disputed = export._disputed_page([conflict], documents)
+    rendered = page.read_text(encoding="utf-8")
+
+    assert "> [!warning] Disputed: Question" in rendered
+    assert rendered.index("> [!warning]") < rendered.index("Lead paragraph.")
+    assert export._target_resolves(locators.parse_locator(target), documents)
+    assert "](knowledge/page.md)" in disputed
+
+
+def test_page_top_conflict_without_h1_goes_before_page_content(tmp_path: Path) -> None:
+    output = tmp_path / "tree"
+    page_path = "knowledge/page.md"
+    page = output / page_path
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntitle: Page\n---\n\nLead paragraph.\n", encoding="utf-8")
+    documents = {page_path: model.parse(page_path, page.read_text(encoding="utf-8"))}
+    conflict = export.Conflict("questions/open/top.md", "Question", page_path, ())
+
+    export._write_conflict_notices(output, documents, [conflict])
+
+    rendered = page.read_text(encoding="utf-8")
+    assert rendered.index("> [!warning]") < rendered.index("Lead paragraph.")
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_href"),
+    [
+        ("knowledge/page.md#1", "knowledge/page.md#section-title"),
+        ("knowledge/page.md#section-title", "knowledge/page.md#section-title"),
+    ],
+    ids=["numbered-fragment", "heading-fragment"],
+)
+def test_disputed_links_use_the_heading_anchor(target: str, expected_href: str) -> None:
+    page = model.parse("knowledge/page.md", "---\ntitle: Page\n---\n# Page\n\n## Section title\n")
+    conflict = export.Conflict("questions/open/q.md", "Dispute", target, ())
+
+    result = export._disputed_page([conflict], {page.path: page})
+
+    assert f"]({expected_href})" in result
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("*emphasis*", r"\*emphasis\*"),
+        ("_emphasis_", r"\_emphasis\_"),
+        ("`code`", r"\`code\`"),
+        ("<tag>", "&lt;tag&gt;"),
+        ("> raw", "&gt; raw"),
+        ("A & B", "A &amp; B"),
+        ("# heading", r"\# heading"),
+        ("[label] | (path)", r"\[label\] \| \(path\)"),
+        (r"back\\slash", r"back\\\\slash"),
+    ],
+    ids=[
+        "asterisks",
+        "underscores",
+        "backticks",
+        "html-tags",
+        "html-blockquote",
+        "ampersand",
+        "hash",
+        "links",
+        "backslash",
+    ],
+)
+def test_generated_prose_escapes_markdown_and_html(value: str, expected: str) -> None:
+    assert export._plain_text(value) == expected
+
+
+def test_generated_pages_have_title_front_matter(tmp_path: Path) -> None:
+    documents = {
+        "knowledge/page.md": model.parse(
+            "knowledge/page.md", '---\ntitle: "*Page*"\n---\n# *Page*\n'
+        )
+    }
+    output = tmp_path / "tree"
+
+    export._write_indexes(output, documents)
+
+    root_index = (output / "index.md").read_text(encoding="utf-8")
+    area_index = (output / "knowledge/index.md").read_text(encoding="utf-8")
+    recent = export._recent_page([], {})
+    disputed = export._disputed_page([], {})
+    assert root_index.startswith('---\ntitle: "Knowledge base"\n---\n')
+    assert area_index.startswith('---\ntitle: "Knowledge"\n---\n')
+    assert recent.startswith('---\ntitle: "Recent changes"\n---\n')
+    assert disputed.startswith('---\ntitle: "Disputed"\n---\n')
+    assert r"[\*Page\*](page.md)" in area_index
 
 
 @pytest.mark.parametrize(
@@ -255,100 +451,294 @@ def test_writes_root_and_area_indexes_with_relative_page_links(tmp_path: Path) -
     assert "[Sources](sources/index.md)" in root_index
     assert "[infra](infra/index.md)" in knowledge_index
     assert "[Infra page](page.md)" in nested_index
+    assert (
+        (output / "knowledge/infra/index.md")
+        .read_text(encoding="utf-8")
+        .startswith('---\ntitle: "Infra"\n---\n')
+    )
     assert (output / "sources/index.md").is_file()
     assert (output / "knowledge/index.md").read_text(encoding="utf-8") == source_index
 
 
-def test_recent_page_uses_current_titles_and_leaves_deleted_pages_unlinked() -> None:
+def test_recent_page_groups_pages_under_the_commit_and_leaves_deleted_paths_unlinked() -> None:
     current = model.parse(
         "knowledge/current.md", "---\ntitle: Current page title\n---\n# Current page title\n"
     )
     changes = [
-        export.Change("knowledge/current.md", "2026-11-30", "Update page", False),
-        export.Change("knowledge/deleted.md", "2026-11-29", "Delete page", True),
+        export.RecentCommit(
+            "2026-11-30",
+            "Update *page* <b>&",
+            (
+                export.Change("knowledge/current.md", False),
+                export.Change("knowledge/deleted.md", True),
+            ),
+        ),
     ]
 
     rendered = export._recent_page(changes, {current.path: current})
 
-    assert "- 2026-11-30 — [Current page title](knowledge/current.md) — Update page" in rendered
-    deleted = next(line for line in rendered.splitlines() if "deleted.md" in line)
-    assert deleted == "- 2026-11-29 — knowledge/deleted.md — Delete page"
+    assert r"- 2026-11-30 — Update \*page\* &lt;b&gt;&amp;" in rendered
+    assert "  - [Current page title](knowledge/current.md)" in rendered
+    deleted = next(line for line in rendered.splitlines() if "deleted\\.md" in line)
+    assert deleted == r"  - knowledge\/deleted\.md"
 
 
-def test_copies_non_markdown_bytes_and_dereferences_internal_file_symlinks(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("target_kind", "is_copied"),
+    [
+        ("knowledge", True),
+        ("sources", True),
+        ("observations", False),
+        ("questions", False),
+        ("outside", False),
+        ("directory", False),
+        ("dangling", False),
+        ("chain", True),
+        ("chain-outside", False),
+    ],
+    ids=[
+        "knowledge-target",
+        "sources-target",
+        "observation-target",
+        "question-target",
+        "outside-target",
+        "directory-link",
+        "dangling-link",
+        "symlink-chain",
+        "symlink-chain-to-observation",
+    ],
+)
+def test_content_symlinks_are_limited_to_exported_areas(
+    tmp_path: Path, target_kind: str, is_copied: bool
 ) -> None:
     root = tmp_path / "content"
-    (root / "knowledge" / "assets").mkdir(parents=True)
+    knowledge = root / "knowledge"
+    sources = root / "sources"
+    assets = knowledge / "assets"
+    assets.mkdir(parents=True)
+    sources.mkdir()
+    (root / "observations" / "archived").mkdir(parents=True)
+    (root / "questions" / "open").mkdir(parents=True)
+    target = {
+        "knowledge": knowledge / "target.md",
+        "sources": sources / "target.md",
+        "observations": root / "observations/archived/target.md",
+        "questions": root / "questions/open/target.md",
+        "outside": tmp_path / "outside.md",
+        "directory": knowledge / "target-directory",
+        "dangling": knowledge / "missing.md",
+        "chain": knowledge / "target.md",
+        "chain-outside": root / "observations/archived/target.md",
+    }[target_kind]
+    if target_kind == "directory":
+        target.mkdir()
+        (target / "nested.md").write_text("Nested page.\n", encoding="utf-8")
+    elif target_kind != "dangling":
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("Target page.\n", encoding="utf-8")
+
+    linked = assets / "linked.md"
+    if target_kind in {"chain", "chain-outside"}:
+        (assets / "chain.md").symlink_to(target)
+        linked.symlink_to(assets / "chain.md")
+    else:
+        linked.symlink_to(target)
+    if target_kind == "directory":
+        directory_link = assets / "linked-directory"
+        directory_link.symlink_to(target, target_is_directory=True)
+        linked.unlink()
+        linked = directory_link
+
+    skipped: list[str] = []
+    output = tmp_path / "tree"
+    documents = export._copy_content(root, output, skipped)
+
+    assert ("knowledge/assets/linked.md" in documents) is is_copied
+    if target_kind == "directory":
+        assert not (output / "knowledge/assets/linked-directory").exists()
+        assert "knowledge/assets/linked-directory" in skipped
+    else:
+        assert ("knowledge/assets/linked.md" in skipped) is (not is_copied)
+        assert (output / "knowledge/assets/linked.md").exists() is is_copied
+
+
+def test_copies_non_markdown_files_byte_for_byte(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    (root / "knowledge").mkdir(parents=True)
     (root / "sources").mkdir()
     payload = b"\x00\xff\x10image bytes\r\n"
-    (root / "knowledge" / "assets" / "image.bin").write_bytes(payload)
-    (root / "knowledge" / "assets" / "page.md").write_text("# Page\n", encoding="utf-8")
-    linked = root / "knowledge" / "assets" / "linked.md"
-    linked.symlink_to(root / "knowledge" / "assets" / "page.md")
-    outside = tmp_path / "outside.bin"
-    outside.write_bytes(b"external")
-    (root / "knowledge" / "assets" / "outside.bin").symlink_to(outside)
+    (root / "knowledge" / "image.bin").write_bytes(payload)
 
-    documents = export._copy_content(root, tmp_path / "tree")
+    export._copy_content(root, tmp_path / "tree")
 
-    assert set(documents) == {
-        "knowledge/assets/linked.md",
-        "knowledge/assets/page.md",
-    }
-    assert (tmp_path / "tree/knowledge/assets/image.bin").read_bytes() == payload
-    assert (tmp_path / "tree/knowledge/assets/linked.md").read_text(encoding="utf-8") == "# Page\n"
-    assert not (tmp_path / "tree/knowledge/assets/outside.bin").exists()
+    assert (tmp_path / "tree/knowledge/image.bin").read_bytes() == payload
 
 
 @pytest.mark.parametrize(
     "destination_kind",
-    ["content-root", "inside-content", "contains-content", "git-directory", "root", "home"],
+    [
+        "slash",
+        "home-equal",
+        "home-inside",
+        "home-contains",
+        "content-equal",
+        "content-inside",
+        "content-contains",
+        "configured-equal",
+        "configured-inside",
+        "configured-contains",
+        "git-equal",
+        "git-inside",
+        "git-contains",
+    ],
 )
 def test_refuses_unsafe_destinations(tmp_path: Path, destination_kind: str) -> None:
-    root = tmp_path / "content"
-    git_directory = tmp_path / "bare.git"
-    root.mkdir()
-    git_directory.mkdir()
+    home = tmp_path / "home-root" / "home"
+    root = tmp_path / "content-container" / "content"
+    configured = tmp_path / "configured-container" / "configured-content"
+    git_directory = tmp_path / "git-container" / "bare.git"
+    for directory in (home, root, configured, git_directory):
+        directory.mkdir(parents=True)
     destinations = {
-        "content-root": root,
-        "inside-content": root / "export",
-        "contains-content": tmp_path,
-        "git-directory": git_directory,
-        "root": Path("/"),
-        "home": Path.home(),
+        "slash": Path("/"),
+        "home-equal": home,
+        "home-inside": home / "export",
+        "home-contains": home.parent,
+        "content-equal": root,
+        "content-inside": root / "export",
+        "content-contains": root.parent,
+        "configured-equal": configured,
+        "configured-inside": configured / "export",
+        "configured-contains": configured.parent,
+        "git-equal": git_directory,
+        "git-inside": git_directory / "export",
+        "git-contains": git_directory.parent,
     }
 
-    with pytest.raises(KbError, match=r"refusing unsafe|outside the content root|outside the Git"):
+    with pytest.raises(KbError, match=r"refusing unsafe|overlaps a protected directory"):
         export._validate_destination(
-            destinations[destination_kind].resolve(), root.resolve(), git_directory.resolve()
+            destinations[destination_kind].resolve(),
+            root.resolve(),
+            git_directory.resolve(),
+            (configured.resolve(),),
+            home=home,
         )
 
 
-def test_parses_recent_changes_with_renames_and_deletions() -> None:
-    log = (
-        "\x1ecommit\x002026-12-01\x00Rename page\x00\x00\nR100\x00"
-        "knowledge/old.md\x00knowledge/new.md\x00"
-        "\x1ecommit2\x002026-11-30\x00Delete page\x00\nD\x00knowledge/gone.md\n"
-    )
+@pytest.mark.parametrize(
+    ("marker", "force", "expected_error"),
+    [
+        (None, False, "not empty"),
+        (None, True, "without a valid"),
+        ("wrong", True, "without a valid"),
+        ("symlink", True, "without a valid"),
+        (export.EXPORT_MARKER_CONTENT, False, "not empty"),
+        (export.EXPORT_MARKER_CONTENT, True, None),
+    ],
+    ids=[
+        "missing-without-force",
+        "missing-with-force",
+        "invalid-marker",
+        "symlink-marker",
+        "valid-without-force",
+        "valid-with-force",
+    ],
+)
+def test_force_requires_the_export_marker(
+    tmp_path: Path, marker: str | None, force: bool, expected_error: str | None
+) -> None:
+    output = tmp_path / "occupied"
+    output.mkdir()
+    (output / "keep.txt").write_text("keep", encoding="utf-8")
+    if marker == "symlink":
+        target = tmp_path / "marker-target"
+        target.write_text(export.EXPORT_MARKER_CONTENT, encoding="utf-8")
+        (output / export.EXPORT_MARKER).symlink_to(target)
+    elif marker is not None:
+        (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
 
-    parsed = export._parse_log(log)
+    if expected_error is None:
+        export._validate_existing_output(output, force)
+    else:
+        with pytest.raises(KbError, match=expected_error):
+            export._validate_existing_output(output, force)
+    assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
 
-    assert parsed[0].paths == (("R100", "knowledge/new.md"),)
-    assert parsed[1].paths == (("D", "knowledge/gone.md"),)
+
+@pytest.mark.parametrize(
+    ("name_status", "expected"),
+    [
+        ("\nM\0knowledge/page.md\0", [("M", "knowledge/page.md", None)]),
+        (
+            "\nR100\0knowledge/old.md\0knowledge/new.md\0",
+            [("R", "knowledge/new.md", "knowledge/old.md")],
+        ),
+        ("\nD\0sources/gone.md\0", [("D", "sources/gone.md", None)]),
+    ],
+    ids=["modified", "renamed", "deleted"],
+)
+def test_recent_change_records_use_the_shared_name_status_parser(
+    name_status: str, expected: list[tuple[str, str, str | None]]
+) -> None:
+    from kb import publish
+
+    parsed = publish.parse_name_status(name_status.removeprefix("\n"))
+
+    assert [(change.status, change.path, change.old_path) for change in parsed] == expected
 
 
-def test_recent_changes_are_limited_to_the_newest_one_hundred(
+def test_recent_changes_group_merge_pages_and_bound_the_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commits = "".join(
+    log = (
+        "\x1emerge\x002026-11-08\x00Merge side content\x00\nA\0knowledge/merged.md\0"
+        "\x1echange\x002026-11-07\x00Update two pages\x00\nM\0knowledge/a.md\0"
+        "M\0knowledge/b.md\0"
+    )
+    recorded: dict[str, object] = {}
+
+    def run(
+        root: Path,
+        *words: str,
+        optional_locks: bool = True,
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        recorded["words"] = words
+        return subprocess.CompletedProcess(words, 0, log, "")
+
+    monkeypatch.setattr(git, "run", run)
+    commits = export._recent_changes(Path("/content"), Path("/git"), {})
+
+    assert [commit.subject for commit in commits] == ["Merge side content", "Update two pages"]
+    assert [page.path for page in commits[0].pages] == ["knowledge/merged.md"]
+    assert [page.path for page in commits[1].pages] == ["knowledge/a.md", "knowledge/b.md"]
+    words = recorded["words"]
+    assert isinstance(words, tuple)
+    assert "--first-parent" in words
+    assert "--diff-merges=first-parent" not in words
+    assert "--max-count=100" in words
+    assert ":(top,glob)knowledge/**/*.md" in words
+    assert ":(top,glob)sources/**/*.md" in words
+
+
+def test_recent_changes_stop_after_one_hundred_page_commits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = "".join(
         f"\x1ecommit{index}\x002026-11-{index % 28 + 1:02}\x00Change {index}\x00"
-        f"\x00\nM\x00knowledge/page-{index}.md\x00"
+        f"\nM\0knowledge/page-{index}.md\0"
         for index in range(101)
     )
-    monkeypatch.setattr(export, "_run_git", lambda root, git_dir, arguments: commits)
-    changes = export._recent_changes(Path("/content"), Path("/git"), {})
 
-    assert len(changes) == 100
-    assert changes[0].path == "knowledge/page-0.md"
-    assert changes[-1].path == "knowledge/page-99.md"
+    monkeypatch.setattr(
+        git,
+        "run",
+        lambda root, *words, optional_locks=True, input_text=None: subprocess.CompletedProcess(
+            words, 0, log, ""
+        ),
+    )
+    commits = export._recent_changes(Path("/content"), Path("/git"), {})
+
+    assert len(commits) == 100
+    assert commits[0].pages[0].path == "knowledge/page-0.md"
+    assert commits[-1].pages[0].path == "knowledge/page-99.md"

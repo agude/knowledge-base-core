@@ -129,7 +129,7 @@ def references(document: Document) -> list[Reference]:
 def strip_links_outside_export(document: Document, text: str) -> str:
     """Replace local links outside the exported areas with their visible label text."""
     line_starts = [0]
-    for line in text.splitlines(keepends=True):
+    for line in model.split_raw_lines(text):
         line_starts.append(line_starts[-1] + len(line))
 
     def offset(location: tuple[int, int]) -> int:
