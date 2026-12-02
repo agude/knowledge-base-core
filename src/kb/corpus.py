@@ -70,10 +70,16 @@ def resolve_path(root: Path, path: str, who: str) -> str | None:
     if len(matches) == 1:
         return matches[0]
     if matches:
-        listing = [f'{who}: "{path}" matches {len(matches)} files:']
-        listing.extend(f"  {relpath}" for relpath in matches)
-        raise KbError("\n".join(listing))
+        raise ambiguous_path_error(path, matches, who)
     return None
+
+
+def ambiguous_path_error(path: str, matches: list[str], who: str) -> KbError:
+    """Build the shared diagnostic for a basename that names several files."""
+    ordered = sorted(matches)
+    listing = [f'{who}: "{path}" matches {len(ordered)} files:']
+    listing.extend(f"  {relpath}" for relpath in ordered)
+    return KbError("\n".join(listing))
 
 
 BOM = "\ufeff"

@@ -141,6 +141,11 @@ and appear only in an unfiltered listing. Existing question files are not
 rewritten. Rows sort by creation date, newest first, then by content-relative
 path; invalid or missing dates sort last.
 
+Context resolution matches `kb gap`: content-relative paths are tried before
+knowledge-relative paths, and a bare filename is matched only within
+`knowledge/` and `sources/`. An explicit existing path outside those areas is
+refused.
+
 ```sh
 kb questions
 kb questions --context infra --limit 10
@@ -198,7 +203,9 @@ heading in a Markdown article under `knowledge/`. Claim sources can name a
 Markdown record under `sources/`, an archived observation path, or `Alex,
 YYYY-MM-DD`. An archived path also resolves through a matching pending
 observation. Optional fragments must resolve within source records and
-observations. For example:
+observations. Target and claim source paths normalize `.` and `..` within their
+area; a path that climbs above its area is refused with a field-specific error.
+For example:
 
 ```sh
 kb gap --title "Backup schedule conflict" \

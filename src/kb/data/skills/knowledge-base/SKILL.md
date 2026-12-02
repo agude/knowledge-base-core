@@ -103,6 +103,9 @@ knowledge article, and repeat `--claim TEXT=SOURCE` at least twice. `kb gap`
 stores the resolved heading slug and validates against the staged snapshot.
 Claim sources can name a record under `sources/`, an archived observation path
 (including a matching still-pending copy), or `Alex, YYYY-MM-DD`.
+`kb questions --context` uses the same path resolution as `kb gap`; bare
+filenames are matched only within `knowledge/` and `sources/`. Target and claim
+source paths normalize `.` and `..` within their area.
 
 ```sh
 kb gap --title "Backup schedule conflict" \

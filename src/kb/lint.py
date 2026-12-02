@@ -90,7 +90,7 @@ def question_findings(
     question_paths = (
         content.markdown_files("questions/open") if paths is None else sorted(set(paths))
     )
-    context_resolver = areas.ContextResolver(content)
+    context_resolver = areas.PathResolver(content)
     cached_documents = {} if documents is None else dict(documents)
     findings: list[Finding] = []
     for path in question_paths:
@@ -109,7 +109,7 @@ def question_findings(
 
 def _question_matches_scope(
     document: Document,
-    context_resolver: areas.ContextResolver,
+    context_resolver: areas.PathResolver,
     content: snapshot.Content,
     scopes: frozenset[str],
 ) -> bool:
@@ -136,12 +136,12 @@ def question_document_findings(
     document: Document,
     *,
     content: snapshot.Content,
-    documents: dict[str, Document] | None = None,
+    resolver: areas.PathResolver | None = None,
 ) -> list[Finding]:
     """Validate one question with the same V6 rules used for snapshots."""
-    cached_documents = {} if documents is None else dict(documents)
-    context_resolver = areas.ContextResolver(content)
-    findings = _question_document_findings(document, content, cached_documents, context_resolver)
+    cached_documents = {document.path: document}
+    path_resolver = areas.PathResolver(content) if resolver is None else resolver
+    findings = _question_document_findings(document, content, cached_documents, path_resolver)
     return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
 
 
@@ -149,7 +149,7 @@ def _question_document_findings(
     document: Document,
     content: snapshot.Content,
     documents: dict[str, Document],
-    context_resolver: areas.ContextResolver,
+    context_resolver: areas.PathResolver,
 ) -> list[Finding]:
     """Check the shared metadata, context, target, and claims of one question."""
     findings = _question_field_findings(document)
@@ -210,7 +210,7 @@ def _question_field_findings(document: Document) -> list[Finding]:
 
 def _question_context_findings(
     document: Document,
-    context_resolver: areas.ContextResolver,
+    context_resolver: areas.PathResolver,
 ) -> list[Finding]:
     """Require a question context to resolve in the selected content snapshot."""
     context = document.scalar("context")

@@ -111,7 +111,7 @@ def _whole_file(
     if relpath.startswith("knowledge/"):
         source_lines: list[int | None] = [None] if document.title else []
         source_lines.extend(section.start for section in document.sections)
-        body = locators.annotate_disputes(document, body, source_lines, disputes, indent=True)
+        body = locators.annotate_disputes(document, body, source_lines, disputes)
         top = locators.cited_disputed_lines(
             document, document.body_start, document.top_end, disputes
         )

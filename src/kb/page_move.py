@@ -201,9 +201,10 @@ def _changed_heading_anchors(before: model.Document, after: model.Document) -> d
 def questions_with_context(root: Path, page: str, who: str) -> list[str]:
     """List open questions whose stored context resolves to the page."""
     matching = []
+    resolver = areas.PathResolver(snapshot.Worktree(root))
     for path, raw in _open_questions(root, who):
         document = model.parse_front_matter(path, corpus.decode_text(raw))
-        if areas.canonical_area(root, document.scalar("context")) == page:
+        if resolver.canonical_area(document.scalar("context")) == page:
             matching.append(path)
     return matching
 
@@ -240,12 +241,13 @@ def question_edits(
     """Update matching contexts, conflict targets, and, for moves, question body links."""
     edits: list[Edit] = []
     content = snapshot.Worktree(root)
+    resolver = areas.PathResolver(content)
     parse = model.parse if rewrite_links else model.parse_front_matter
     for path, raw in _open_questions(root, who):
         text = corpus.decode_text(raw)
         document = parse(path, text)
         updated = _rewrite_links(content, document, text, old, new) if rewrite_links else text
-        if rewrite_context and areas.canonical_area(root, document.scalar("context")) == old:
+        if rewrite_context and resolver.canonical_area(document.scalar("context")) == old:
             updated = model.edit_front_matter(updated, "context", new, quoted=True)
         target_value = document.scalar("target")
         if target_value is not None:

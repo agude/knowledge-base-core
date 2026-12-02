@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import areas
+from kb import areas, snapshot
 from kb.errors import KbError
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "content"
@@ -42,6 +42,26 @@ def test_ambiguous_stored_context_does_not_match_but_supplied_context_errors(roo
     assert areas.canonical_area(root, "backups.md") is None
     with pytest.raises(KbError, match=r'"backups.md" matches 2 files'):
         areas.for_storage(root, "backups.md", "kb gap")
+
+
+def test_out_of_area_context_paths_are_refused(root: Path) -> None:
+    with pytest.raises(KbError, match="context must be under knowledge/ or sources/"):
+        areas.for_storage(root, "observations/pending", "kb gap")
+
+
+def test_archived_pending_fallback_requires_the_archived_area(root: Path) -> None:
+    resolver = areas.PathResolver(snapshot.Worktree(root))
+
+    assert (
+        resolver.canonical_file(
+            "observations/archived/20261024T094659-8d6fecbe.md",
+            allowed_areas=("sources",),
+            default_area="sources",
+            field="claim source",
+            who="gap",
+        )
+        is None
+    )
 
 
 def test_directory_and_markdown_contexts_are_distinct(root: Path) -> None:

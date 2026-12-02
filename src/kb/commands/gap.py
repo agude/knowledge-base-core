@@ -168,7 +168,7 @@ def _record(
 
     def prepare() -> str:
         content = snapshot.read_index(root, lazy=True)
-        resolver = areas.ContextResolver(content)
+        resolver = areas.PathResolver(content)
         canonical_context = resolver.storage_area(context, WHO)
         canonical_target = None if target is None else _canonical_target(resolver, content, target)
         canonical_claims = _canonical_claims(resolver, claims)
@@ -183,7 +183,7 @@ def _record(
             claims=canonical_claims,
         )
         document = model.parse_front_matter(f"{OPEN_QUESTIONS}/new.md", text)
-        findings = lint.question_document_findings(document, content=content)
+        findings = lint.question_document_findings(document, content=content, resolver=resolver)
         errors = [finding.message for finding in findings if finding.severity == "error"]
         if errors:
             raise KbError("\n".join(f"{WHO}: {message}" for message in errors))
@@ -203,22 +203,21 @@ def _record(
     )
 
 
-def _canonical_target(
-    resolver: areas.ContextResolver, content: snapshot.Content, value: str
-) -> str:
+def _canonical_target(resolver: areas.PathResolver, content: snapshot.Content, value: str) -> str:
     """Store a staged article path and convert a numbered target to its heading slug."""
     locator = locators.parse_locator(value)
-    if locator.fragment is None:
-        return value
     try:
         path = resolver.canonical_file(
             locator.path,
             allowed_areas=("knowledge",),
             default_area="knowledge",
+            field="target",
             who=WHO,
         )
         if path is None:
             return value
+        if locator.fragment is None:
+            return path
         document = model.parse(path, corpus.decode_text(content.read_bytes(path)))
     except (OSError, RuntimeError, ValueError):
         return value
@@ -229,7 +228,7 @@ def _canonical_target(
 
 
 def _canonical_claims(
-    resolver: areas.ContextResolver, claims: Sequence[question.Claim]
+    resolver: areas.PathResolver, claims: Sequence[question.Claim]
 ) -> tuple[question.Claim, ...]:
     """Store source paths in their canonical indexed area while preserving locators."""
     canonical: list[question.Claim] = []
@@ -242,6 +241,7 @@ def _canonical_claims(
             locator.path,
             allowed_areas=("sources", "observations/archived"),
             default_area="sources",
+            field="claim source",
             who=WHO,
         )
         if path is None:

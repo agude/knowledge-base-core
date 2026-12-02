@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from kb import areas, args, corpus, evidence, locators, search
+from kb import areas, args, corpus, evidence, locators, search, snapshot
 from kb.args import Spec
 from kb.context import Context, load
 from kb.errors import KbError
@@ -51,11 +51,14 @@ def run(words: Sequence[str]) -> int:
     try:
         context = load(os.environ, sys.platform, Path.home())
         supplied_scope = parsed.values.get("--context")
-        scope = _scope(context.root, supplied_scope)
+        resolver = areas.PathResolver(snapshot.Worktree(context.root))
+        scope = _scope(context.root, supplied_scope, resolver)
         if supplied_scope is not None and scope is None:
             sys.stdout.write("No questions match.\n")
             return 0
-        sys.stdout.write(answer(context, "--all" in parsed.switches, limit, scope))
+        sys.stdout.write(
+            answer(context, "--all" in parsed.switches, limit, scope, resolver=resolver)
+        )
     except KbError as error:
         message = str(error)
         if message.startswith(f"{WHO}:"):
@@ -66,9 +69,16 @@ def run(words: Sequence[str]) -> int:
     return 0
 
 
-def answer(context: Context, include_resolved: bool, limit: int, scope: str | None) -> str:
+def answer(
+    context: Context,
+    include_resolved: bool,
+    limit: int,
+    scope: str | None,
+    *,
+    resolver: areas.PathResolver | None = None,
+) -> str:
     """The formatted listing for all matching questions before the output limit."""
-    rows = _rows(context.root, include_resolved, scope)
+    rows = _rows(context.root, include_resolved, scope, resolver)
     if not rows:
         return "No questions match.\n"
     shown = rows[:limit]
@@ -82,16 +92,22 @@ def answer(context: Context, include_resolved: bool, limit: int, scope: str | No
     return "\n".join(lines) + "\n"
 
 
-def _scope(root: Path, value: str | None) -> str | None:
+def _scope(root: Path, value: str | None, resolver: areas.PathResolver | None = None) -> str | None:
     """Validate a supplied context and resolve it, retaining safe missing areas."""
     if value is None:
         return None
-    areas.for_storage(root, value, WHO)
-    return areas.canonical_area(root, value)
+    path_resolver = areas.PathResolver(snapshot.Worktree(root)) if resolver is None else resolver
+    return path_resolver.storage_area(value, WHO)
 
 
-def _rows(root: Path, include_resolved: bool, scope: str | None) -> list[Row]:
+def _rows(
+    root: Path,
+    include_resolved: bool,
+    scope: str | None,
+    resolver: areas.PathResolver | None = None,
+) -> list[Row]:
     """Read selected question documents once, filter, and sort by date then path."""
+    path_resolver = areas.PathResolver(snapshot.Worktree(root)) if resolver is None else resolver
     directories = (OPEN, RESOLVED) if include_resolved else (OPEN,)
     paths = sorted(
         {path for directory in directories for path in corpus.markdown_files(root, directory)}
@@ -99,7 +115,7 @@ def _rows(root: Path, include_resolved: bool, scope: str | None) -> list[Row]:
     rows = []
     for path in paths:
         document = corpus.read_document(root, path)
-        context_area = areas.canonical_area(root, document.scalar("context"))
+        context_area = path_resolver.canonical_area(document.scalar("context"))
         if scope is not None and not _within(context_area, scope):
             continue
         raw_context = document.scalar("context")

@@ -282,7 +282,8 @@ flags, lint counts warnings by kind. Legacy section markers and front-matter `so
 V6 validates open question contexts and conflict metadata. Conflict targets
 must resolve to heading slugs in `knowledge/`, and claim sources can name
 `sources/` records, archived observation paths (including a matching pending
-copy), or `Alex, YYYY-MM-DD`. With PATH, lint checks only questions whose
+copy), or `Alex, YYYY-MM-DD`. Target and claim source paths normalize `.` and
+`..` within their area. With PATH, lint checks only questions whose
 context or target is under the selected path. The content hook validates
 changed questions against the staged snapshot and reads their named target and
 claim blobs. When a knowledge, source, or observation path is removed, the hook

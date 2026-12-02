@@ -193,10 +193,11 @@ class Document:
         if (start is None) != (end is None):
             raise ValueError("start and end must be supplied together")
         if start is None:
-            assert end is None
             start, end = (
                 (self.body_start, self.top_end) if section is None else (section.start, section.end)
             )
+        elif section is not None:
+            raise ValueError("section and line range cannot be supplied together")
         assert end is not None
         notes = self.footnotes
         body = [

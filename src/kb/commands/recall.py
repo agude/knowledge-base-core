@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kb import areas, args, corpus, evidence, locators, question, search, token_cache
+from kb import areas, args, corpus, evidence, locators, question, search, snapshot, token_cache
 from kb.args import Spec
 from kb.context import Context, load
 from kb.entries import Entry
@@ -462,13 +462,14 @@ def _evidence(
     if not match_context:
         return entries
 
-    scope_area = areas.canonical_area(root, scope)
+    resolver = areas.PathResolver(snapshot.Worktree(root))
+    scope_area = resolver.canonical_area(scope)
     selected: list[Entry] = []
     for entry in entries:
         if not entry.path.startswith("questions/"):
             selected.append(entry)
             continue
-        context_area = areas.canonical_area(root, entry.scalars.get("context"))
+        context_area = resolver.canonical_area(entry.scalars.get("context"))
         if (
             scope_area is not None
             and context_area is not None

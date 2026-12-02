@@ -180,6 +180,136 @@ def test_missing_context_path_is_refused_without_writing(
     assert git(content, "status", "--porcelain") == ""
 
 
+def test_gap_rejects_an_existing_context_outside_the_curated_areas(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Outside area",
+        "--body",
+        "Do not store this context.",
+        "--context",
+        "observations/pending",
+    )
+
+    assert (status, out, err) == (
+        1,
+        "",
+        "gap: context must be under knowledge/ or sources/\n",
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "context_value",
+        "extra_files",
+        "expected_context",
+        "gap_error",
+        "questions_error",
+        "existing_question",
+    ),
+    [
+        pytest.param(
+            "nas.md", (), "knowledge/infra/nas.md", None, None, None, id="unique-basename"
+        ),
+        pytest.param(
+            "shared.md",
+            ("knowledge/rules/shared.md", "sources/shared.md"),
+            None,
+            "matches 2 files",
+            "matches 2 files",
+            None,
+            id="ambiguous-across-areas",
+        ),
+        pytest.param(
+            "20261024T094659-8d6fecbe.md",
+            (),
+            "knowledge/20261024T094659-8d6fecbe.md",
+            "question context does not resolve",
+            None,
+            "knowledge/20261024T094659-8d6fecbe.md",
+            id="basename-outside-curated-areas",
+        ),
+        pytest.param(
+            "README.md",
+            ("README.md",),
+            None,
+            "context must be under",
+            "context must be under",
+            None,
+            id="top-level-file",
+        ),
+        pytest.param("infra", (), "knowledge/infra", None, None, None, id="directory"),
+        pytest.param(
+            "knowledge/infra/nas.md",
+            (),
+            "knowledge/infra/nas.md",
+            None,
+            None,
+            None,
+            id="knowledge-prefix",
+        ),
+        pytest.param(
+            "infra/nas.md", (), "knowledge/infra/nas.md", None, None, None, id="omitted-prefix"
+        ),
+    ],
+)
+def test_gap_and_questions_share_context_resolution(
+    content: Path,
+    capsys: pytest.CaptureFixture[str],
+    context_value: str,
+    extra_files: tuple[str, ...],
+    expected_context: str | None,
+    gap_error: str | None,
+    questions_error: str | None,
+    existing_question: str | None,
+) -> None:
+    for relative in extra_files:
+        path = content / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Context fixture\n\nContext resolver test.\n", encoding="utf-8")
+    if extra_files:
+        git(content, "add", *extra_files)
+    if existing_question is not None:
+        (content / "questions/open/context-basename.md").write_text(
+            f"---\ntitle: Existing context\ncontext: {existing_question}\n---\n\nQuestion body.\n",
+            encoding="utf-8",
+        )
+
+    gap_status, gap_out, gap_err = run_gap(
+        capsys,
+        "--title",
+        "Context resolver table",
+        "--body",
+        "Check this context.",
+        "--context",
+        context_value,
+    )
+    if gap_error is not None:
+        assert gap_status == 1
+        assert gap_out == ""
+        assert gap_error in gap_err
+    else:
+        assert (gap_status, gap_err) == (0, "")
+        assert gap_out.startswith("Wrote: questions/open/")
+
+    questions_status = cli.main(["questions", "--context", context_value])
+    questions_output = capsys.readouterr()
+    if questions_error is not None:
+        assert questions_status == 1
+        assert questions_error in questions_output.err
+    else:
+        assert questions_status == 0
+        if expected_context is None:
+            assert questions_output.out == "No questions match.\n"
+        else:
+            expected_title = (
+                "Existing context" if existing_question is not None else "Context resolver table"
+            )
+            assert f" | {expected_context} | {expected_title}" in questions_output.out
+
+
 @pytest.mark.parametrize(
     ("options", "message"),
     [
@@ -294,6 +424,27 @@ def test_conflict_claims_split_at_the_last_equals_and_numbered_targets_store_slu
             "sources/vendor-guide.md",
             id="dot-source-path",
         ),
+        pytest.param(
+            "knowledge/rules/../infra/nas.md#restart-order",
+            "First=sources/vendor-guide.md#1",
+            "knowledge/infra/nas.md#restart-order",
+            "sources/vendor-guide.md#1",
+            id="target-parent-within-knowledge",
+        ),
+        pytest.param(
+            "knowledge/infra/nas.md#restart-order",
+            "First=sources/x/../vendor-guide.md#1",
+            "knowledge/infra/nas.md#restart-order",
+            "sources/vendor-guide.md#1",
+            id="claim-parent-within-sources",
+        ),
+        pytest.param(
+            "knowledge/infra/nas.md#restart-order",
+            "First=20261024T094659-8d6fecbe.md",
+            "knowledge/infra/nas.md#restart-order",
+            "observations/archived/20261024T094659-8d6fecbe.md",
+            id="pending-observation-basename",
+        ),
     ],
 )
 def test_conflict_paths_store_canonical_index_paths(
@@ -327,6 +478,103 @@ def test_conflict_paths_store_canonical_index_paths(
     document = model.parse_front_matter(path, (content / path).read_text(encoding="utf-8"))
     assert document.scalar("target") == expected_target
     assert question.read_claims(document)[0].source == expected_source
+
+
+def test_ambiguous_claim_basename_lists_the_indexed_candidates(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for directory in ("left", "right"):
+        path = content / "sources" / directory / "shared.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Shared source\n\nEvidence.\n", encoding="utf-8")
+    git(content, "add", "sources/left/shared.md", "sources/right/shared.md")
+
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Ambiguous claim source",
+        "--body",
+        "The sources disagree.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        "knowledge/infra/nas.md#restart-order",
+        "--claim",
+        "First=shared.md",
+        "--claim",
+        "Second=Alex, 2026-11-01",
+    )
+
+    assert status == 1
+    assert out == ""
+    assert 'gap: "shared.md" matches 2 files:' in err
+    assert "  sources/left/shared.md" in err
+    assert "  sources/right/shared.md" in err
+
+
+@pytest.mark.parametrize(
+    ("target", "first_claim", "expected_field", "expected_message"),
+    [
+        pytest.param(
+            "#restart-order",
+            "First=sources/vendor-guide.md",
+            "target",
+            "must not be blank",
+            id="blank-target",
+        ),
+        pytest.param(
+            "knowledge/infra/nas.md#restart-order",
+            "First=#section",
+            "claim source",
+            "must not be blank",
+            id="blank-claim-source",
+        ),
+        pytest.param(
+            "knowledge/../sources/vendor-guide.md#1",
+            "First=sources/vendor-guide.md",
+            "target",
+            "must stay within its area",
+            id="target-traversal-outside-area",
+        ),
+        pytest.param(
+            "knowledge/infra/nas.md#restart-order",
+            "First=sources/../knowledge/nas.md",
+            "claim source",
+            "must stay within its area",
+            id="claim-traversal-outside-area",
+        ),
+    ],
+)
+def test_file_locator_errors_name_their_field(
+    content: Path,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    first_claim: str,
+    expected_field: str,
+    expected_message: str,
+) -> None:
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Bad file locator",
+        "--body",
+        "Do not write this conflict.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        target,
+        "--claim",
+        first_claim,
+        "--claim",
+        "Second=Alex, 2026-11-01",
+    )
+
+    assert (status, out) == (1, "")
+    assert f"gap: {expected_field} {expected_message}\n" == err
 
 
 def test_ambiguous_target_basename_lists_the_indexed_candidates(

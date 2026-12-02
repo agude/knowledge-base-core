@@ -385,6 +385,15 @@ def test_section_lookup_returns_none_for_unknown_keys() -> None:
     assert parse("## A\n").section("9") is None
 
 
+def test_cited_lines_reject_a_section_when_a_line_range_is_supplied() -> None:
+    document = parse("## Section\n\nText.\n")
+    section = document.section("1")
+    assert section is not None
+
+    with pytest.raises(ValueError, match="section and line range"):
+        document.cited_lines(section, start=0, end=1)
+
+
 def test_prose_leaves_out_headings_and_valid_metadata_comments() -> None:
     document = load("knowledge/rules/section-metadata.md")
     section = document.section("1")

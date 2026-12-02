@@ -121,11 +121,9 @@ def annotate_disputes(
     lines: list[str],
     source_lines: list[int | None],
     disputes: Mapping[str, tuple[str, ...]],
-    *,
-    indent: bool = False,
 ) -> list[str]:
     """Insert conflict notices directly after their target headings."""
-    notices = _dispute_notices(document, disputes, indent=indent)
+    notices = _dispute_notices(document, disputes, indent=True)
     annotated: list[str] = []
     for line, source_line in zip(lines, source_lines, strict=True):
         annotated.append(line)
