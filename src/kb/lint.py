@@ -8,7 +8,19 @@ from datetime import date
 from pathlib import Path
 from typing import Self
 
-from kb import areas, corpus, dates, footnotes, locators, markdown, model, names, question, snapshot
+from kb import (
+    areas,
+    corpus,
+    dates,
+    footnotes,
+    locators,
+    markdown,
+    model,
+    names,
+    proposal,
+    question,
+    snapshot,
+)
 from kb.link_index import LinkIndex
 from kb.links import references as references
 from kb.meta import ArticleMeta, Invalid
@@ -101,10 +113,15 @@ def question_findings(
             document, context_resolver, content, related_to
         ):
             continue
-        findings.extend(
-            _question_document_findings(document, content, cached_documents, context_resolver)
+        selected = _question_document_findings(
+            document, content, cached_documents, context_resolver
         )
-    return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
+        findings.extend(
+            selected
+            if question.kind(document) == "proposal"
+            else [replace(finding, message=f"V6: {finding.message}") for finding in selected]
+        )
+    return findings
 
 
 def _question_matches_scope(
@@ -142,6 +159,8 @@ def question_document_findings(
     cached_documents = {document.path: document}
     path_resolver = areas.PathResolver(content) if resolver is None else resolver
     findings = _question_document_findings(document, content, cached_documents, path_resolver)
+    if question.kind(document) == "proposal":
+        return findings
     return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
 
 
@@ -153,20 +172,41 @@ def _question_document_findings(
 ) -> list[Finding]:
     """Check the shared metadata, context, target, and claims of one question."""
     findings = _question_field_findings(document)
-    findings.extend(_question_context_findings(document, context_resolver))
     fields = {field.name for field in document.front_fields}
     kind_value = document.scalar("kind")
     kind = "gap" if "kind" not in fields else (kind_value or "(missing)")
-    if kind not in {"gap", "conflict"}:
+    if kind not in {"gap", "conflict", "proposal"}:
         line = model.front_field_line(document, "kind") or 1
         findings.append(Finding(document.path, line, "error", f"unknown question kind: {kind}"))
         return findings
+    if kind == "proposal":
+        findings.extend(_proposal_target_findings(document, content.root))
+        return findings
+    findings.extend(_question_context_findings(document, context_resolver))
     if kind == "gap":
         findings.extend(_gap_question_findings(document))
         return findings
     findings.extend(_conflict_target_findings(document, content, documents))
     findings.extend(_conflict_claim_findings(document, content, documents))
     return findings
+
+
+def _proposal_target_findings(document: Document, content_root: Path) -> list[Finding]:
+    """Require proposal questions to name a safe destination outside the KB content."""
+    value = document.scalar("target")
+    line = (
+        model.front_field_line(document, "target") or model.front_field_line(document, "kind") or 1
+    )
+    try:
+        proposal.validate_target(value, content_root)
+    except proposal.InvalidTarget as error:
+        message = (
+            "proposal question is missing target"
+            if value is None
+            else f"invalid proposal target: {error}"
+        )
+        return [Finding(document.path, line, "error", message)]
+    return []
 
 
 def _question_document(

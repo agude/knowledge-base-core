@@ -27,7 +27,7 @@ from kb import addressing, chunks, corpus, evidence, git, lock, model, search
 from kb.entries import Entry, PartTokens
 from kb.platform import cache_directory
 
-FORMAT = 4
+FORMAT = 5
 CACHE_FILE = "tokens.pickle"
 LOCK_FILE = "tokens.lock"
 EVIDENCE_DIRECTORIES = (
@@ -38,7 +38,7 @@ EVIDENCE_DIRECTORIES = (
 )
 # The front matter fields that Entry.scalars keeps. Only these are read from it: source and
 # created classify and date an evidence file, and context names its area in recall.
-SCALAR_FIELDS = ("source", "created", "context")
+SCALAR_FIELDS = ("source", "created", "context", "kind")
 
 
 @dataclass(frozen=True)

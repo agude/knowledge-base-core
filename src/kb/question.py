@@ -54,7 +54,7 @@ def disputed_index(
 
 def render(
     title: str,
-    context: str,
+    context: str | None,
     body: str,
     project: str,
     host: str,
@@ -62,18 +62,24 @@ def render(
     *,
     target: str | None = None,
     claims: Sequence[Claim] = (),
+    proposal: bool = False,
 ) -> str:
     """The question bytes, with the supplied context and observe-style attribution."""
     fields = (
         "---\n"
-        f'title: "{observation.escape(title)}"\n'
-        f'context: "{observation.escape(context)}"\n'
-        "source: session\n"
-        f'project: "{observation.escape(project)}"\n'
-        f'host: "{observation.escape(host)}"\n'
-        f"created: {observation.created_text(when)}\n"
+        + f'title: "{observation.escape(title)}"\n'
+        + ("" if context is None else f'context: "{observation.escape(context)}"\n')
+        + "source: session\n"
+        + f'project: "{observation.escape(project)}"\n'
+        + f'host: "{observation.escape(host)}"\n'
+        + f"created: {observation.created_text(when)}\n"
     )
-    if target is not None:
+    if proposal:
+        if target is None or claims:
+            raise ValueError("proposal questions need a target and cannot have claims")
+        fields += "kind: proposal\n"
+        fields += f'target: "{observation.escape(target)}"\n'
+    elif target is not None:
         fields += "kind: conflict\n"
         fields += f'target: "{observation.escape(target)}"\n'
         fields += "claims:\n"
@@ -120,14 +126,16 @@ def read_claims(document: model.Document) -> tuple[Claim, ...]:
 
 def scan_text(
     title: str,
-    context: str,
+    context: str | None,
     body: str,
     *,
     target: str | None = None,
     claims: Sequence[Claim] = (),
 ) -> str:
     """The supplied question fields in the line layout used by the secrets scanner."""
-    fields = [("title", title), ("context", context)]
+    fields = [("title", title)]
+    if context is not None:
+        fields.append(("context", context))
     if target is not None:
         fields.append(("target", target))
         for index, claim in enumerate(claims, start=1):
@@ -138,9 +146,16 @@ def scan_text(
     return f"{text}\n\n{body}\n"
 
 
-def scan_labels(target: str | None, claims: Sequence[Claim]) -> tuple[str, ...]:
+def scan_labels(
+    target: str | None,
+    claims: Sequence[Claim],
+    *,
+    has_context: bool = True,
+) -> tuple[str, ...]:
     """The supplied field labels before the blank line in scan_text."""
-    labels = ["title", "context"]
+    labels = ["title"]
+    if has_context:
+        labels.append("context")
     if target is not None:
         labels.append("target")
         for index in range(1, len(claims) + 1):
@@ -149,15 +164,20 @@ def scan_labels(target: str | None, claims: Sequence[Claim]) -> tuple[str, ...]:
 
 
 def refusal_lines(
-    findings: Sequence[tuple[str, int]], fields: Sequence[str] = ("title", "context")
+    findings: Sequence[tuple[str, int]],
+    fields: Sequence[str] = ("title", "context"),
+    *,
+    command: str = "gap",
 ) -> list[str]:
     """Secret refusal messages that identify a field without printing its contents."""
     return [
         *[
-            f"gap: refused: possible secret ({kind}) {location(line, fields)}"
+            f"{command}: refused: possible secret ({kind}) {location(line, fields)}"
             for kind, line in findings
         ],
-        REMOVE,
+        REMOVE
+        if command == "gap"
+        else f"{command}: remove or redact it, then run kb {command} again",
     ]
 
 
@@ -172,22 +192,22 @@ def location(scan_line: int, fields: Sequence[str] = ("title", "context")) -> st
 
 def render_resolution(
     original: str,
-    resolution: Literal["answered", "obsolete"],
+    resolution: Literal["answered", "obsolete", "applied"],
     answer: str,
     destination: str | None,
     when: date,
 ) -> str:
     """Append resolution metadata and the answer while preserving the original text."""
-    if resolution not in ("answered", "obsolete"):
+    if resolution not in ("answered", "obsolete", "applied"):
         raise ValueError(f"unknown resolution: {resolution}")
     if (resolution == "answered") != (destination is not None):
-        raise ValueError("answered resolutions need a destination; obsolete resolutions do not")
+        raise ValueError("only answered resolutions have a destination")
 
     bom, text = corpus.split_bom(original)
     document = model.parse("question.md", text)
     if not document.front_matter_opened or not document.front_matter_closed:
         raise model.FrontMatterEditError("front matter is missing or unclosed")
-    existing = {"resolved", "resolution", "destination"}
+    existing = {"resolved", "resolution", "destination", "applied"}
     present = sorted({field.name for field in document.front_fields} & existing)
     if present:
         raise model.FrontMatterEditError("resolution fields already exist: " + ", ".join(present))
@@ -197,6 +217,8 @@ def render_resolution(
     rendered = model.edit_front_matter(rendered, "resolution", resolution)
     if destination is not None:
         rendered = model.edit_front_matter(rendered, "destination", destination, quoted=True)
+    elif resolution == "applied":
+        rendered = model.edit_front_matter(rendered, "applied", answer, quoted=True)
 
     ending = _line_ending(rendered)
     trailing = re.search(r"((?:\r\n|\n|\r)+)$", rendered)

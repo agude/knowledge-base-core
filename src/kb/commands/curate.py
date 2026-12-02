@@ -35,6 +35,7 @@ from kb import (
     model,
     observation,
     publish,
+    question,
     remote,
     scratch,
     secrets,
@@ -496,7 +497,10 @@ def _start(
         max_bytes,
         explicit_names if explicit_names else None,
     )
-    open_question_count = len(corpus.markdown_files(root, "questions/open"))
+    open_question_count = sum(
+        question.kind(corpus.read_document(root, path)) != "proposal"
+        for path in corpus.markdown_files(root, "questions/open")
+    )
 
     if not selection.selected:
         sys.stdout.write(

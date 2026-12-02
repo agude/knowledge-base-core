@@ -223,7 +223,7 @@ def test_conflict_claim_symlink_must_resolve_within_sources(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "field",
-    [pytest.param("kind: proposal", id="unknown"), pytest.param("kind:\n  - gap", id="list")],
+    [pytest.param("kind: note", id="unknown"), pytest.param("kind:\n  - gap", id="list")],
 )
 def test_open_question_kind_must_be_gap_or_conflict(tmp_path: Path, field: str) -> None:
     root = tmp_path / "content"
@@ -237,6 +237,54 @@ def test_open_question_kind_must_be_gap_or_conflict(tmp_path: Path, field: str) 
     findings = lint.question_findings(root)
 
     assert any("V6: unknown question kind" in finding.message for finding in findings)
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        pytest.param(None, "proposal question is missing target", id="missing-target"),
+        pytest.param("relative/AGENTS.md", "invalid proposal target", id="bare-relative"),
+        pytest.param("/outside/AGENTS.md", None, id="external-target"),
+    ],
+)
+def test_proposal_lint_validates_target_without_checking_context(
+    tmp_path: Path, target: str | None, expected: str | None
+) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home.md", "# Home\n")
+    fields = "---\ntitle: Proposal\ncontext: /not/a/content/context\nkind: proposal\n"
+    if target is not None:
+        fields += f'target: "{target}"\n'
+    _write(root, "questions/open/proposal.md", fields + "---\n\nChange this file.\n")
+
+    findings = lint.question_findings(root)
+    messages = [finding.message for finding in findings]
+
+    assert not any("context does not resolve" in message for message in messages)
+    if expected is None:
+        assert findings == []
+    else:
+        assert any(expected in message for message in messages)
+        assert not any(message.startswith("V6:") for message in messages)
+
+
+def test_proposal_lint_refuses_targets_in_content_areas(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home.md", "# Home\n")
+    target = root / "knowledge" / "home.md"
+    _write(
+        root,
+        "questions/open/proposal.md",
+        '---\ntitle: Proposal\nkind: proposal\ntarget: "'
+        + str(target)
+        + '"\n---\n\nChange this file.\n',
+    )
+
+    findings = lint.question_findings(root)
+
+    assert [finding.message for finding in findings] == [
+        "invalid proposal target: target resolves under the content repository's content areas"
+    ]
 
 
 @pytest.mark.parametrize(

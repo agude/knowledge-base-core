@@ -27,6 +27,9 @@ def add_question(
     title: str,
     context: str | None,
     created: str | None,
+    *,
+    kind: str | None = None,
+    target: str | None = None,
 ) -> None:
     """Add a small synthetic question to an isolated content tree."""
     fields = [f"title: {title}"]
@@ -34,6 +37,10 @@ def add_question(
         fields.append(f"context: {context}")
     if created is not None:
         fields.append(f"created: {created}")
+    if kind is not None:
+        fields.append(f"kind: {kind}")
+    if target is not None:
+        fields.append(f"target: {target}")
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("---\n" + "\n".join(fields) + "\n---\n\nQuestion body.\n", encoding="utf-8")
@@ -46,6 +53,109 @@ def test_default_listing_uses_open_questions_and_preserves_legacy_context(contex
         "Who owns the backup disk?\n"
         "Read with: kb read <locator>\n"
     )
+
+
+def test_default_listing_counts_but_does_not_list_proposals(context: Context) -> None:
+    add_question(
+        context.root,
+        "questions/open/proposal.md",
+        "Update the project rules",
+        "/invalid/context",
+        "2026-10-20",
+        kind="proposal",
+        target="~/Projects/other:AGENTS.md",
+    )
+    add_question(
+        context.root,
+        "questions/resolved/old-proposal.md",
+        "Resolved proposal",
+        None,
+        "2026-10-01",
+        kind="proposal",
+        target="~/Projects/other:AGENTS.md",
+    )
+
+    default = questions.answer(context, False, 20, None)
+    all_questions = questions.answer(context, True, 20, None)
+    scoped = questions.answer(context, False, 20, "knowledge/infra")
+
+    assert "1 proposal queued (kb questions --kind proposal)" in default
+    assert "proposal.md" not in default
+    assert "1 proposal queued (kb questions --kind proposal)" in all_questions
+    assert "old-proposal.md" not in all_questions
+    assert "1 proposal queued (kb questions --kind proposal)" in scoped
+    assert "proposal.md" not in scoped
+
+
+def test_kind_filters_gap_and_conflict_and_proposals_group_by_target(context: Context) -> None:
+    add_question(
+        context.root,
+        "questions/open/conflict.md",
+        "A conflict",
+        "infra",
+        "2026-10-21",
+        kind="conflict",
+        target="knowledge/infra/nas.md#top",
+    )
+    add_question(
+        context.root,
+        "questions/open/proposal-z-old.md",
+        "Older Z proposal",
+        "/invalid",
+        "2026-10-20",
+        kind="proposal",
+        target="~/Projects/z:AGENTS.md",
+    )
+    add_question(
+        context.root,
+        "questions/open/proposal-z-new.md",
+        "Newer Z proposal",
+        None,
+        "2026-10-21",
+        kind="proposal",
+        target="~/Projects/z:AGENTS.md",
+    )
+    add_question(
+        context.root,
+        "questions/open/proposal-a-b.md",
+        "B proposal",
+        None,
+        "2026-10-21",
+        kind="proposal",
+        target="~/Projects/a:AGENTS.md",
+    )
+    add_question(
+        context.root,
+        "questions/open/proposal-a-a.md",
+        "A proposal",
+        None,
+        "2026-10-21",
+        kind="proposal",
+        target="~/Projects/a:AGENTS.md",
+    )
+
+    gaps = questions.answer(context, False, 20, None, kind_filter="gap")
+    conflicts = questions.answer(context, False, 20, None, kind_filter="conflict")
+    default = questions.answer(context, False, 20, None)
+    proposals = questions.answer(context, False, 20, None, kind_filter="proposal")
+    contextual_proposals = questions.answer(
+        context, False, 20, "knowledge/infra", kind_filter="proposal"
+    )
+
+    assert "Who owns the backup disk?" in gaps
+    assert "conflict.md" not in gaps
+    assert "conflict.md" in conflicts
+    assert "proposal.md" not in conflicts
+    assert "4 proposals queued (kb questions --kind proposal)" in default
+    lines = proposals.splitlines()
+    assert lines[0] == "Proposals: 4; shown: 4; targets: 2"
+    assert lines[1] == "Target: ~/Projects/a:AGENTS.md"
+    assert lines[2].startswith("questions/open/proposal-a-a.md | 2026-10-21 | A proposal")
+    assert lines[3].startswith("questions/open/proposal-a-b.md | 2026-10-21 | B proposal")
+    assert lines[4] == "Target: ~/Projects/z:AGENTS.md"
+    assert lines[5].startswith("questions/open/proposal-z-new.md | 2026-10-21 | Newer Z proposal")
+    assert lines[6].startswith("questions/open/proposal-z-old.md | 2026-10-20 | Older Z proposal")
+    assert contextual_proposals == "No proposals match.\n"
 
 
 def test_resolved_rows_invalid_dates_and_missing_context_sort_correctly(context: Context) -> None:

@@ -178,6 +178,13 @@ def test_start_snapshots_selection_and_reports_open_questions(
     question = root / "questions" / "open" / "question.md"
     question.write_text("---\ntitle: Open question\ncontext: infra\n---\n\nQuestion.\n", newline="")
     _commit_repo(root, "questions/open/question.md")
+    proposal = root / "questions" / "open" / "proposal.md"
+    proposal.write_text(
+        "---\ntitle: Proposed rule\nkind: proposal\ntarget: /tmp/other/AGENTS.md\n"
+        "---\n\nChange the repository guide.\n",
+        newline="",
+    )
+    _commit_repo(root, "questions/open/proposal.md")
     monkeypatch.setattr(
         dates,
         "now",

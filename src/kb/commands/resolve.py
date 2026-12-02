@@ -33,13 +33,16 @@ WHO = "resolve"
 OPEN = "questions/open"
 RESOLVED = "questions/resolved"
 SPEC = Spec(
-    usage="resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]",
-    summary=(
-        "Resolve one open question to an existing knowledge locator, or mark it obsolete. "
-        "Commit the move outside an open curation batch. "
-        "Use --answer - to read the answer from standard input."
+    usage=(
+        "resolve QUESTION [--answer TEXT --destination LOCATOR | --answer TEXT --obsolete | "
+        "--obsolete | --applied TEXT]"
     ),
-    valued=frozenset({"--answer", "--destination"}),
+    summary=(
+        "Resolve a gap or conflict to a knowledge locator, mark a question obsolete, or record "
+        "an applied proposal. Proposals use --applied TEXT or --obsolete. "
+        "Use --answer - or --applied - to read text from standard input."
+    ),
+    valued=frozenset({"--answer", "--destination", "--applied"}),
     switches=frozenset({"--obsolete"}),
 )
 
@@ -61,10 +64,15 @@ def run(words: Sequence[str]) -> int:
     if len(parsed.words) != 1:
         raise SPEC.usage_error()
 
-    answer = _answer(parsed.values)
+    answer = _text_option(parsed.values, "--answer")
+    applied = _text_option(parsed.values, "--applied")
     destination = parsed.values.get("--destination")
     obsolete = "--obsolete" in parsed.switches
-    if (destination is None) != obsolete:
+    if applied is not None and (answer is not None or destination is not None or obsolete):
+        raise KbError(
+            f"{WHO}: --applied cannot be combined with --answer, --destination, or --obsolete"
+        )
+    if applied is None and (destination is None) != obsolete:
         raise KbError(f"{WHO}: exactly one of --destination and --obsolete is required")
     wait = _wait()
 
@@ -77,6 +85,7 @@ def run(words: Sequence[str]) -> int:
             destination,
             obsolete,
             wait,
+            applied,
         )
     except lock.LockBusy as busy:
         raise KbError(
@@ -96,15 +105,15 @@ def run(words: Sequence[str]) -> int:
     return 0
 
 
-def _answer(values: dict[str, str]) -> str:
-    """The required answer, read as UTF-8 stdin when its option value is a dash."""
-    supplied = values.get("--answer")
+def _text_option(values: dict[str, str], option: str) -> str | None:
+    """Read an optional answer or applied note, using stdin for a dash value."""
+    supplied = values.get(option)
     if supplied is None:
-        raise SPEC.usage_error()
+        return None
     try:
         answer = observation.read_text(sys.stdin.buffer.read()) if supplied == "-" else supplied
     except UnicodeDecodeError as error:
-        raise KbError(f"{WHO}: standard input is not UTF-8: {error.reason}") from error
+        raise KbError(f"{WHO}: standard input for {option} is not UTF-8: {error.reason}") from error
     try:
         observation.check_body(answer)
     except observation.InvalidArgument:
@@ -123,10 +132,11 @@ def _wait() -> int:
 def _resolve(
     context: Context,
     question_word: str,
-    answer: str,
+    answer: str | None,
     destination_word: str | None,
     obsolete: bool,
     wait: int,
+    applied: str | None = None,
 ) -> tuple[str, str | None]:
     """Validate, scan, and publish a resolved copy while holding the writer lock."""
     root = context.root
@@ -141,15 +151,37 @@ def _resolve(
         except UnicodeDecodeError as error:
             raise KbError(f"{WHO}: question is not valid UTF-8: {error.reason}") from error
 
-        canonical_destination = (
-            None if obsolete else _destination_locator(root, destination_word or "")
-        )
-        resolution: Literal["answered", "obsolete"] = "obsolete" if obsolete else "answered"
+        document = model.parse_front_matter(source_relpath, original_text)
+        is_proposal = question.kind(document) == "proposal"
+        canonical_destination: str | None = None
+        if is_proposal:
+            if destination_word is not None:
+                raise KbError(f"{WHO}: proposals do not accept --destination")
+            if applied is not None:
+                resolution: Literal["answered", "obsolete", "applied"] = "applied"
+                resolution_text = applied
+            elif obsolete and answer is None:
+                resolution = "obsolete"
+                resolution_text = "Rejected during proposal review."
+            else:
+                raise KbError(
+                    f"{WHO}: proposals use --applied TEXT or --obsolete; --answer is for gaps and conflicts"
+                )
+        else:
+            if applied is not None:
+                raise KbError(f"{WHO}: --applied is only valid for proposals")
+            if answer is None:
+                raise SPEC.usage_error()
+            canonical_destination = (
+                None if obsolete else _destination_locator(root, destination_word or "")
+            )
+            resolution = "obsolete" if obsolete else "answered"
+            resolution_text = answer
         try:
             rendered = question.render_resolution(
                 original_text,
                 resolution,
-                answer,
+                resolution_text,
                 canonical_destination,
                 context.today,
             )
@@ -163,7 +195,7 @@ def _resolve(
 
         scan_directory = scratch.shared_directory(git_directory, WHO)
         found = secrets.findings(
-            scan_directory, question.resolution_scan_text(answer, canonical_destination)
+            scan_directory, question.resolution_scan_text(resolution_text, canonical_destination)
         )
         if found:
             raise KbError("\n".join(question.resolution_refusal_lines(found)))

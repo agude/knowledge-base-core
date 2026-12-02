@@ -201,7 +201,9 @@ def test_context_with_no_matches_and_invalid_arguments(kb: Kb) -> None:
     assert limit.stderr == "Option --limit must be a positive integer\n"
     positional = kb("questions", "backup")
     assert positional.returncode == 1
-    assert positional.stderr == "Usage: kb questions [--context PATH] [--all] [--limit N]\n"
+    assert positional.stderr == (
+        "Usage: kb questions [--context PATH] [--kind gap|conflict|proposal] [--all] [--limit N]\n"
+    )
 
 
 def test_read_only_listing_preserves_content_bytes_and_git_state(git_kb: Kb) -> None:

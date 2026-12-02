@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from kb import areas, args, corpus, evidence, locators, search, snapshot
+from kb import areas, args, corpus, evidence, locators, question, search, snapshot
 from kb.args import Spec
 from kb.context import Context, load
 from kb.errors import KbError
@@ -18,12 +18,13 @@ RESOLVED = "questions/resolved"
 DEFAULT_LIMIT = 20
 READ_WITH = "Read with: kb read <locator>"
 SPEC = Spec(
-    usage="questions [--context PATH] [--all] [--limit N]",
+    usage="questions [--context PATH] [--kind gap|conflict|proposal] [--all] [--limit N]",
     summary=(
         "List open questions, with context and a locator for each. --context includes questions "
-        "about that area and its descendants; --all also includes resolved questions."
+        "about that area and its descendants; --all also includes resolved questions. Proposals "
+        "are counted by default and listed by target with --kind proposal."
     ),
-    valued=frozenset({"--context", "--limit"}),
+    valued=frozenset({"--context", "--kind", "--limit"}),
     switches=frozenset({"--all"}),
 )
 
@@ -48,6 +49,9 @@ def run(words: Sequence[str]) -> int:
     if parsed.words:
         raise SPEC.usage_error()
     limit = args.positive_int(parsed.values.get("--limit", str(DEFAULT_LIMIT)), "--limit")
+    kind_filter = parsed.values.get("--kind")
+    if kind_filter is not None and kind_filter not in {"gap", "conflict", "proposal"}:
+        raise KbError(f"{WHO}: --kind must be gap, conflict, or proposal")
     try:
         context = load(os.environ, sys.platform, Path.home())
         supplied_scope = parsed.values.get("--context")
@@ -57,7 +61,14 @@ def run(words: Sequence[str]) -> int:
             sys.stdout.write("No questions match.\n")
             return 0
         sys.stdout.write(
-            answer(context, "--all" in parsed.switches, limit, scope, resolver=resolver)
+            answer(
+                context,
+                "--all" in parsed.switches,
+                limit,
+                scope,
+                resolver=resolver,
+                kind_filter=kind_filter,
+            )
         )
     except KbError as error:
         message = str(error)
@@ -76,11 +87,19 @@ def answer(
     scope: str | None,
     *,
     resolver: areas.PathResolver | None = None,
+    kind_filter: str | None = None,
 ) -> str:
     """The formatted listing for all matching questions before the output limit."""
-    rows = _rows(context.root, include_resolved, scope, resolver)
+    if kind_filter == "proposal":
+        if scope is not None:
+            return "No proposals match.\n"
+        return _proposal_listing(context.root, limit)
+
+    rows = _rows(context.root, include_resolved, scope, resolver, kind_filter)
+    proposal_count = _proposal_count(context.root) if kind_filter is None else 0
     if not rows:
-        return "No questions match.\n"
+        output = "No questions match.\n"
+        return output + _proposal_count_line(proposal_count)
     shown = rows[:limit]
     lines = [f"Questions: {len(rows)}; shown: {len(shown)}"]
     lines.extend(
@@ -89,6 +108,9 @@ def answer(
         for row in shown
     )
     lines.append(READ_WITH)
+    if proposal_count:
+        lines.append("")
+        lines.append(_proposal_count_text(proposal_count))
     return "\n".join(lines) + "\n"
 
 
@@ -105,6 +127,7 @@ def _rows(
     include_resolved: bool,
     scope: str | None,
     resolver: areas.PathResolver | None = None,
+    kind_filter: str | None = None,
 ) -> list[Row]:
     """Read selected question documents once, filter, and sort by date then path."""
     path_resolver = areas.PathResolver(snapshot.Worktree(root)) if resolver is None else resolver
@@ -115,6 +138,9 @@ def _rows(
     rows = []
     for path in paths:
         document = corpus.read_document(root, path)
+        kind = question.kind(document)
+        if kind == "proposal" or (kind_filter is not None and kind != kind_filter):
+            continue
         context_area = path_resolver.canonical_area(document.scalar("context"))
         if scope is not None and not _within(context_area, scope):
             continue
@@ -131,6 +157,62 @@ def _rows(
             )
         )
     return sorted(rows, key=_sort_key)
+
+
+def _proposal_listing(root: Path, limit: int) -> str:
+    """List open proposals in target order, with each target's questions date-sorted."""
+    grouped: dict[str, list[Row]] = {}
+    for path in corpus.markdown_files(root, OPEN):
+        document = corpus.read_document(root, path)
+        if question.kind(document) != "proposal":
+            continue
+        target = document.scalar("target") or "-"
+        grouped.setdefault(target, []).append(
+            Row(
+                path=path,
+                created=evidence.created_date(document),
+                status="open",
+                context="-",
+                title=search.clip(locators.display_title(document), evidence.TITLE_WIDTH),
+            )
+        )
+    count = sum(len(rows) for rows in grouped.values())
+    if count == 0:
+        return "No proposals queued.\n"
+
+    shown = 0
+    lines = [f"Proposals: {count}; shown: {min(count, limit)}; targets: {len(grouped)}"]
+    for target in sorted(grouped):
+        remaining = limit - shown
+        if remaining <= 0:
+            break
+        rows = sorted(grouped[target], key=_sort_key)[:remaining]
+        lines.append(f"Target: {target}")
+        lines.extend(
+            f"{row.path} | {row.created.isoformat() if row.created else ''} | {row.title}"
+            for row in rows
+        )
+        shown += len(rows)
+    lines.append(READ_WITH)
+    return "\n".join(lines) + "\n"
+
+
+def _proposal_count(root: Path) -> int:
+    """Count open proposals for the default one-line queue notice."""
+    return sum(
+        question.kind(corpus.read_document(root, path)) == "proposal"
+        for path in corpus.markdown_files(root, OPEN)
+    )
+
+
+def _proposal_count_line(count: int) -> str:
+    """An optional final queue line, including its newline when present."""
+    return "" if count == 0 else _proposal_count_text(count) + "\n"
+
+
+def _proposal_count_text(count: int) -> str:
+    noun = "proposal" if count == 1 else "proposals"
+    return f"{count} {noun} queued (kb questions --kind proposal)"
 
 
 def _within(context_area: str | None, scope: str) -> bool:

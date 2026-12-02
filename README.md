@@ -3,7 +3,8 @@
 `kb` lets LLM agent sessions read and search a knowledge base: curated
 articles and source documents, and the observations and questions behind them.
 `recall`, `read`, `map`, `links`, `questions`, and `evidence` are read-only. `kb observe`
-records an observation, `kb gap` records an open question, and `kb sync` can
+records an observation, `kb gap` records an open question, `kb propose` queues
+an external change proposal, and `kb sync` can
 record finished Claude Code, Codex, and Goose transcripts. `kb lint`,
 `kb new`, `kb edit`, `kb mv`, `kb rm`, and `kb resolve` provide curator checks and explicit
 updates.
@@ -26,7 +27,7 @@ kb read LOCATOR...    # read by path, locator, front matter title, or alias
 kb map [PATH]         # list the articles under PATH, with their sections
 kb links ARTICLE [--mentions]  # show links from and to an article
 kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]
-kb questions [--context PATH] [--all] [--limit N]
+kb questions [--context PATH] [--kind gap|conflict|proposal] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
 kb lint --records-since SHA --git-dir BARE [--until SHA]  # check V5 across a Git range
@@ -36,11 +37,13 @@ kb edit {replace,append,insert,move,remove,supersede,meta,extract,merge} ...
 kb record {add,supersede} ...
 kb mv OLD NEW [--title NEW_TITLE]
 kb rm PATH
-kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
+kb resolve QUESTION [--answer TEXT --destination LOCATOR | --answer TEXT --obsolete]
+kb resolve QUESTION [--applied TEXT | --obsolete]  # for proposals
 kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
 kb gap --title TITLE --body TEXT --context PATH \
   [--kind conflict --target ARTICLE#SLUG --claim TEXT=SOURCE ...]
+kb propose --title TITLE --target PATH --body TEXT
 kb sync [--status | --no-push | --dry-run]  # harvest transcripts and sync content
 kb --help             # every command
 ```
@@ -144,10 +147,19 @@ and the matching line's text. Pass the locator before the line number to
 ### `kb questions`
 
 `kb questions` lists open questions by default. `--all` includes resolved
-questions, and `--limit N` selects how many rows to print (default 20). The
-header reports the total number of matches before the limit. Rows show the
-question locator, creation date, status, stored context, and title; use
-`kb read LOCATOR` to inspect the question body.
+gaps and conflicts, and `--limit N` selects how many rows to print (default
+20). `--kind gap` and `--kind conflict` select those question kinds;
+`--kind proposal` lists the open proposal queue. The header reports the total
+number of matches before the limit. Gap and conflict rows show the question
+locator, creation date, status, stored context, and title; use `kb read
+LOCATOR` to inspect the question body.
+
+Proposals are omitted from normal and `--all` listings. When open proposals
+exist, the default listing ends with `N proposals queued (kb questions --kind
+proposal)`. Proposal listings group by target in lexical order. Within each
+target, questions sort newest first, then by content-relative path. `--context`
+filters gaps and conflicts only; it does not include proposals, even with
+`--kind proposal`.
 
 `--context PATH` selects questions whose context is that area or one of its
 descendants. A shorthand such as `infra` is read as `knowledge/infra`. Contexts
@@ -172,7 +184,9 @@ kb questions --context knowledge/projects/shapez2/routing.md --all
 ### `kb evidence`
 
 `kb evidence` searches pending and archived observations, transcripts, and
-open and resolved questions, even when curated knowledge matches. Kinds are
+open and resolved gaps and conflicts, even when curated knowledge matches.
+Proposals stay in their explicit queue and do not appear in `kb evidence` or
+`kb recall`; use `kb questions --kind proposal` to review them. Kinds are
 `observation`, `transcript`, `open-question`, and `resolved-question`;
 `--kind` restricts the search to one. Date bounds use strict `YYYY-MM-DD`
 values and include both endpoints. Files use the valid date portion of
@@ -265,6 +279,51 @@ kb read questions/open/20261027T120000-0123abcd.md  # use the file printed by kb
 On success stdout is `Wrote: questions/open/<file>` and the exit status is 0.
 Usage errors print the usage line. Other failures print nothing to stdout, use
 the `gap:` prefix on stderr, and exit 1.
+
+### `kb propose`
+
+`kb propose` records a queued change proposal as a question with `kind:
+proposal` and `target`, then commits only that file with subject
+`Propose: TITLE`. Use it when an agent recommends a change to a skill,
+`AGENTS.md`, or another repository file outside the content repository. Record
+facts in the KB with `observe` or `gap`; proposals are for changes that need
+Alex's review.
+
+```sh
+kb propose --title "Add the repository review rule" \
+  --target "~/Projects/example:AGENTS.md" \
+  --body "Require a focused review before changing generated files."
+kb propose --title "Update a shared skill" --target /srv/skills/example.md --body -
+kb questions --kind proposal
+```
+
+`--target` accepts an absolute path, a `~/`-relative path, or `REPO:PATH`.
+For the repository-relative form, `REPO` is an absolute or `~/`-relative
+repository root and `PATH` is relative to it. The target need not exist on the
+current host. The stored target keeps its original spelling, including `~`.
+Targets cannot contain `..` components or control characters and cannot
+resolve inside the content repository's `knowledge/`, `sources/`,
+`observations/`, or `questions/` areas. The content repository's root
+`AGENTS.md` is allowed. `--body -` reads UTF-8 text from standard input.
+
+The default `kb questions` listing reports the queue count without showing
+proposal details. `kb questions --kind proposal` groups questions by target.
+Proposals do not appear in `--context`, `kb recall`, or `kb evidence`, and do
+not add `Disputed` annotations. Lint validates proposal targets but does not
+apply V6 context checks to them.
+
+When Alex starts a proposal review run, review each target group, apply accepted
+changes through that target's normal review, and then resolve each proposal:
+
+```sh
+kb resolve questions/open/PROPOSAL.md --applied "Added the rule to AGENTS.md."
+kb resolve questions/open/REJECTED.md --obsolete
+```
+
+`--applied TEXT` records the application outcome; `--obsolete` records a
+rejection. Both move the question to `questions/resolved/` and commit the move
+outside an open curation batch. The rejected proposal's resolution text is
+`Rejected during proposal review.`.
 
 `kb observe` and `kb gap` use the current UTC time for both `created` and the
 filename. Set `KB_NOW` to a timezone-aware ISO timestamp to fix that clock;
@@ -362,9 +421,11 @@ checks names in the staged snapshot.
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`,
 `verified`, or `conflict` field in front matter. The retired front-matter
 `conflict` flag only produces its deprecation warning; it does not add a
-`, conflict` suffix to article headers. V6 validates open question contexts,
-conflict targets, and claim sources. With PATH, `kb lint` checks only questions
-whose context or target is under that path. The content hook validates changed
+`, conflict` suffix to article headers. V6 validates open gap and conflict
+question contexts, conflict targets, and claim sources. Proposals skip V6
+context checks; lint reports a missing, malformed, or content-repository
+target. With PATH, `kb lint` checks only questions whose context or target is
+under that path. The content hook validates changed
 open questions against the staged snapshot and compares only their matching
 HEAD questions; it reads target articles and claim sources on demand. Renaming
 a targeted heading in a knowledge article also validates open questions
@@ -625,8 +686,9 @@ kb resolve QUESTION --answer - --destination LOCATOR
 kb resolve QUESTION --answer TEXT --obsolete
 ```
 
-`QUESTION` must resolve to one file under `questions/open/`. Supply exactly
-one of `--destination` and `--obsolete`. An answered question's destination
+`QUESTION` must resolve to one file under `questions/open/`. For gaps and
+conflicts, supply `--answer TEXT` and exactly one of `--destination` and
+`--obsolete`. An answered question's destination
 must be a locator that `kb read` resolves under `knowledge/`, including a
 valid section fragment. The command stores its canonical content-relative
 locator. `--obsolete` marks a question that no longer needs an answer and does
@@ -634,16 +696,22 @@ not store a destination. `--answer -` reads UTF-8 text from standard input,
 drops a leading byte-order mark, and stores CRLF line endings as LF; the answer
 must contain non-whitespace text.
 
-The resolved copy keeps the open question's filename under
-`questions/resolved/`. It preserves the original text and appends `resolved`
-and `resolution` front matter fields, plus a quoted `destination` field for
-answered questions. It then adds `## Resolution (YYYY-MM-DD)` and the answer.
-The command scans the destination and answer for possible secrets. A refusal
-names the detector and either `at destination` or `at answer line N`, without
-printing the secret.
+For a proposal, use `--applied TEXT` to record an accepted change, or
+`--obsolete` to record a rejection. `--applied -` reads its text from standard
+input. A rejected proposal records `Rejected during proposal review.`.
+
+An answered gap or conflict adds a quoted `destination` field. An applied
+proposal adds a quoted `applied` field and sets `resolution: applied`. The
+resolved copy keeps the open question's filename under `questions/resolved/`.
+It preserves the original text and appends `resolved` and `resolution` front
+matter fields, then adds `## Resolution (YYYY-MM-DD)` and the answer or
+application note. The command scans the destination and resolution text for
+possible secrets. A refusal names the detector and either `at destination` or
+`at answer line N`, without printing the secret.
 
 `kb resolve` refuses a question outside `questions/open/`, an invalid
-destination, or an existing resolved copy. It publishes the resolved file
+destination, a proposal outcome used on a gap or conflict, a gap outcome used
+on a proposal, or an existing resolved copy. It publishes the resolved file
 atomically, then removes the open file. Outside an open batch it commits
 only the question paths, under the shared writer lock. It refuses staged
 changes to either question path. For an answered question, the destination
@@ -790,9 +858,10 @@ $ kb curate next 20261026T120000-8664e45f
 `status` and `next` take no locks and write nothing. `status` reads local Git
 refs to report whether the batch is committed and published; it never contacts
 `origin`. `next` prints the observation, up to three matching curated
-sections, and up to five related open questions. The byte budget limits only the
-observations; these sections and question rows add to the context shown for
-each item.
+sections, and up to five related gap or conflict questions. The byte budget
+limits only the observations; these sections and question rows add to the
+context shown for each item. Proposal questions remain in their queue and do
+not count as open questions here.
 
 For a session transcript, `next` prints a curation view. The stored file is
 unchanged. Each message keeps its text, and the shell blocks of a message and
@@ -1562,7 +1631,7 @@ Open a new window so `PATH` includes `%USERPROFILE%\.local\bin`, then run
 has no Windows wheel for Python 3.15 yet, so uv would build it and that needs
 the Microsoft C++ Build Tools. Python 3.11 through 3.14 install from wheels.
 
-- `kb observe`, `kb gap`, and harvesting commit to the content repository, so
+- `kb observe`, `kb gap`, `kb propose`, and harvesting commit to the content repository, so
   Git needs an identity. A fresh Git for Windows install has none:
 
   ```powershell

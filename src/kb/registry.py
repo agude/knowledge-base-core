@@ -15,6 +15,7 @@ from kb.commands import lint as lint_command
 from kb.commands import map as map_command
 from kb.commands import observe as observe_command
 from kb.commands import page as page_command
+from kb.commands import propose as propose_command
 from kb.commands import questions as questions_command
 from kb.commands import read as read_command
 from kb.commands import recall as recall_command
@@ -57,6 +58,11 @@ COMMANDS: tuple[Command, ...] = (
         name="gap",
         summary="Record one attributed question and commit it.",
         run=gap_command.run,
+    ),
+    Command(
+        name="propose",
+        summary="Queue one change proposal and commit it.",
+        run=propose_command.run,
     ),
     Command(
         name="edit",

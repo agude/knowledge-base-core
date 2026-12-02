@@ -87,6 +87,10 @@ def select(
     unit_classes: list[str] = []
 
     for entry in entries:
+        if entry.path.startswith(("questions/open/", "questions/resolved/")) and (
+            entry.scalars.get("kind") == "proposal"
+        ):
+            continue
         kind = evidence_kind(entry.path, entry.scalars.get("source"))
         if kind_filter is not None and kind != kind_filter:
             continue

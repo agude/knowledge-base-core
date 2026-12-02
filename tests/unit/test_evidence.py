@@ -123,6 +123,38 @@ def cached(tmp_path: Path, files: dict[str, str]) -> tuple[Path, list[Entry]]:
     return root, [loaded[relpath] for relpath in sorted(files)]
 
 
+def test_evidence_search_excludes_open_and_resolved_proposals(tmp_path: Path) -> None:
+    root, entries = cached(
+        tmp_path,
+        {
+            "questions/open/proposal.md": (
+                "---\ntitle: Proposal\nkind: proposal\ncreated: 2026-10-20\n---\n\n"
+                "queueword proposed change.\n"
+            ),
+            "questions/open/gap.md": (
+                "---\ntitle: Gap\ncreated: 2026-10-20\n---\n\nqueueword missing fact.\n"
+            ),
+            "questions/resolved/proposal.md": (
+                "---\ntitle: Resolved proposal\nkind: proposal\ncreated: 2026-10-20\n---\n\n"
+                "queueword applied change.\n"
+            ),
+        },
+    )
+    documents = corpus.Documents(root)
+
+    items = evidence.select(
+        entries,
+        search.query_terms(["queueword"]),
+        None,
+        None,
+        None,
+        10,
+        documents.read,
+    )
+
+    assert [item.path for item in items] == ["questions/open/gap.md"]
+
+
 def test_transcript_source_is_overridden_by_question_storage_kind() -> None:
     document = parse(
         "questions/open/gap.md",
