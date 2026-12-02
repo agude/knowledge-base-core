@@ -17,7 +17,7 @@ RefusalLines = Callable[[Sequence[tuple[str, int]]], list[str]]
 def publish_and_commit(
     root: Path,
     directory: str,
-    text: str,
+    text: str | Callable[[], str],
     scan_text: str,
     when: datetime,
     subject: str,
@@ -36,10 +36,11 @@ def publish_and_commit(
         if found:
             raise KbError("\n".join(refusal_lines(found)))
 
+        record = text() if callable(text) else text
         # The scanned record becomes the published file through a hard link, so it takes
         # the umask's mode rather than the scan file's owner-only mode.
         temporary = scratch.create_file(
-            scratch_directory, "record-", ".md", text.encode("utf-8"), mode=0o666
+            scratch_directory, "record-", ".md", record.encode("utf-8"), mode=0o666
         )
         try:
             name = _publish(root, directory, temporary, when, command)

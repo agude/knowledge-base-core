@@ -45,6 +45,8 @@ class Selection:
     heading: str
     lines: tuple[str, ...]
     section: Section | None
+    start: int | None = None
+    end: int | None = None
 
 
 def parse_locator(text: str) -> Locator:
@@ -97,6 +99,17 @@ def section_slugs(document: Document) -> dict[str, str]:
         for section in document.sections
         if section.start in anchors
     }
+
+
+def heading_anchor(document: Document, fragment: str) -> str | None:
+    """Return the heading slug named by a slug or numbered section locator."""
+    anchors = heading_anchors(document)
+    if fragment in anchors.values():
+        return fragment
+    selection = select(document, fragment)
+    if selection is None or selection.section is None:
+        return None
+    return anchors.get(selection.section.start)
 
 
 def heading_anchors(document: Document) -> dict[int, str]:
@@ -153,7 +166,13 @@ def select(document: Document, fragment: str) -> Selection | None:
         title = document.title
         return None if title is None else Selection(title, (title,), None)
     if fragment == "top":
-        return Selection(document.h1 or document.title or "", document.top_lines(), None)
+        return Selection(
+            document.h1 or document.title or "",
+            document.top_lines(),
+            None,
+            document.body_start,
+            document.top_end,
+        )
     section = document.section(fragment)
     if section is None and document.path.startswith("observations/") and fragment:
         slug = lower_heading(fragment)
@@ -163,7 +182,9 @@ def select(document: Document, fragment: str) -> Selection | None:
         )
     if section is None:
         return None
-    return Selection(section.heading, document.section_lines(section), section)
+    return Selection(
+        section.heading, document.section_lines(section), section, section.start, section.end
+    )
 
 
 def select_heading_slug(document: Document, fragment: str) -> Selection | None:
@@ -178,9 +199,11 @@ def select_heading_slug(document: Document, fragment: str) -> Selection | None:
     level, heading = parsed
     section = next((item for item in document.sections if item.start == start), None)
     if section is not None:
-        return Selection(heading, document.section_lines(section), section)
+        return Selection(
+            heading, document.section_lines(section), section, section.start, section.end
+        )
     if level == 1:
-        return Selection(heading, document.top_lines(), None)
+        return Selection(heading, document.top_lines(), None, document.body_start, document.top_end)
 
     end = len(document.lines)
     for line in sorted(document.heading_lines):
@@ -195,7 +218,7 @@ def select_heading_slug(document: Document, fragment: str) -> Selection | None:
         lines.pop(0)
     while lines and not lines[-1].strip():
         lines.pop()
-    return Selection(heading, tuple(lines), None)
+    return Selection(heading, tuple(lines), None, start, end)
 
 
 def header(locator: str, heading: str, status: str | None) -> str:
@@ -227,7 +250,11 @@ def article_header(document: Document, locator: str, heading: str, section: Sect
             if value_text:
                 status += f" | {field} {value_text}"
         status += supersession(document)
-    if section is not None or locator.endswith("#top"):
+    fragment = locator.partition("#")[2]
+    h1_slug = (
+        heading_anchors(document).get(document.h1_positions[0]) if document.h1_positions else None
+    )
+    if section is not None or fragment == "top" or (fragment != "title" and fragment == h1_slug):
         oldest = document.oldest_as_of(section)
         if oldest is not None:
             status += f" | as of {oldest.isoformat()}"

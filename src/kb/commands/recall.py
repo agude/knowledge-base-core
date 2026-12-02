@@ -119,7 +119,7 @@ def select(
         shown = {item.path for item in uncurated}
         found = session_rows(context, words, scope, documents, SESSION_ROWS + len(shown), loaded)
         rows = [row for row in found if row.path not in shown][:SESSION_ROWS]
-    disputes = _disputes_for_scope(context.root, scope, loaded, documents)
+    disputes = _disputes(context.root, documents)
     return Selection(results, follow, uncurated, rows, [], disputes)
 
 
@@ -198,8 +198,7 @@ def matching_sections(
 ) -> list[str]:
     """The formatted, ranked curated sections that recall would show for a query."""
     documents = corpus.Documents(context.root)
-    loaded = _loaded(context.root, documents, words, (OPEN_QUESTIONS,))
-    disputes = _disputes_for_scope(context.root, scope, loaded, documents)
+    disputes = _disputes(context.root, documents)
     return [
         section_block(context.root, document, candidate, disputes)
         for document, candidate in _ranked(context.root, words, scope)[:limit]
@@ -310,44 +309,12 @@ def _cited_disputed_lines(
     start, end = (
         (document.body_start, document.top_end) if section is None else (section.start, section.end)
     )
-    notes = document.footnotes
-    body = [
-        (index, line)
-        for index, line in enumerate(document.lines[start:end], start)
-        if index not in notes.definition_lines
-    ]
-    while body and not body[0][1].strip(" \t"):
-        body.pop(0)
-    while body and not body[-1][1].strip(" \t"):
-        body.pop()
-    anchors = locators.heading_anchors(document)
-    lines: list[str] = []
-    for index, line in body:
-        lines.append(line)
-        slug = anchors.get(index)
-        if slug is not None:
-            lines.extend(
-                f"Disputed: {title}" for title in disputes.get(f"{document.path}#{slug}", ())
-            )
-    definitions = notes.cited_lines(document.lines, start, end)
-    if definitions:
-        lines.extend(("", *definitions))
-    return lines
+    return question.cited_disputed_lines(document, start, end, disputes)
 
 
-def _disputes_for_scope(
-    root: Path,
-    scope: str | None,
-    loaded: Mapping[str, Entry],
-    documents: corpus.Documents,
-) -> Mapping[str, tuple[str, ...]]:
-    """Index conflicts among open questions eligible for the current recall scope."""
-    entries = _evidence(root, scope, (OPEN_QUESTIONS,), loaded)
-    return question.disputed_index(
-        root,
-        paths=[entry.path for entry in entries],
-        documents=documents,
-    )
+def _disputes(root: Path, documents: corpus.Documents) -> Mapping[str, tuple[str, ...]]:
+    """Index all open conflicts; the displayed sections already constrain the scope."""
+    return question.disputed_index(root, documents=documents)
 
 
 def _loaded(

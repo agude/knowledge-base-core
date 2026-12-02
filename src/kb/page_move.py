@@ -41,6 +41,7 @@ def move(
     linking_pages = {link.source.locator.path for link in index.inbound(old)}
     page_edits = []
     note = None
+    h1_target_mappings: dict[str, str] = {}
     for path in sorted(linking_pages | {old}):
         original = articles.page_path(root, path, "mv")
         article = articles.read(root, path, "mv")
@@ -49,6 +50,16 @@ def move(
         text = _rewrite_links(content, document, article.text, old, new)
         if moved and title is not None and title != document.title:
             text, note = _rename(text, document, title)
+            if document.h1_positions:
+                old_anchor = locators.heading_anchors(document).get(document.h1_positions[0])
+                renamed_document = model.parse(new, text)
+                new_anchor = (
+                    locators.heading_anchors(renamed_document).get(renamed_document.h1_positions[0])
+                    if renamed_document.h1_positions
+                    else None
+                )
+                if old_anchor is not None and new_anchor is not None:
+                    h1_target_mappings[old_anchor] = new_anchor
         if moved or text != article.text:
             page_edits.append(
                 Edit(original, target if moved else original, (article.bom + text).encode())
@@ -62,7 +73,14 @@ def move(
         "mv",
         removed=old,
         created=new,
-        questions=question_edits(root, old, new, "mv", rewrite_links=True),
+        questions=question_edits(
+            root,
+            old,
+            new,
+            "mv",
+            rewrite_links=True,
+            h1_target_mappings=h1_target_mappings,
+        ),
     )
     return note
 
@@ -185,6 +203,24 @@ def questions_with_context(root: Path, page: str, who: str) -> list[str]:
     return matching
 
 
+def questions_with_target(root: Path, page: str, who: str) -> list[str]:
+    """List open conflict questions with targets in the page being removed."""
+    matching = []
+    content = snapshot.Worktree(root)
+    for path, raw in _open_questions(root, who):
+        document = model.parse_front_matter(path, corpus.decode_text(raw))
+        target = document.scalar("target")
+        if target is None:
+            continue
+        try:
+            resolved = content.resolve(locators.parse_locator(target).path)
+        except (ValueError, RuntimeError):
+            continue
+        if resolved == page:
+            matching.append(path)
+    return matching
+
+
 def question_edits(
     root: Path,
     old: str,
@@ -194,6 +230,7 @@ def question_edits(
     rewrite_links: bool = False,
     rewrite_context: bool = True,
     target_mappings: Mapping[str, Mapping[str, str]] | None = None,
+    h1_target_mappings: Mapping[str, str] | None = None,
 ) -> list[Edit]:
     """Update matching contexts, conflict targets, and, for moves, question body links."""
     edits: list[Edit] = []
@@ -216,8 +253,9 @@ def question_edits(
             if mapped is not None:
                 updated = model.edit_front_matter(updated, "target", mapped, quoted=True)
             elif target_mappings is None and locator.path == old and locator.fragment is not None:
+                fragment = (h1_target_mappings or {}).get(locator.fragment, locator.fragment)
                 updated = model.edit_front_matter(
-                    updated, "target", f"{new}#{locator.fragment}", quoted=True
+                    updated, "target", f"{new}#{fragment}", quoted=True
                 )
         if updated != text:
             try:

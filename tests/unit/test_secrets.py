@@ -117,6 +117,26 @@ def test_the_scan_file_is_written_in_the_directory_it_is_given(
     assert seen[0].endswith(".md")
 
 
+def test_supplied_text_scans_once_in_private_git_scratch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_directory = tmp_path / ".git"
+    git_directory.mkdir()
+    seen: list[Path] = []
+
+    def record(filename: str) -> Iterator[object]:
+        seen.append(Path(filename))
+        return iter(())
+
+    monkeypatch.setattr(scan, "scan_file", record)
+
+    assert secrets.supplied_findings(git_directory, "gap", SECRET_LINE) == []
+
+    assert len(seen) == 1
+    assert seen[0].parent == git_directory / "kb-tmp"
+    assert list(seen[0].parent.iterdir()) == []
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX umask behavior")
 def test_the_scan_file_is_owner_only_with_a_group_readable_umask(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

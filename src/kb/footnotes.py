@@ -4,14 +4,52 @@ import re
 from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from markdown_it.tree import SyntaxTreeNode
 
+from kb import dates
 from kb.markdown import INLINE_HIDDEN, block_tokens
 
 _LABEL = r"\[\^(?P<label>[^\s\[\]\\]+)\]"
 LABEL = re.compile(_LABEL)
 _INLINE = re.compile(INLINE_HIDDEN + "|" + _LABEL, re.DOTALL)
+_PERSONAL_DATE = re.compile(r"Alex, (\d{4}-\d{2}-\d{2})")
+
+
+class ContentPaths(Protocol):
+    """The content snapshot operations needed to resolve an observation source."""
+
+    def resolve(self, path: str) -> str: ...
+    def is_file(self, path: str) -> bool: ...
+
+
+def is_personal_date(value: str) -> bool:
+    """Whether a citation names a valid date supplied by Alex."""
+    match = _PERSONAL_DATE.fullmatch(value)
+    return match is not None and dates.parse_date(match[1]) is not None
+
+
+def resolve_observation_path(content: ContentPaths, path: str) -> str | None:
+    """Resolve an archived observation path, including a still-pending copy."""
+    if not path.startswith("observations/archived/") or not path.endswith(".md"):
+        return None
+    try:
+        resolved = content.resolve(path)
+    except (ValueError, RuntimeError):
+        return None
+    if not resolved.startswith("observations/"):
+        return None
+    if content.is_file(resolved):
+        return resolved
+    pending = "observations/pending/" + path.removeprefix("observations/archived/")
+    try:
+        fallback = content.resolve(pending)
+    except (ValueError, RuntimeError):
+        return None
+    if fallback.startswith("observations/") and content.is_file(fallback):
+        return fallback
+    return resolved
 
 
 @dataclass(frozen=True)

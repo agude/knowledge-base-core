@@ -7,13 +7,14 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from kb import cli, lock, observation, secrets, write
+from kb import cli, dates, lock, model, observation, question, secrets, write
 from kb.commands import gap, sync
 
 from . import git_fakes
@@ -173,7 +174,9 @@ def test_missing_context_path_is_refused_without_writing(
     )
 
     assert (status, out) == (1, "")
-    assert err == "gap: context does not resolve under knowledge/ or sources/\n"
+    assert err == (
+        "gap: V6: question context does not resolve: knowledge/future/area; use knowledge\n"
+    )
     assert open_questions(content) == before
     assert git(content, "status", "--porcelain") == ""
 
@@ -228,6 +231,135 @@ def test_conflict_options_are_checked_before_writing(
     assert (status, out, err) == (1, "", f"gap: {message}\n")
     assert open_questions(content) == before
     assert git(content, "status", "--porcelain") == ""
+
+
+def test_conflict_claims_split_at_the_last_equals_and_numbered_targets_store_slugs(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "NAS owner conflict",
+        "--body",
+        "The records disagree.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        "knowledge/infra/nas.md#1",
+        "--claim",
+        "The version is A=B=sources/vendor-guide.md#1",
+        "--claim",
+        "The version is C=Alex, 2026-11-01",
+    )
+
+    assert (status, err) == (0, "")
+    path = out.removeprefix("Wrote: ").strip()
+    document = model.parse_front_matter(path, (content / path).read_text(encoding="utf-8"))
+    assert document.scalar("target") == "knowledge/infra/nas.md#restart-order"
+    assert question.read_claims(document) == (
+        question.Claim("The version is A=B", "sources/vendor-guide.md#1"),
+        question.Claim("The version is C", "Alex, 2026-11-01"),
+    )
+
+
+def test_gap_validates_conflict_targets_against_the_index_snapshot(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    article = content / "knowledge/infra/nas.md"
+    committed = article.read_text(encoding="utf-8")
+    staged = committed.replace("## Restart order", "## Staged heading\n\n### Staged child")
+    article.write_text(staged, encoding="utf-8")
+    git(content, "add", "knowledge/infra/nas.md")
+    article.write_text(
+        committed.replace("## Restart order", "## Worktree heading"), encoding="utf-8"
+    )
+
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Staged heading conflict",
+        "--body",
+        "Use the staged heading.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        "knowledge/infra/nas.md#1.1",
+        "--claim",
+        "First=sources/vendor-guide.md",
+        "--claim",
+        "Second=Alex, 2026-11-01",
+    )
+
+    assert (status, err) == (0, "")
+    path = out.removeprefix("Wrote: ").strip()
+    assert 'target: "knowledge/infra/nas.md#staged-child"' in (content / path).read_text(
+        encoding="utf-8"
+    )
+    assert git(content, "diff", "--cached", "--name-only").strip() == "knowledge/infra/nas.md"
+
+
+def test_identical_claims_are_refused_before_writing(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Duplicate claims",
+        "--body",
+        "Repeated.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        "knowledge/infra/nas.md#1",
+        "--claim",
+        "Same=sources/vendor-guide.md",
+        "--claim",
+        "Same=sources/vendor-guide.md",
+    )
+
+    assert (status, out, err) == (
+        1,
+        "",
+        "gap: claims must not repeat the same text and source\n",
+    )
+
+
+def test_gap_scans_supplied_text_once_in_private_git_scratch(
+    content: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = secrets.findings
+    directories: list[Path] = []
+
+    def track(directory: Path, text: str) -> list[tuple[str, int]]:
+        directories.append(directory)
+        return original(directory, text)
+
+    monkeypatch.setattr(secrets, "findings", track)
+
+    status, _, err = run_gap(
+        capsys, "--title", "One scan", "--body", "Ordinary text.", "--context", "infra"
+    )
+
+    assert (status, err) == (0, "")
+    assert directories == [content / ".git" / "kb-tmp"]
+    assert list(directories[0].iterdir()) == []
+
+
+def test_record_requires_an_explicit_timestamp(content: Path) -> None:
+    before = open_questions(content)
+    record = cast(Callable[..., object], gap._record)
+    with pytest.raises(TypeError, match="missing 1 required keyword-only argument: 'when'"):
+        record(content, "Timestamp required", "infra", "Body", 0)
+
+    assert open_questions(content) == before
 
 
 def test_non_git_content_root_is_reported_with_the_gap_prefix(
@@ -499,7 +631,14 @@ def test_interruption_removes_only_the_new_question_and_releases_locks(
 
     fake.wrap(interrupt_git)
     with pytest.raises(KeyboardInterrupt):
-        gap._record(content, "Interrupted", "knowledge/future", "Keep the old question.", 0)
+        gap._record(
+            content,
+            "Interrupted",
+            "infra",
+            "Keep the old question.",
+            0,
+            when=dates.now({"KB_NOW": "2026-10-26T12:00:00Z"}),
+        )
 
     assert open_questions(content) == before
     assert git(content, "status", "--porcelain") == "A  questions/open/existing.md\n"

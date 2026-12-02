@@ -120,6 +120,37 @@ def test_scope_limits_results_to_a_file_or_directory(context: Context) -> None:
     assert "knowledge/infra/syncthing.md#2" in directory
 
 
+def test_scope_keeps_conflicts_whose_question_context_is_outside_scope(
+    context: Context,
+) -> None:
+    article = "knowledge/infra/cobalt-router.md"
+    write_document(
+        context.root,
+        article,
+        "---\ntitle: Cobalt router\nupdated: 2026-10-20\n---\n\n"
+        "# Cobalt router\n\n## Owner\n\nThe cobalt router owner is unresolved.\n",
+    )
+    write_document(
+        context.root,
+        "knowledge/other/index.md",
+        "---\ntitle: Other\nupdated: 2026-10-20\n---\n\n# Other\n",
+    )
+    write_document(
+        context.root,
+        "questions/open/cobalt-owner.md",
+        "---\ntitle: Cobalt owner conflict\ncontext: knowledge/other\n"
+        "kind: conflict\ntarget: knowledge/infra/cobalt-router.md#owner\n---\n\n"
+        "The question belongs to another area.\n",
+    )
+
+    text = recall.answer(
+        context, ["cobalt", "router", "owner"], 3, "knowledge/infra", sessions=False
+    )
+
+    assert "Disputed: Cobalt owner conflict" in text
+    assert "cobalt-owner.md" not in text
+
+
 def test_batched_locator_ranking_matches_independent_recall_queries(context: Context) -> None:
     queries = (["nas", "restart", "order"], ["firmware", "update"], ["backup", "disk"])
 

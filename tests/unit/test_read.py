@@ -1,11 +1,12 @@
 """Tests for kb read: rendering each kind of locator, and the command's output and errors."""
 
 import shutil
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 
+from kb import question
 from kb.commands import read
 from kb.context import Context
 from kb.errors import KbError
@@ -135,3 +136,69 @@ def test_run_prints_earlier_output_before_a_failing_locator(
     out = capsys.readouterr().out
     assert out.startswith("knowledge/infra/nas.md#2 | Power loss")
     assert out.endswith("After a power loss, check the disks before starting Plex.\n")
+
+
+def test_h2_read_shows_disputes_on_its_h3_subsections(context: Context) -> None:
+    article_path = "knowledge/disputes.md"
+    article = context.root / article_path
+    article.write_text(
+        "---\ntitle: Disputes\nupdated: 2026-10-20\n---\n\n"
+        "# Disputes\n\n## Network\n\nGeneral status.\n\n"
+        "### Router owner\n\nThe owner is unsettled.\n",
+        encoding="utf-8",
+    )
+    conflict = context.root / "questions/open/router-owner.md"
+    conflict.write_text(
+        question.render(
+            "Router owner",
+            "knowledge/infra",
+            "The sources disagree.",
+            "/work",
+            "host",
+            datetime(2026, 10, 26, 12, tzinfo=UTC),
+            target=f"{article_path}#router-owner",
+            claims=(
+                question.Claim("First", "sources/vendor-guide.md"),
+                question.Claim("Second", "Alex, 2026-10-20"),
+            ),
+        ),
+        encoding="utf-8",
+    )
+
+    text = read.render(context, f"{article_path}#1")
+    whole_file = read.render(context, article_path)
+
+    assert "### Router owner\nDisputed: Router owner\n" in text
+    assert "    Disputed: Router owner" in whole_file
+
+
+def test_h1_slug_read_keeps_as_of_header_and_its_cited_footnote(context: Context) -> None:
+    path = "knowledge/date-page.md"
+    (context.root / path).write_text(
+        "---\ntitle: Date page\nupdated: 2026-10-20\n---\n\n"
+        "# Date page\n\nThe value was true as of 2026-10-19.[^used]\n\n"
+        "[^used]: Alex, 2026-10-20\n\n[^unused]: Alex, 2026-10-21\n",
+        encoding="utf-8",
+    )
+
+    text = read.render(context, f"{path}#date-page")
+
+    assert text.splitlines()[0].endswith("as of 2026-10-19")
+    assert "[^used]: Alex, 2026-10-20" in text
+    assert "[^unused]: Alex, 2026-10-21" not in text
+
+
+def test_h4_slug_read_includes_only_the_footnotes_cited_in_its_range(context: Context) -> None:
+    path = "knowledge/h4-page.md"
+    (context.root / path).write_text(
+        "---\ntitle: H4 page\nupdated: 2026-10-20\n---\n\n"
+        "# H4 page\n\n## Details\n\n#### Fine detail\n\n"
+        "The detail is documented.[^used]\n\n## After\n\nOther prose.\n\n"
+        "[^used]: Alex, 2026-10-20\n\n[^unused]: Alex, 2026-10-21\n",
+        encoding="utf-8",
+    )
+
+    text = read.render(context, f"{path}#fine-detail")
+
+    assert "[^used]: Alex, 2026-10-20" in text
+    assert "[^unused]: Alex, 2026-10-21" not in text

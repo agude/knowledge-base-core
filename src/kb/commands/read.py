@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from kb import args, corpus, locators, model, names, question
+from kb import args, corpus, locators, names, question
 from kb.args import Spec
 from kb.context import Context, load
 from kb.errors import KbError
@@ -56,27 +56,9 @@ def render(context: Context, word: str) -> str:
     name = f"{relpath}#{locator.fragment}"
     heading = selection.heading or locators.display_title(document)
     head = _header(document, name, heading, selection.section)
-    lines = selection.lines
-    if (
-        corpus.is_curated(relpath)
-        and locator.fragment != "title"
-        and (selection.section is not None or locator.fragment == "top")
-    ):
-        lines = document.cited_lines(selection.section)
-    disputed_slug = _selection_slug(document, locator.fragment, selection)
-    disputed = [f"Disputed: {title}" for title in disputes.get(f"{relpath}#{disputed_slug}", ())]
-    selected = list(lines)
-    if disputed:
-        heading_line = next(
-            (
-                index
-                for index, line in enumerate(selected)
-                if (parsed := model.heading(line)) is not None and parsed[1] == heading
-            ),
-            None,
-        )
-        marker = 0 if heading_line is None else heading_line + 1
-        selected[marker:marker] = disputed
+    selected = list(selection.lines)
+    if corpus.is_curated(relpath) and selection.start is not None and selection.end is not None:
+        selected = question.cited_disputed_lines(document, selection.start, selection.end, disputes)
     return locators.block(head, selected)
 
 
@@ -125,55 +107,20 @@ def _whole_file(
 ) -> str:
     head = _header(document, relpath, locators.display_title(document), None)
     body = locators.outline(document)
-    top = list(document.cited_lines(None) if corpus.is_curated(relpath) else document.top_lines())
+    top = list(document.top_lines())
     if relpath.startswith("knowledge/"):
-        anchors = locators.heading_anchors(document)
-        for section in document.sections:
-            slug = anchors.get(section.start)
-            if slug is None:
-                continue
-            disputed = disputes.get(f"{relpath}#{slug}", ())
-            if not disputed:
-                continue
-            marker = next(
-                index
-                for index, line in enumerate(body)
-                if line.rstrip().endswith(f"{relpath}#{section.key} | {section.heading}")
-            )
-            indent = "    " if section.level == 3 else "  "
-            body[marker + 1 : marker + 1] = [f"{indent}Disputed: {title}" for title in disputed]
-        if document.h1_positions:
-            h1_position = document.h1_positions[0]
-            slug = anchors.get(h1_position)
-            if slug is not None:
-                disputed = disputes.get(f"{relpath}#{slug}", ())
-                if disputed:
-                    h1 = model.heading(document.lines[h1_position])
-                    heading_line = next(
-                        (
-                            index
-                            for index, line in enumerate(top)
-                            if (parsed := model.heading(line)) is not None
-                            and h1 is not None
-                            and parsed[1] == h1[1]
-                        ),
-                        None,
-                    )
-                    marker = 0 if heading_line is None else heading_line + 1
-                    top[marker:marker] = [f"Disputed: {title}" for title in disputed]
+        source_lines: list[int | None] = [None] if document.title else []
+        source_lines.extend(section.start for section in document.sections)
+        body = question.annotate_disputes(document, body, source_lines, disputes)
+        top = question.cited_disputed_lines(
+            document, document.body_start, document.top_end, disputes
+        )
+    elif corpus.is_curated(relpath):
+        top = list(document.cited_lines(None))
     if body and top:
         body.append("")
     body.extend(top)
     return locators.block(head, body)
-
-
-def _selection_slug(document: Document, fragment: str, selection: locators.Selection) -> str:
-    """The heading slug represented by a read locator or its selected section."""
-    if selection.section is not None:
-        return locators.section_slugs(document).get(selection.section.key, fragment)
-    if fragment == "top" and document.h1_positions:
-        return locators.heading_anchors(document).get(document.h1_positions[0], "")
-    return fragment
 
 
 def _header(

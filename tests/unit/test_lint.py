@@ -227,6 +227,8 @@ def test_conflict_question_requires_at_least_two_claims(tmp_path: Path) -> None:
     [
         pytest.param("sources/evidence.md#1", True, id="source-section"),
         pytest.param("observations/archived/owner.md", True, id="archived-observation"),
+        pytest.param("observations/archived/pending-owner.md#1", True, id="archived-pending-copy"),
+        pytest.param("Alex, 2026-11-01", True, id="personal-date"),
         pytest.param("sources/missing.md", False, id="missing-record"),
         pytest.param("observations/pending/owner.md", False, id="pending-observation"),
         pytest.param("sources/evidence.md#missing", False, id="missing-source-fragment"),
@@ -237,6 +239,12 @@ def test_conflict_claim_sources_must_resolve(tmp_path: Path, source: str, valid:
     _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
     _write(root, "sources/evidence.md", "# Evidence\n\n## Detail\n\nPrimary source.\n")
     _write(root, "observations/archived/owner.md", "# Archived observation\n\nOwner B.\n")
+    if source.startswith("observations/archived/pending-owner.md"):
+        _write(
+            root,
+            "observations/pending/pending-owner.md",
+            "# Pending observation\n\n## Detail\n\nOwner C.\n",
+        )
     _write(
         root,
         "questions/open/conflict.md",
@@ -249,6 +257,97 @@ def test_conflict_claim_sources_must_resolve(tmp_path: Path, source: str, valid:
         assert findings == []
     else:
         assert any("claim source" in finding.message for finding in findings)
+
+
+def test_invalid_claim_yaml_names_the_required_json_form_without_a_claim_count_error(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
+    _write(root, "sources/evidence.md", "# Evidence\n")
+    _write(
+        root,
+        "questions/open/conflict.md",
+        "---\ntitle: Conflict\ncontext: knowledge/home\nkind: conflict\n"
+        "target: knowledge/home/x.md#status\nclaims:\n"
+        "  - text: One\n    source: sources/evidence.md\n"
+        "  - text: Two\n    source: sources/evidence.md\n---\n\nWhy?\n",
+    )
+
+    messages = [finding.message for finding in lint.question_findings(root)]
+
+    assert any("one JSON object per line" in message for message in messages)
+    assert not any("needs at least two claims" in message for message in messages)
+
+
+def test_identical_claims_are_rejected_by_v6(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n\n## Status\n")
+    _write(root, "sources/evidence.md", "# Evidence\n")
+    claim = question.Claim("First", "sources/evidence.md")
+    _write(
+        root,
+        "questions/open/conflict.md",
+        question.render(
+            "Conflict",
+            "knowledge/home",
+            "Why?",
+            "/work",
+            "host",
+            datetime(2026, 10, 26, 12, tzinfo=UTC),
+            target="knowledge/home/x.md#status",
+            claims=(claim, claim),
+        ),
+    )
+
+    findings = lint.question_findings(root)
+
+    assert any("identical duplicate claims" in finding.message for finding in findings)
+
+
+def test_missing_context_suggests_the_nearest_existing_area(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n")
+    _write(
+        root,
+        "questions/open/missing.md",
+        "---\ntitle: Missing\ncontext: knowledge/home/not-yet.md\n---\n\nWhy?\n",
+    )
+
+    findings = lint.question_findings(root)
+
+    assert any("use knowledge/home" in finding.message for finding in findings)
+
+
+def test_missing_conflict_target_names_the_missing_page(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    _write(root, "knowledge/home/x.md", "# Home\n")
+    _write(root, "sources/evidence.md", "# Evidence\n")
+    _write(
+        root,
+        "questions/open/conflict.md",
+        _conflict_text(
+            "knowledge/home/missing.md#status",
+            ("sources/evidence.md", "Alex, 2026-11-01"),
+        ),
+    )
+
+    findings = lint.question_findings(root)
+
+    assert any("missing target page" in finding.message for finding in findings)
+
+
+def test_archived_footnote_locator_resolves_through_a_pending_copy(tmp_path: Path) -> None:
+    root = tmp_path / "content"
+    _write(root, "observations/pending/current.md", "# Pending\n\n## Detail\n")
+    source = model.parse(
+        "knowledge/source.md",
+        "# Source\n\nA fact.[^proof]\n\n[^proof]: `observations/archived/current.md#detail`\n",
+    )
+
+    findings = lint.reference_findings(root, source, {})
+
+    assert findings == []
 
 
 @pytest.mark.parametrize(

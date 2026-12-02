@@ -91,14 +91,15 @@ To move a named page, run `kb mv OLD NEW [--title NEW_TITLE]` with paths
 under `knowledge/`. The command updates incoming links in knowledge pages and
 open question bodies, relative links in the moved page, matching open question
 contexts, and conflict targets that point into the moved page. It preserves
-query strings and fragments and adds affected files to the page batch. Use
+query strings and fragments and adds affected files to the page batch. A title
+change also rewrites a conflict target on an H1 when the heading changes. Use
 `--title` to change the front-matter title, preserve
 the old title as an alias, and update an H1 that matches the old title. The
 command reports a distinct H1. Run `kb rm PATH` to remove a named page.
 It ignores self-links. Remove or redirect any backlinks it lists and change
-the contexts of listed open questions or resolve them before retrying. Links
-in `sources/` and resolved questions are exempt from the deletion check. Run lint
-on the affected pages and finish the batch.
+the contexts or conflict targets of listed open questions, or resolve them
+before retrying. Links in `sources/` and resolved questions are exempt from the
+deletion check. Run lint on the affected pages and finish the batch.
 
 Convert legacy `sources` in front matter or section markers that supply
 provenance for the moved content to footnotes before extracting or merging.
@@ -277,10 +278,13 @@ structure, metadata, local links, and footnotes before publication. Pass
 paths, `--verbose`, or `--strict` to see every warning. With no paths or
 flags, lint counts warnings by kind. Legacy section markers and front-matter `sources`,
 `ttl`, `verified`, and `conflict` produce deprecation warnings.
-V6 validates every open question's context and conflict metadata. Conflict
-targets must resolve to heading slugs in `knowledge/`, and claim sources must
-resolve to `sources/` records or archived observations. The content hook runs
-V6 for commits that touch only `questions/` as well as article commits. The
+V6 validates open question contexts and conflict metadata. Conflict targets
+must resolve to heading slugs in `knowledge/`, and claim sources can name
+`sources/` records, archived observation paths (including a matching pending
+copy), or `Alex, YYYY-MM-DD`. With PATH, lint checks only questions whose
+context or target is under the selected path. The content hook validates
+changed questions against the staged snapshot and reads only their named
+target and claim blobs. The
 retired front-matter `conflict` flag only warns; it no longer marks article
 headers as conflicted.
 

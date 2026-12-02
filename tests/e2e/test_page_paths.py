@@ -204,6 +204,61 @@ def test_rename_keeps_a_distinct_h1_and_reports_it(git_kb: Kb) -> None:
     assert "H1" in report and "Budget and accounts" in report
 
 
+def test_move_with_title_rewrites_a_conflict_target_on_the_h1(git_kb: Kb) -> None:
+    page = "knowledge/user/old-title.md"
+    destination = "knowledge/money/new-title.md"
+    question = _write(
+        git_kb,
+        "questions/open/h1-conflict.md",
+        "---\ntitle: Title conflict\ncontext: knowledge/infra\nkind: conflict\n"
+        f"target: {page}#old-title\nclaims:\n"
+        '  - {"text": "First", "source": "sources/vendor-guide.md"}\n'
+        '  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+        "---\n\nThe titles differ.\n",
+    )
+    _write(git_kb, page, _page("Old title", "## Status\nCurrent.\n"))
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", page)
+
+    _ok(git_kb, "mv", page, destination, "--title", "New title")
+    _ok(git_kb, "curate", "finish")
+
+    assert 'target: "knowledge/money/new-title.md#new-title"' in question.read_text()
+    assert (
+        git_kb.git("show", "HEAD:questions/open/h1-conflict.md").find(
+            'target: "knowledge/money/new-title.md#new-title"'
+        )
+        >= 0
+    )
+
+
+def test_remove_refuses_a_page_targeted_by_an_open_conflict(git_kb: Kb) -> None:
+    page = "knowledge/user/targeted.md"
+    _write(git_kb, page, _page("Targeted", "Status.\n"))
+    question = _write(
+        git_kb,
+        "questions/open/target-conflict.md",
+        "---\ntitle: Target conflict\ncontext: knowledge/infra\nkind: conflict\n"
+        f"target: {page}#targeted\nclaims:\n"
+        '  - {"text": "First", "source": "sources/vendor-guide.md"}\n'
+        '  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+        "---\n\nTwo sources disagree.\n",
+    )
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", page)
+
+    refused = git_kb("rm", page)
+
+    assert refused.returncode == 1
+    assert refused.stderr.splitlines() == [
+        f"rm: open questions target {page}:",
+        "  questions/open/target-conflict.md",
+        "First change each target or resolve the question.",
+    ]
+    assert question.is_file()
+    assert (git_kb.content / page).is_file()
+
+
 def test_move_rewrites_question_body_with_an_unrelated_context(git_kb: Kb) -> None:
     _write(git_kb, OLD, _page("Finances", "## Budget\n"))
     original = (

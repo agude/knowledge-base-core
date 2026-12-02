@@ -4,6 +4,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from kb import corpus
 from kb.errors import KbError
@@ -20,6 +21,14 @@ class _Resolution:
     external: bool = False
 
 
+class ContentPaths(Protocol):
+    """The snapshot path operations needed to normalize a context."""
+
+    def markdown_files(self, under: str = "knowledge") -> list[str]: ...
+    def resolve(self, path: str) -> str: ...
+    def is_file(self, path: str) -> bool: ...
+
+
 def for_storage(root: Path, value: str, who: str) -> str:
     """Normalize a supplied context and keep it content-relative when it resolves safely."""
     normalized = _normalize(value, who)
@@ -33,13 +42,19 @@ def for_storage(root: Path, value: str, who: str) -> str:
     return resolution.path
 
 
-def canonical_area(root: Path, value: str | None) -> str | None:
+def canonical_area(
+    root: Path, value: str | None, *, content: ContentPaths | None = None
+) -> str | None:
     """Resolve a stored context for comparison; unsafe or ambiguous values do not match."""
     if value is None:
         return None
     try:
         normalized = _normalize(value, "context")
-        resolution = _resolve_existing(root, normalized, "context")
+        resolution = (
+            _resolve_existing(root, normalized, "context")
+            if content is None
+            else _resolve_in_content(content, normalized)
+        )
     except (KbError, OSError):
         return None
     if resolution.external:
@@ -48,6 +63,33 @@ def canonical_area(root: Path, value: str | None) -> str | None:
         return resolution.path if is_area_path(resolution.path) else None
     literal = _literal_area(normalized)
     return literal if is_area_path(literal) else None
+
+
+def _resolve_in_content(content: ContentPaths, normalized: str) -> _Resolution:
+    """Resolve a context against a staged snapshot rather than the worktree."""
+    markdown = set(content.markdown_files("."))
+    for candidate in (normalized, f"knowledge/{normalized}"):
+        try:
+            resolved = content.resolve(candidate)
+        except (ValueError, RuntimeError):
+            continue
+        if not is_area_path(resolved):
+            continue
+        if (
+            resolved in AREAS
+            or content.is_file(resolved)
+            or any(path.startswith(resolved.rstrip("/") + "/") for path in markdown)
+        ):
+            return _Resolution(resolved)
+    if "/" not in normalized:
+        matches = [
+            path
+            for path in markdown
+            if path.rsplit("/", 1)[-1] == normalized and is_area_path(path)
+        ]
+        if len(matches) == 1:
+            return _Resolution(matches[0])
+    return _Resolution(None)
 
 
 def is_area_path(path: str) -> bool:

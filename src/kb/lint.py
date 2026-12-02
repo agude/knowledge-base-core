@@ -2,7 +2,7 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
@@ -68,177 +68,324 @@ class StaleDate:
     heading: str
 
 
+@dataclass(frozen=True)
+class QuestionReference:
+    """A resolved question locator or the reason it could not be resolved."""
+
+    document: Document | None
+    path: str | None
+    problem: str | None
+
+
 def question_findings(
     root: Path,
     *,
     content: snapshot.Content | None = None,
     documents: dict[str, Document] | None = None,
+    paths: Iterable[str] | None = None,
+    related_to: frozenset[str] | None = None,
 ) -> list[Finding]:
-    """Validate open question metadata and its context, target, and claim locators."""
+    """Validate selected open questions and their context, target, and claim locators."""
     content = snapshot.Worktree(root) if content is None else content
-    paths = content.markdown_files("questions/open")
+    question_paths = (
+        content.markdown_files("questions/open") if paths is None else sorted(set(paths))
+    )
     all_markdown = set(content.markdown_files("."))
     cached_documents = {} if documents is None else dict(documents)
-
-    def read(path: str) -> Document | None:
-        if path not in cached_documents:
-            try:
-                raw = content.read_bytes(path)
-                raw.decode("utf-8")
-            except UnicodeDecodeError:
-                findings.append(Finding(path, 1, "error", "question is not valid UTF-8"))
-                return None
-            except (OSError, ValueError) as error:
-                findings.append(Finding(path, 1, "error", f"cannot read question: {error}"))
-                return None
-            cached_documents[path] = model.parse_front_matter(path, corpus.decode_text(raw))
-        return cached_documents[path]
-
     findings: list[Finding] = []
-    for path in paths:
-        document = read(path)
+    for path in question_paths:
+        document = _question_document(path, content, cached_documents, findings)
         if document is None:
             continue
-        fields = {field.name: field for field in document.front_fields}
-        for name in ("context", "kind", "target", "claims"):
-            if sum(field.name == name for field in document.front_fields) > 1:
-                line = fields[name].span.start + 1
-                findings.append(Finding(path, line, "error", f"duplicate question field {name}"))
-
-        kind = document.scalar("kind") if "kind" in fields else "gap"
-        if kind not in {"gap", "conflict"}:
-            line = model.front_field_line(document, "kind") or 1
-            findings.append(
-                Finding(path, line, "error", f"unknown question kind: {kind or '(missing)'}")
-            )
+        if related_to is not None and not _question_matches_scope(
+            root, document, content, related_to
+        ):
             continue
-
-        context = document.scalar("context")
-        context_line = model.front_field_line(document, "context") or 1
-        if context is None or not _question_context_resolves(root, context, content, all_markdown):
-            findings.append(
-                Finding(
-                    path,
-                    context_line,
-                    "error",
-                    f"question context does not resolve: {context or '(missing)'}",
-                    _question_context_target(root, context),
-                    None if context is None else ("question-context", context),
-                )
-            )
-
-        target_value = document.scalar("target")
-        claims: tuple[question.Claim, ...] = ()
-        try:
-            claims = question.read_claims(document)
-        except question.InvalidClaims as error:
-            line = model.front_field_line(document, "claims") or 1
-            findings.append(Finding(path, line, "error", f"invalid claims: {error}"))
-
-        if kind == "gap":
-            if target_value is not None or "claims" in fields:
-                line = (
-                    model.front_field_line(document, "target")
-                    or model.front_field_line(document, "claims")
-                    or 1
-                )
-                findings.append(
-                    Finding(path, line, "error", "gap questions cannot have target or claims")
-                )
-            continue
-
-        if target_value is None:
-            line = model.front_field_line(document, "kind") or 1
-            findings.append(Finding(path, line, "error", "conflict question is missing target"))
-        else:
-            target_document, target_path, target_error = _question_target_document(
-                root, target_value, content, cached_documents
-            )
-            line = model.front_field_line(document, "target") or 1
-            if target_error is not None:
-                findings.append(
-                    Finding(
-                        path,
-                        line,
-                        "error",
-                        f"conflict target {target_error}: {target_value}",
-                        target_path,
-                        ("question-target", target_value),
-                    )
-                )
-            elif target_document is not None:
-                target_locator = locators.parse_locator(target_value)
-                if (
-                    target_locator.fragment
-                    not in locators.heading_anchors(target_document).values()
-                ):
-                    findings.append(
-                        Finding(
-                            path,
-                            line,
-                            "error",
-                            f"conflict target has no heading slug #{target_locator.fragment}: "
-                            f"{target_value}",
-                            target_path,
-                            ("question-target", target_value),
-                        )
-                    )
-
-        if len(claims) < 2:
-            line = model.front_field_line(document, "claims") or 1
-            findings.append(
-                Finding(path, line, "error", "conflict question needs at least two claims")
-            )
-        claims_field = fields.get("claims")
-        claim_lines = (
-            [index + 1 for index in claims_field.item_line_indices]
-            if claims_field is not None
-            else []
+        findings.extend(
+            _question_document_findings(root, document, content, cached_documents, all_markdown)
         )
-        for index, claim in enumerate(claims):
-            source_document, source_path, source_error = _question_claim_document(
-                claim.source, content, cached_documents
-            )
-            line = (
-                claim_lines[index]
-                if index < len(claim_lines)
-                else (model.front_field_line(document, "claims") or 1)
-            )
-            if source_error is not None:
-                findings.append(
-                    Finding(
-                        path,
-                        line,
-                        "error",
-                        f"conflict claim source {source_error}: {claim.source}",
-                        source_path,
-                        ("question-claim-source", claim.source),
-                    )
-                )
-            elif source_document is not None:
-                locator = locators.parse_locator(claim.source)
-                if (
-                    locator.fragment is not None
-                    and locators.select(source_document, locator.fragment) is None
-                ):
-                    findings.append(
-                        Finding(
-                            path,
-                            line,
-                            "error",
-                            f"conflict claim source has no locator: {claim.source}",
-                            source_path,
-                            ("question-claim-source", claim.source),
-                        )
-                    )
     return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
 
 
-def _question_context_target(root: Path, value: str | None) -> str | None:
+def _question_matches_scope(
+    root: Path,
+    document: Document,
+    content: snapshot.Content,
+    scopes: frozenset[str],
+) -> bool:
+    """Whether a question's context or target is inside any selected lint path."""
+    context = _question_context_target(root, document.scalar("context"), content)
+    if context is not None and _path_under(context, scopes):
+        return True
+    target = document.scalar("target")
+    if target is None:
+        return False
+    try:
+        path = content.resolve(locators.parse_locator(target).path)
+    except (ValueError, RuntimeError):
+        return False
+    return _path_under(path, scopes)
+
+
+def _path_under(path: str, scopes: frozenset[str]) -> bool:
+    """Whether a content path is equal to or below a selected path."""
+    return any(path == scope or path.startswith(scope.rstrip("/") + "/") for scope in scopes)
+
+
+def question_document_findings(
+    root: Path,
+    document: Document,
+    *,
+    content: snapshot.Content,
+    documents: dict[str, Document] | None = None,
+) -> list[Finding]:
+    """Validate one question with the same V6 rules used for snapshots."""
+    cached_documents = {} if documents is None else dict(documents)
+    all_markdown = set(content.markdown_files("."))
+    findings = _question_document_findings(root, document, content, cached_documents, all_markdown)
+    return [replace(finding, message=f"V6: {finding.message}") for finding in findings]
+
+
+def _question_document_findings(
+    root: Path,
+    document: Document,
+    content: snapshot.Content,
+    documents: dict[str, Document],
+    all_markdown: set[str],
+) -> list[Finding]:
+    """Check the shared metadata, context, target, and claims of one question."""
+    findings = _question_field_findings(document)
+    findings.extend(_question_context_findings(root, document, content, all_markdown))
+    fields = {field.name for field in document.front_fields}
+    kind_value = document.scalar("kind")
+    kind = "gap" if "kind" not in fields else (kind_value or "(missing)")
+    if kind not in {"gap", "conflict"}:
+        line = model.front_field_line(document, "kind") or 1
+        findings.append(Finding(document.path, line, "error", f"unknown question kind: {kind}"))
+        return findings
+    if kind == "gap":
+        findings.extend(_gap_question_findings(document))
+        return findings
+    findings.extend(_conflict_target_findings(document, content, documents))
+    findings.extend(_conflict_claim_findings(document, content, documents))
+    return findings
+
+
+def _question_document(
+    path: str,
+    content: snapshot.Content,
+    documents: dict[str, Document],
+    findings: list[Finding],
+) -> Document | None:
+    """Read one question and report decoding or snapshot errors."""
+    if path in documents:
+        return documents[path]
+    try:
+        raw = content.read_bytes(path)
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        findings.append(Finding(path, 1, "error", "question is not valid UTF-8"))
+        return None
+    except (OSError, ValueError) as error:
+        findings.append(Finding(path, 1, "error", f"cannot read question: {error}"))
+        return None
+    documents[path] = model.parse_front_matter(path, corpus.decode_text(raw))
+    return documents[path]
+
+
+def _question_field_findings(document: Document) -> list[Finding]:
+    """Report duplicate fields shared by gaps and conflicts."""
+    findings: list[Finding] = []
+    fields = {field.name: field for field in document.front_fields}
+    for name in ("context", "kind", "target", "claims"):
+        if sum(field.name == name for field in document.front_fields) > 1:
+            findings.append(
+                Finding(
+                    document.path,
+                    fields[name].span.start + 1,
+                    "error",
+                    f"duplicate question field {name}",
+                )
+            )
+    return findings
+
+
+def _question_context_findings(
+    root: Path,
+    document: Document,
+    content: snapshot.Content,
+    all_markdown: set[str],
+) -> list[Finding]:
+    """Require a question context to resolve in the selected content snapshot."""
+    context = document.scalar("context")
+    if context is not None and _question_context_resolves(root, context, content, all_markdown):
+        return []
+    suggestion = _nearest_question_area(root, context, content, all_markdown)
+    message = f"question context does not resolve: {context or '(missing)'}"
+    if suggestion is not None:
+        message += f"; use {suggestion}"
+    return [
+        Finding(
+            document.path,
+            model.front_field_line(document, "context") or 1,
+            "error",
+            message,
+            _question_context_target(root, context, content),
+            None if context is None else ("question-context", context),
+        )
+    ]
+
+
+def _gap_question_findings(document: Document) -> list[Finding]:
+    """Require gap questions to omit conflict-only fields."""
+    fields = {field.name for field in document.front_fields}
+    if "target" not in fields and "claims" not in fields:
+        return []
+    line = (
+        model.front_field_line(document, "target")
+        or model.front_field_line(document, "claims")
+        or 1
+    )
+    return [Finding(document.path, line, "error", "gap questions cannot have target or claims")]
+
+
+def _conflict_target_findings(
+    document: Document, content: snapshot.Content, documents: dict[str, Document]
+) -> list[Finding]:
+    """Validate a conflict target against its knowledge article in the snapshot."""
+    value = document.scalar("target")
+    line = model.front_field_line(document, "target") or 1
+    if value is None:
+        return [
+            Finding(
+                document.path,
+                model.front_field_line(document, "kind") or 1,
+                "error",
+                "conflict question is missing target",
+            )
+        ]
+    result = _question_target_document(value, content, documents)
+    if result.problem is not None:
+        return [
+            Finding(
+                document.path,
+                line,
+                "error",
+                f"conflict target {result.problem}: {value}",
+                result.path,
+                ("question-target", value),
+            )
+        ]
+    assert result.document is not None
+    locator = locators.parse_locator(value)
+    if locators.heading_anchor(result.document, locator.fragment or "") == locator.fragment:
+        return []
+    return [
+        Finding(
+            document.path,
+            line,
+            "error",
+            f"conflict target has no heading slug #{locator.fragment}: {value}",
+            result.path,
+            ("question-target", value),
+        )
+    ]
+
+
+def _conflict_claim_findings(
+    document: Document, content: snapshot.Content, documents: dict[str, Document]
+) -> list[Finding]:
+    """Validate conflict claims and their source locators."""
+    findings: list[Finding] = []
+    claims_field = next((field for field in document.front_fields if field.name == "claims"), None)
+    try:
+        claims = question.read_claims(document)
+    except question.InvalidClaims as error:
+        findings.append(
+            Finding(
+                document.path,
+                model.front_field_line(document, "claims") or 1,
+                "error",
+                f"invalid claims: {error}",
+            )
+        )
+        return findings
+    if len(claims) < 2:
+        findings.append(
+            Finding(
+                document.path,
+                model.front_field_line(document, "claims") or 1,
+                "error",
+                "conflict question needs at least two claims",
+            )
+        )
+    claim_lines = (
+        [] if claims_field is None else [index + 1 for index in claims_field.item_line_indices]
+    )
+    for index, claim in enumerate(claims):
+        line = (
+            claim_lines[index]
+            if index < len(claim_lines)
+            else (model.front_field_line(document, "claims") or 1)
+        )
+        result = _question_claim_document(claim.source, content, documents)
+        if result.problem is not None:
+            findings.append(
+                Finding(
+                    document.path,
+                    line,
+                    "error",
+                    f"conflict claim source {result.problem}: {claim.source}",
+                    result.path,
+                    ("question-claim-source", claim.source),
+                )
+            )
+            continue
+        if result.document is not None:
+            locator = locators.parse_locator(claim.source)
+            if (
+                locator.fragment is not None
+                and locators.select(result.document, locator.fragment) is None
+            ):
+                findings.append(
+                    Finding(
+                        document.path,
+                        line,
+                        "error",
+                        f"conflict claim source has no locator: {claim.source}",
+                        result.path,
+                        ("question-claim-source", claim.source),
+                    )
+                )
+    if _has_duplicate_claim(claims):
+        findings.append(
+            Finding(
+                document.path,
+                model.front_field_line(document, "claims") or 1,
+                "error",
+                "conflict question has identical duplicate claims",
+            )
+        )
+    return findings
+
+
+def _has_duplicate_claim(claims: Sequence[question.Claim]) -> bool:
+    """Find an exact repeated claim, including both its text and source."""
+    seen: set[question.Claim] = set()
+    for claim in claims:
+        if claim in seen:
+            return True
+        seen.add(claim)
+    return False
+
+
+def _question_context_target(
+    root: Path, value: str | None, content: snapshot.Content | None = None
+) -> str | None:
     """The content-relative context path named by a stored question value."""
     if value is None:
         return None
-    area = areas.canonical_area(root, value)
+    area = areas.canonical_area(root, value, content=content)
     return area if area is not None and areas.is_area_path(area) else None
 
 
@@ -249,7 +396,7 @@ def _question_context_resolves(
     all_markdown: set[str],
 ) -> bool:
     """Whether a stored context names an indexed file or a Markdown-backed area."""
-    area = _question_context_target(root, value)
+    area = _question_context_target(root, value, content)
     if area is None:
         return False
     try:
@@ -266,46 +413,73 @@ def _question_context_resolves(
     return any(path.startswith(prefix) for path in all_markdown)
 
 
-def _question_target_document(
+def _nearest_question_area(
     root: Path,
-    value: str,
+    value: str | None,
     content: snapshot.Content,
-    documents: dict[str, Document],
-) -> tuple[Document | None, str | None, str | None]:
+    all_markdown: set[str],
+) -> str | None:
+    """Find the nearest existing parent area for a missing context suggestion."""
+    target = _question_context_target(root, value, content)
+    if target is None:
+        return None
+    parts = target.split("/")
+    while len(parts) > 1:
+        parts.pop()
+        candidate = "/".join(parts)
+        if candidate in areas.AREAS or content.is_file(candidate):
+            return candidate
+        if any(path.startswith(candidate.rstrip("/") + "/") for path in all_markdown):
+            return candidate
+    return None
+
+
+def _question_target_document(
+    value: str, content: snapshot.Content, documents: dict[str, Document]
+) -> QuestionReference:
     """Read an existing knowledge article named by a conflict target."""
     locator = locators.parse_locator(value)
     path = locator.path
     if not path.startswith("knowledge/") or not path.endswith(".md") or locator.fragment is None:
-        return None, path or None, "must name a knowledge article with a heading slug"
+        return QuestionReference(
+            None, path or None, "must name a knowledge article with a heading slug"
+        )
     try:
         resolved = content.resolve(path)
     except (ValueError, RuntimeError):
-        return None, path, "path does not resolve"
+        return QuestionReference(None, path, "path does not resolve")
     if not resolved.startswith("knowledge/") or not content.is_file(resolved):
-        return None, resolved, "article does not resolve"
+        return QuestionReference(None, resolved, "missing target page")
     document = _content_document(resolved, content, documents)
-    return document, resolved, None
+    return QuestionReference(document, resolved, None)
 
 
 def _question_claim_document(
     value: str,
     content: snapshot.Content,
     documents: dict[str, Document],
-) -> tuple[Document | None, str | None, str | None]:
+) -> QuestionReference:
     """Read a source record or archived observation named by a conflict claim."""
+    if footnotes.is_personal_date(value):
+        return QuestionReference(None, None, None)
     locator = locators.parse_locator(value)
     path = locator.path
-    if not path.endswith(".md") or not (
-        path.startswith("sources/") or path.startswith("observations/archived/")
-    ):
-        return None, path or None, "must name a source record or archived observation"
-    try:
-        resolved = content.resolve(path)
-    except (ValueError, RuntimeError):
-        return None, path, "path does not resolve"
+    if path.startswith("observations/archived/") and path.endswith(".md"):
+        resolved = footnotes.resolve_observation_path(content, path)
+        if resolved is None or not content.is_file(resolved):
+            return QuestionReference(None, path, "does not resolve")
+    elif path.startswith("sources/") and path.endswith(".md"):
+        try:
+            resolved = content.resolve(path)
+        except (ValueError, RuntimeError):
+            return QuestionReference(None, path, "path does not resolve")
+    else:
+        return QuestionReference(
+            None, path or None, "must name a source record or archived observation"
+        )
     if not content.is_file(resolved):
-        return None, resolved, "does not resolve"
-    return _content_document(resolved, content, documents), resolved, None
+        return QuestionReference(None, resolved, "does not resolve")
+    return QuestionReference(_content_document(resolved, content, documents), resolved, None)
 
 
 def _content_document(
@@ -496,7 +670,7 @@ def _observation_findings(
                 message = f"pending footnote observation: {observation.locator}; use {archived}"
             else:
                 message = f"unresolved footnote observation: {observation.locator}"
-                relpath = _observation_target(content, locator.path)
+                relpath = footnotes.resolve_observation_path(content, locator.path)
             if targets is not None and relpath not in targets:
                 continue
             if relpath is not None and content.is_file(relpath):
@@ -516,30 +690,6 @@ def _observation_findings(
                 )
             )
     return findings
-
-
-def _observation_target(content: snapshot.Content, path: str) -> str | None:
-    archived = "observations/archived/"
-    resolved = _resolve_observation(content, path)
-    if (
-        resolved is not None
-        and path.startswith(archived)
-        and resolved.startswith(archived)
-        and not content.is_file(resolved)
-    ):
-        pending = "observations/pending/" + path.removeprefix(archived)
-        fallback = _resolve_observation(content, pending)
-        if fallback is not None and content.is_file(fallback):
-            return fallback
-    return resolved
-
-
-def _resolve_observation(content: snapshot.Content, path: str) -> str | None:
-    try:
-        resolved = content.resolve(path)
-    except (ValueError, RuntimeError):
-        return None
-    return resolved if resolved.startswith("observations/") else None
 
 
 def check_document(document: Document, *, strict: bool = False) -> list[Finding]:

@@ -191,10 +191,14 @@ empty. Paths use `/` separators, and the writer rejects blank, absolute or
 drive-letter, traversal, fragmented, or control-character contexts.
 
 Use `--kind conflict` with `--target ARTICLE#SLUG` and at least two repeated
-`--claim TEXT=SOURCE` options to record competing claims. The target must be a
-heading slug in an existing Markdown article under `knowledge/`. Each source
-must resolve to a Markdown record under `sources/` or an archived observation;
-an optional fragment must resolve within that record. For example:
+`--claim TEXT=SOURCE` options to record competing claims. A target can use a
+heading slug or a numbered section locator such as `#1.1`; `kb gap` stores the
+resolved heading slug. The target must be in the staged snapshot and name a
+heading in a Markdown article under `knowledge/`. Claim sources can name a
+Markdown record under `sources/`, an archived observation path, or `Alex,
+YYYY-MM-DD`. An archived path also resolves through a matching pending
+observation. Optional fragments must resolve within source records and
+observations. For example:
 
 ```sh
 kb gap --title "Backup schedule conflict" \
@@ -202,7 +206,7 @@ kb gap --title "Backup schedule conflict" \
   --context knowledge/infra/backups.md \
   --kind conflict --target knowledge/infra/backups.md#schedule \
   --claim "The backup runs Sunday.=sources/vendor-guide.md#1" \
-  --claim "The backup runs Saturday=observations/archived/20260615T083000-9a8b7c6d.md"
+  --claim "The backup runs Saturday=Alex, 2026-06-15"
 ```
 
 The conflict appears as `Disputed: Backup schedule conflict` beneath the
@@ -333,14 +337,14 @@ checks names in the staged snapshot.
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`,
 `verified`, or `conflict` field in front matter. The retired front-matter
 `conflict` flag only produces its deprecation warning; it does not add a
-`, conflict` suffix to article headers. V6 validates every open question: its
-context resolves, a conflict target names an existing heading slug in
-`knowledge/`, and each conflict claim source resolves to a source record or
-archived observation. `kb lint` runs V6 even when a path selects articles. The
-content hook also validates commits that touch only `questions/`, so renaming a
-targeted heading by hand blocks the commit until the question target is updated
-or resolved. An unclosed marker, malformed opener, or text after the closing
-delimiter is a syntax error.
+`, conflict` suffix to article headers. V6 validates open question contexts,
+conflict targets, and claim sources. With PATH, `kb lint` checks only questions
+whose context or target is under that path. The content hook validates changed
+open questions against the staged snapshot and compares only their matching
+HEAD questions; it reads target articles and claim sources on demand. Renaming
+a targeted heading in a knowledge article also validates open questions
+against the full staged article set. An unclosed marker, malformed opener, or
+text after the closing delimiter is a syntax error.
 An unfinished lead paragraph from a page template is a lint error and blocks
 both the content pre-commit hook and `kb curate finish`.
 
@@ -439,14 +443,16 @@ under `knowledge/`. Include the page you intend to move or remove in
 
 `kb mv` updates incoming Markdown links in `knowledge/` and open question bodies,
 relative links in the moved page, matching open question contexts, and conflict
-targets that point into the moved page. It preserves
+targets that point into the moved page. A title change also rewrites conflict
+targets on an H1 whose heading changes. It preserves
 query strings and fragments and includes the affected files in the batch.
 `--title` changes the front-matter title, adds the old title as an alias, and
 updates the H1 when it matches the old title. The command reports a distinct H1.
 
 `kb rm PATH` ignores self-links and lists other knowledge pages linking to
-the target and open questions whose context resolves to it. Before retrying,
-remove or redirect those links and change the contexts or resolve the questions.
+the target, open questions whose context resolves to it, and conflicts that
+target it. Before retrying, remove or redirect those links, change the contexts
+or targets, or resolve the questions.
 Links in `sources/` and `questions/resolved/` are exempt from the deletion check.
 
 #### `kb edit extract` and `kb edit merge`
@@ -899,10 +905,11 @@ three-line script that calls this command by its absolute path. See
 [`kb setup`](#kb-setup).
 
 - Changes under `knowledge/` run full validation. Source-only changes run V5
-  and check references to removed paths. Question-only changes validate open
-  question contexts and conflict targets and claim sources against the staged
-  snapshot, check references to removed paths, and allow an open question to
-  move to its resolved path.
+  and check references to removed paths. Changed open questions validate their
+  contexts, conflict targets, and claim sources against the staged snapshot;
+  question-only checks load only the changed questions and the blobs they name.
+  The hook also checks references to removed paths and allows an open question
+  to move to its resolved path.
 - New source entries must be regular files. A type change to a symlink is
   rejected for any `sources/` path, including non-Markdown entries such as
   `.gitkeep`. New Markdown records under `sources/` need closed front matter

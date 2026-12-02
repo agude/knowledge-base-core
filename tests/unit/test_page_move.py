@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import curation, page_move
+from kb import curation, locators, model, page_move
 from kb.errors import KbError
 
 
@@ -118,3 +118,55 @@ def test_move_rewrites_open_conflict_targets_and_contexts(tmp_path: Path) -> Non
     updated = edits[0].content.decode("utf-8")
     assert 'context: "knowledge/new.md"' in updated
     assert 'target: "knowledge/new.md#status"' in updated
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        pytest.param("knowledge/page.md#page", True, id="same-page"),
+        pytest.param("knowledge/page-extra.md#page", False, id="prefix-neighbor"),
+        pytest.param("knowledge/other.md#page", False, id="different-page"),
+    ],
+)
+def test_question_targets_match_the_removed_page_by_path_boundary(
+    tmp_path: Path, target: str, expected: bool
+) -> None:
+    page = tmp_path / "knowledge/page.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Page\n", encoding="utf-8")
+    question_path = tmp_path / "questions/open/conflict.md"
+    question_path.parent.mkdir(parents=True)
+    question_path.write_text(f"---\nkind: conflict\ntarget: {target}\n---\n", encoding="utf-8")
+
+    found = page_move.questions_with_target(tmp_path, "knowledge/page.md", "rm")
+
+    assert ("questions/open/conflict.md" in found) is expected
+
+
+def test_move_rewrites_a_conflict_target_for_a_renamed_h1(tmp_path: Path) -> None:
+    old = "knowledge/old.md"
+    new = "knowledge/new.md"
+    article = tmp_path / old
+    article.parent.mkdir(parents=True)
+    article.write_text(
+        "---\ntitle: Old title\n---\n\n# Old title\n\n## Status\nCurrent.\n",
+        encoding="utf-8",
+    )
+    question_path = tmp_path / "questions/open/conflict.md"
+    question_path.parent.mkdir(parents=True)
+    question_path.write_text(
+        "---\nkind: conflict\ntarget: knowledge/old.md#old-title\n---\n",
+        encoding="utf-8",
+    )
+    document = model.parse(old, article.read_text(encoding="utf-8"))
+    old_anchor = locators.heading_anchors(document)[document.h1_positions[0]]
+
+    edits = page_move.question_edits(
+        tmp_path,
+        old,
+        new,
+        "mv",
+        h1_target_mappings={old_anchor: "new-title"},
+    )
+
+    assert 'target: "knowledge/new.md#new-title"' in edits[0].content.decode("utf-8")

@@ -137,6 +137,74 @@ def test_adding_a_question_validates_its_context_in_the_staged_snapshot(
     assert capsys.readouterr().err == ""
 
 
+def test_adding_a_question_does_not_read_the_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question_path = "questions/open/question.md"
+    question_text = (
+        "---\ntitle: Question\ncontext: knowledge/a.md\n---\n\nThe question context is valid.\n"
+    )
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/a.md": ARTICLE.encode(),
+            "knowledge/unrelated.md": ARTICLE.replace("Backups", "Unrelated").encode(),
+            "questions/open/existing.md": question_text.replace("Question", "Existing").encode(),
+        },
+    )
+    stage_text(root, question_path, question_text)
+    original_index = snapshot.read_index
+    original_head = snapshot.read_head
+    original_read = snapshot.GitFiles.read_bytes
+    read_paths: list[str] = []
+
+    def require_lazy_index(path: Path, *, lazy: bool = False) -> snapshot.GitFiles:
+        assert lazy
+        return original_index(path, lazy=lazy)
+
+    def require_lazy_head(path: Path, command: str, *, lazy: bool = False) -> snapshot.GitFiles:
+        assert lazy
+        return original_head(path, command, lazy=lazy)
+
+    def guarded_read(content: snapshot.GitFiles, path: str) -> bytes:
+        read_paths.append(path)
+        assert path != "knowledge/unrelated.md"
+        return original_read(content, path)
+
+    def forbidden_reference_pass(*args: object, **kwargs: object) -> list[lint.Finding]:
+        pytest.fail("a question-only hook ran the full Markdown reference pass")
+
+    monkeypatch.setattr(snapshot, "read_index", require_lazy_index)
+    monkeypatch.setattr(snapshot, "read_head", require_lazy_head)
+    monkeypatch.setattr(snapshot.GitFiles, "read_bytes", guarded_read)
+    monkeypatch.setattr(lint, "reference_findings", forbidden_reference_pass)
+
+    assert hook.pre_commit(root, NOW) == 0
+    assert set(read_paths) == {question_path}
+
+
+def test_resolving_a_question_does_not_search_the_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question_text = "---\ntitle: Question\ncontext: knowledge/a.md\n---\n\nWhy?\n"
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/a.md": ARTICLE.encode(),
+            "questions/open/question.md": question_text.encode(),
+        },
+    )
+    (root / "questions" / "resolved").mkdir()
+    git(root, "mv", "questions/open/question.md", "questions/resolved/question.md")
+
+    def forbidden_search(*args: object, **kwargs: object) -> list[str]:
+        pytest.fail("resolving a question searched the content for references")
+
+    monkeypatch.setattr(snapshot.GitFiles, "matching_markdown", forbidden_search)
+
+    assert hook.pre_commit(root, NOW) == 0
+
+
 def test_question_only_commit_rejects_a_missing_context(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -175,6 +243,37 @@ def test_question_only_commit_rejects_a_missing_conflict_claim_source(
     assert (
         "V6: conflict claim source does not resolve: sources/missing.md" in capsys.readouterr().err
     )
+
+
+def test_question_validation_includes_existing_questions_when_another_path_vanishes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = "knowledge/gone.md"
+    existing = "questions/open/existing.md"
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/a.md": ARTICLE.encode(),
+            target: b"# Gone\n\n## Detail\n\nOld fact.\n",
+            existing: (
+                b"---\ntitle: Conflict\ncontext: knowledge/a.md\nkind: conflict\n"
+                b"target: knowledge/gone.md#detail\nclaims:\n"
+                b'  - {"text": "First", "source": "Alex, 2026-10-20"}\n'
+                b'  - {"text": "Second", "source": "Alex, 2026-10-21"}\n'
+                b"---\n\nThe records disagree.\n"
+            ),
+        },
+    )
+    (root / target).unlink()
+    git(root, "add", "--all")
+    stage_text(
+        root,
+        "questions/open/new.md",
+        "---\ntitle: New question\ncontext: knowledge/a.md\n---\n\nWhy?\n",
+    )
+
+    assert hook.pre_commit(root, NOW) == 1
+    assert "questions/open/existing.md" in capsys.readouterr().err
 
 
 def test_a_blocking_finding_rejects_the_commit_and_changes_nothing(

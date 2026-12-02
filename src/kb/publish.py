@@ -191,10 +191,16 @@ def validate(
     )
     if not _touches(changes, (f"{ARTICLES}/",)):
         blocking = _vanished_findings(root, content, baseline, vanished - resolved)
-        question_findings = lint.question_findings(root, content=content)
-        baseline_invalid = (
-            None if baseline is None else _invalid_question_references(root, baseline)
+        question_paths = _question_paths_for_validation(changes, content, vanished)
+        question_findings = (
+            lint.question_findings(root, content=content, paths=question_paths)
+            if question_paths
+            else []
         )
+        baseline_paths = _baseline_question_paths(question_paths, baseline)
+        baseline_invalid = None
+        if baseline is not None and baseline_paths:
+            baseline_invalid = _invalid_question_references(root, baseline, baseline_paths)
         question_verdict = classify(
             question_findings,
             changed_open_questions(changes),
@@ -209,6 +215,34 @@ def validate(
 
     verdict = _article_verdict(root, changes, content, baseline, resolved)
     return Verdict((*source_errors, *verdict.blocking), verdict.warnings, verdict.preexisting)
+
+
+V6_REFERENT_AREAS = ("knowledge/", "sources/", "observations/")
+
+
+def _question_paths_for_validation(
+    changes: Sequence[Change], content: snapshot.Content, vanished: frozenset[str]
+) -> frozenset[str]:
+    """Select changed questions and questions whose V6 references may be affected."""
+    open_paths = set(content.markdown_files("questions/open"))
+    selected = set(changed_open_questions(changes)) & open_paths
+    # Contexts, targets, and claims name only these areas, so a question moved to
+    # questions/resolved/ never needs a content search.
+    referents = frozenset(path for path in vanished if path.startswith(V6_REFERENT_AREAS))
+    if referents:
+        matches = content.matching_markdown(referents)
+        selected.update(path for path in matches if path.startswith("questions/open/"))
+    return frozenset(selected)
+
+
+def _baseline_question_paths(
+    current_paths: frozenset[str], baseline: snapshot.Content | None
+) -> frozenset[str]:
+    """Keep baseline question validation to paths used for the current comparison."""
+    if baseline is None or not current_paths:
+        return frozenset()
+    baseline_paths = set(baseline.markdown_files("questions/open"))
+    return current_paths & baseline_paths
 
 
 def _article_verdict(
@@ -413,12 +447,12 @@ def _invalid_references(
 
 
 def _invalid_question_references(
-    root: Path, content: snapshot.Content
+    root: Path, content: snapshot.Content, paths: frozenset[str]
 ) -> frozenset[tuple[str, str, str]]:
     """Identify invalid question references without scanning unrelated article links."""
     return frozenset(
         (finding.path, *finding.reference)
-        for finding in lint.question_findings(root, content=content)
+        for finding in lint.question_findings(root, content=content, paths=paths)
         if finding.reference is not None
     )
 

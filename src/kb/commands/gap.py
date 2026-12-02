@@ -13,11 +13,13 @@ from kb import (
     args,
     corpus,
     dates,
+    lint,
     locators,
     lock,
+    model,
     observation,
     question,
-    secrets,
+    snapshot,
     write,
 )
 from kb.args import Spec
@@ -68,19 +70,14 @@ def run(words: Sequence[str]) -> int:
         except KbError as error:
             raise KbError(f"{WHO}: {error}") from error
         fixed_directory(root, OPEN_QUESTIONS, command=WHO, create=False, optional=True)
-        _preflight_secrets(arguments)
-        context = areas.for_storage(root, arguments.context, WHO)
-        _require_context(root, context)
-        target = None if arguments.target is None else _target(root, arguments.target)
-        claims = tuple(_claim_source(root, claim) for claim in arguments.claims)
         name = _record(
             root,
             arguments.title,
-            context,
+            arguments.context,
             arguments.body,
             wait,
-            target=target,
-            claims=claims,
+            target=arguments.target,
+            claims=arguments.claims,
             when=when,
         )
     except lock.LockBusy as busy:
@@ -116,12 +113,14 @@ def _arguments(values: Mapping[str, str], supplied_claims: Sequence[str]) -> Gap
         raise SPEC.usage_error() from None
     claims = []
     for supplied in supplied_claims:
-        claim_text, separator, source = supplied.partition("=")
+        claim_text, separator, source = supplied.rpartition("=")
         if not separator or not claim_text.strip() or not source.strip():
             raise KbError(f"{WHO}: --claim must be TEXT=SOURCE")
         if "\n" in claim_text or "\r" in claim_text:
             raise KbError(f"{WHO}: claim text must be one line")
         claims.append(question.Claim(claim_text.strip(), source.strip()))
+    if len(set(claims)) != len(claims):
+        raise KbError(f"{WHO}: claims must not repeat the same text and source")
     return GapArguments(title, body, context, target, tuple(claims))
 
 
@@ -158,32 +157,37 @@ def _record(
     *,
     target: str | None = None,
     claims: Sequence[question.Claim] = (),
-    when: datetime | None = None,
+    when: datetime,
 ) -> str:
-    """Render, scan, publish, and commit the attributed question."""
-    if when is None:
-        try:
-            when = dates.now(os.environ)
-        except KbError as error:
-            raise KbError(f"{WHO}: {error}") from error
-    text = question.render(
-        title,
-        context,
-        body,
-        write.project(),
-        observation.short_host(socket.gethostname()),
-        when,
-        target=target,
-        claims=claims,
-    )
-    scanned, labels = (
-        question.scan_text(title, context, body, target=target, claims=claims),
-        question.scan_labels(target, claims),
-    )
+    """Scan, validate against the index, publish, and commit the attributed question."""
+    scanned = question.scan_text(title, context, body, target=target, claims=claims)
+    labels = question.scan_labels(target, claims)
+
+    def prepare() -> str:
+        canonical_context = areas.for_storage(root, context, WHO)
+        content = snapshot.read_index(root, lazy=True)
+        canonical_target = None if target is None else _canonical_target(content, target)
+        text = question.render(
+            title,
+            canonical_context,
+            body,
+            write.project(),
+            observation.short_host(socket.gethostname()),
+            when,
+            target=canonical_target,
+            claims=claims,
+        )
+        document = model.parse_front_matter(f"{OPEN_QUESTIONS}/new.md", text)
+        findings = lint.question_document_findings(root, document, content=content)
+        errors = [finding.message for finding in findings if finding.severity == "error"]
+        if errors:
+            raise KbError("\n".join(f"{WHO}: {message}" for message in errors))
+        return text
+
     return write.publish_and_commit(
         root,
         OPEN_QUESTIONS,
-        text,
+        prepare,
         scanned,
         when,
         f"Ask: {title}",
@@ -194,64 +198,23 @@ def _record(
     )
 
 
-def _preflight_secrets(arguments: GapArguments) -> None:
-    """Reject sensitive supplied fields before using context or locator text as paths."""
-    found = secrets.preflight_findings(
-        WHO,
-        question.scan_text(
-            arguments.title,
-            arguments.context,
-            arguments.body,
-            target=arguments.target,
-            claims=arguments.claims,
-        ),
-    )
-    if found:
-        labels = question.scan_labels(arguments.target, arguments.claims)
-        raise KbError("\n".join(question.refusal_lines(found, labels)))
-
-
-def _require_context(root: Path, context: str) -> None:
-    """Require the normalized context to exist inside the content repository."""
-    resolved = areas.canonical_area(root, context)
-    if resolved is None:
-        raise KbError(f"{WHO}: context does not resolve under knowledge/ or sources/")
-    target = root / resolved
-    if not target.exists() or not target.resolve().is_relative_to(root.resolve()):
-        raise KbError(f"{WHO}: context does not resolve under knowledge/ or sources/")
-    if (
-        target.is_dir()
-        and resolved not in areas.AREAS
-        and not corpus.markdown_files(root, resolved)
-    ):
-        raise KbError(f"{WHO}: context directory has no Markdown files: {context}")
-
-
-def _target(root: Path, value: str) -> str:
-    """Resolve a conflict target to a knowledge article and an existing heading slug."""
+def _canonical_target(content: snapshot.Content, value: str) -> str:
+    """Store a staged article path and convert a numbered target to its heading slug."""
     locator = locators.parse_locator(value)
-    if locator.fragment is None or not locator.fragment:
-        raise KbError(f"{WHO}: --target must be ARTICLE#SLUG")
-    path = corpus.resolve_path(root, locator.path, WHO)
-    if path is None or not path.startswith("knowledge/") or not path.endswith(".md"):
-        raise KbError(f"{WHO}: --target must name a Markdown article under knowledge/")
-    document = corpus.read_document(root, path)
-    if locator.fragment not in locators.heading_anchors(document).values():
-        raise KbError(f"{WHO}: --target has no heading slug #{locator.fragment} in {path}")
-    return f"{path}#{locator.fragment}"
-
-
-def _claim_source(root: Path, claim: question.Claim) -> question.Claim:
-    """Canonicalize a claim's source locator and require it to resolve now."""
-    locator = locators.parse_locator(claim.source)
-    path = corpus.resolve_path(root, locator.path, WHO)
-    if path is None or not (
-        path.startswith("sources/") or path.startswith("observations/archived/")
-    ):
-        raise KbError(f"{WHO}: claim source must name a source record or archived observation")
-    if not path.endswith(".md"):
-        raise KbError(f"{WHO}: claim source must name a Markdown record")
-    document = corpus.read_document(root, path)
-    if locator.fragment is not None and locators.select(document, locator.fragment) is None:
-        raise KbError(f"{WHO}: claim source has no locator {claim.source}")
-    return question.Claim(claim.text, f"{path}#{locator.fragment}" if locator.fragment else path)
+    if locator.fragment is None:
+        return value
+    try:
+        path = content.resolve(locator.path)
+        if (
+            not path.startswith("knowledge/")
+            or not path.endswith(".md")
+            or not content.is_file(path)
+        ):
+            return value
+        document = model.parse(path, corpus.decode_text(content.read_bytes(path)))
+    except (OSError, RuntimeError, ValueError):
+        return value
+    fragment = locator.fragment
+    if locators.NUMBERED.fullmatch(fragment):
+        fragment = locators.heading_anchor(document, fragment) or fragment
+    return f"{path}#{fragment}"

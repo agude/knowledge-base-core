@@ -2,13 +2,13 @@
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
-from kb import corpus, model, observation
+from kb import corpus, locators, model, observation
 
 REMOVE = "gap: remove or redact it, then run kb gap again"
 RESOLVE_REMOVE = "resolve: remove or redact it, then run kb resolve again"
@@ -50,6 +50,58 @@ def disputed_index(
         if kind(document) == "conflict" and target is not None and document.title:
             found.setdefault(target, []).append(document.title)
     return {target: tuple(titles) for target, titles in found.items()}
+
+
+def cited_disputed_lines(
+    document: model.Document,
+    start: int,
+    end: int,
+    disputes: Mapping[str, tuple[str, ...]],
+) -> list[str]:
+    """Render a displayed range with cited notes and notices after every disputed heading."""
+    notes = document.footnotes
+    source_lines = [
+        (index, line)
+        for index, line in enumerate(document.lines[start:end], start)
+        if index not in notes.definition_lines
+    ]
+    while source_lines and not source_lines[0][1].strip(" \t"):
+        source_lines.pop(0)
+    while source_lines and not source_lines[-1][1].strip(" \t"):
+        source_lines.pop()
+    lines = annotate_disputes(
+        document,
+        [line for _, line in source_lines],
+        [index for index, _ in source_lines],
+        disputes,
+    )
+    definitions = notes.cited_lines(document.lines, start, end)
+    if definitions:
+        lines.extend(("", *definitions))
+    return lines
+
+
+def annotate_disputes(
+    document: model.Document,
+    lines: list[str],
+    source_lines: list[int | None],
+    disputes: Mapping[str, tuple[str, ...]],
+) -> list[str]:
+    """Insert each conflict notice directly after its heading in displayed lines."""
+    anchors = locators.heading_anchors(document)
+    annotated: list[str] = []
+    for line, source_line in zip(lines, source_lines, strict=True):
+        annotated.append(line)
+        if source_line is None or (slug := anchors.get(source_line)) is None:
+            continue
+        titles = disputes.get(f"{document.path}#{slug}", ())
+        if not titles:
+            continue
+        heading = model.heading(document.lines[source_line])
+        level = 1 if heading is None else heading[0]
+        indent = "" if line == document.lines[source_line] else "  " * (level - 1)
+        annotated.extend(f"{indent}Disputed: {title}" for title in titles)
+    return annotated
 
 
 def render(
@@ -96,13 +148,15 @@ def read_claims(document: model.Document) -> tuple[Claim, ...]:
     if value is None or value == "":
         return ()
     if not isinstance(value, tuple):
-        raise InvalidClaims("claims must be a list")
+        raise InvalidClaims("claims must be a list of one JSON object per line")
     claims = []
     for item in value:
         try:
             parsed = json.loads(item)
         except json.JSONDecodeError as error:
-            raise InvalidClaims("each claim must contain text and source") from error
+            raise InvalidClaims(
+                "each claim must be one JSON object per line with text and source"
+            ) from error
         if (
             not isinstance(parsed, dict)
             or set(parsed) != {"text", "source"}
@@ -111,7 +165,7 @@ def read_claims(document: model.Document) -> tuple[Claim, ...]:
             or not parsed["text"].strip()
             or not parsed["source"].strip()
         ):
-            raise InvalidClaims("each claim must contain nonblank text and source")
+            raise InvalidClaims("each claim must be one JSON object per line with text and source")
         claims.append(Claim(parsed["text"], parsed["source"]))
     return tuple(claims)
 

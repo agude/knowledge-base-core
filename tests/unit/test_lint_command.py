@@ -188,3 +188,41 @@ def test_each_reference_target_is_parsed_once(
         "knowledge/source.md:4: warning: deprecated: front matter sources\n"
         "Lint: 0 errors, 2 warnings in 1 file(s)\n"
     )
+
+
+def test_path_lint_limits_v6_to_questions_related_by_context_or_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    content = tmp_path / "content"
+    knowledge = content / "knowledge"
+    knowledge.mkdir(parents=True)
+    for name in ("selected", "other"):
+        (knowledge / f"{name}.md").write_text(
+            f"---\ntitle: {name}\nupdated: 2026-10-20\n---\n\n#{name}\n",
+            encoding="utf-8",
+        )
+    questions = content / "questions/open"
+    questions.mkdir(parents=True)
+    for name, context in (
+        ("related", "knowledge/selected.md"),
+        ("unrelated", "knowledge/other.md"),
+    ):
+        (questions / f"{name}.md").write_text(
+            "---\ntitle: Conflict\n"
+            f"context: {context}\n"
+            "kind: conflict\ntarget: knowledge/other.md#missing\nclaims:\n"
+            '  - {"text": "First", "source": "Alex, 2026-10-20"}\n'
+            '  - {"text": "Second", "source": "Alex, 2026-10-21"}\n'
+            "---\n\nTwo values.\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setenv("KB_CONTENT", str(content))
+
+    result = lint_command.run(["knowledge/selected.md"])
+    output = capsys.readouterr().out
+
+    assert result == 1
+    assert "questions/open/related.md" in output
+    assert "questions/open/unrelated.md" not in output

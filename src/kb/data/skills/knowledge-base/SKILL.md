@@ -98,9 +98,11 @@ kb gap --title "Where is the backup disk?" \
 The question is committed under `questions/open/`. Use `kb questions
 --context PATH` to find it later. `--body -` reads UTF-8 text from standard
 input. Do not put possible secrets in a title or body. To record competing
-claims, use `--kind conflict`, target a heading slug in a knowledge article,
-and repeat `--claim TEXT=SOURCE` at least twice. Sources must resolve under
-`sources/` or `observations/archived/`.
+claims, use `--kind conflict`, target a heading slug or numbered section in a
+knowledge article, and repeat `--claim TEXT=SOURCE` at least twice. `kb gap`
+stores the resolved heading slug and validates against the staged snapshot.
+Claim sources can name a record under `sources/`, an archived observation path
+(including a matching still-pending copy), or `Alex, YYYY-MM-DD`.
 
 ```sh
 kb gap --title "Backup schedule conflict" \
@@ -108,7 +110,7 @@ kb gap --title "Backup schedule conflict" \
   --context knowledge/infra/backups.md \
   --kind conflict --target knowledge/infra/backups.md#schedule \
   --claim "The backup runs Sunday.=sources/vendor-guide.md#1" \
-  --claim "The backup runs Saturday=observations/archived/20260615T083000-9a8b7c6d.md"
+  --claim "The backup runs Saturday=Alex, 2026-06-15"
 ```
 
 Use `kb resolve QUESTION --answer TEXT --destination LOCATOR` to answer an open

@@ -50,7 +50,7 @@ MV_SPEC = Spec(
 )
 RM_SPEC = Spec(
     usage="rm PATH",
-    summary="Remove a page with no links from other pages or open question contexts.",
+    summary="Remove a page with no links from other pages, question contexts, or conflict targets.",
 )
 EXTRACT_SPEC = Spec(
     usage="edit extract ARTICLE#SECTION --to PATH [--title T] [--summary TEXT]",
@@ -163,6 +163,7 @@ def run_rm(words: Sequence[str]) -> int:
             {link.source.locator.path for link in LinkIndex(root).inbound(path)} - {path}
         )
         questions = page_move.questions_with_context(root, path, "rm")
+        targeting_questions = page_move.questions_with_target(root, path, "rm")
         blockers = []
         if linking:
             blockers.extend([f"rm: pages link to {path}:", *(f"  {p}" for p in linking)])
@@ -172,6 +173,14 @@ def run_rm(words: Sequence[str]) -> int:
                     f"rm: open questions have context {path}:",
                     *(f"  {question}" for question in questions),
                     "First change the context or resolve each listed question.",
+                ]
+            )
+        if targeting_questions:
+            blockers.extend(
+                [
+                    f"rm: open questions target {path}:",
+                    *(f"  {question}" for question in targeting_questions),
+                    "First change each target or resolve the question.",
                 ]
             )
         if blockers:

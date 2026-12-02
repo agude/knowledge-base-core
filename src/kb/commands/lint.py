@@ -50,6 +50,9 @@ def run(words: Sequence[str]) -> int:
     try:
         context = load(os.environ, sys.platform, Path.home())
         paths = _article_paths(context.root, paths_to_check)
+        question_scope = (
+            frozenset(_scope_paths(context.root, paths_to_check)) if paths_to_check else None
+        )
         documents = [corpus.read_document(context.root, path) for path in paths]
         if stale_limit is not None:
             for entry in lint.stale_dates(documents, stale_limit):
@@ -77,7 +80,11 @@ def run(words: Sequence[str]) -> int:
             findings.extend(lint.check_document(document, strict="--strict" in parsed.switches))
         for document in documents:
             findings.extend(lint.reference_findings(context.root, document, document_cache))
-        findings.extend(lint.question_findings(context.root, documents=document_cache))
+        findings.extend(
+            lint.question_findings(
+                context.root, documents=document_cache, related_to=question_scope
+            )
+        )
     except KbError as error:
         if str(error).startswith((WHO, "Usage:")):
             raise
@@ -134,6 +141,16 @@ def _article_paths(root: Path, supplied_paths: Sequence[str]) -> list[str]:
             raise SPEC.usage_error()
         matched_paths.update(corpus.markdown_files(root, relpath))
     return sorted(matched_paths)
+
+
+def _scope_paths(root: Path, supplied_paths: Sequence[str]) -> list[str]:
+    """Resolve the original lint scopes for filtering question context and target paths."""
+    scopes = []
+    for supplied_path in supplied_paths:
+        resolved = corpus.resolve_path(root, supplied_path, WHO)
+        if resolved is not None:
+            scopes.append(resolved)
+    return list(dict.fromkeys(scopes))
 
 
 def _summary(errors: int, warnings: int, files: int) -> str:
