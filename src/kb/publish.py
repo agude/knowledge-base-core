@@ -10,7 +10,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import corpus, curation, lint, locators, model, names, snapshot, source_records
+from kb import corpus, curation, git, lint, locators, model, names, snapshot, source_records
+from kb.errors import KbError
 from kb.link_index import LinkIndex
 
 ARTICLES = "knowledge"
@@ -346,6 +347,119 @@ def v5_findings(
             problems = [problem] if problem is not None else []
         findings.extend(lint.Finding(path, 1, "error", f"V5: {problem}") for problem in problems)
     return findings
+
+
+def record_range_findings(git_directory: Path, since: str) -> list[lint.Finding]:
+    """Check source-record changes between a commit and the bare repository's HEAD."""
+    directory = git_directory.expanduser().resolve()
+    if not directory.is_dir():
+        raise KbError(f"lint: Git directory is not a directory: {git_directory}")
+    if len(since) not in {40, 64} or any(
+        character not in "0123456789abcdefABCDEF" for character in since
+    ):
+        raise KbError("lint: --records-since requires a full Git commit SHA")
+
+    previous_commit = _bare_commit(directory, since, "baseline")
+    current_commit = _bare_commit(directory, "HEAD", "HEAD")
+    changed = git.run_bytes(
+        directory,
+        "--git-dir",
+        str(directory),
+        "diff",
+        "--find-renames",
+        "--name-status",
+        "-z",
+        previous_commit,
+        current_commit,
+        "--",
+        "sources",
+    )
+    if changed.returncode != 0:
+        detail = changed.stderr.decode("utf-8", errors="replace").rstrip("\n")
+        raise KbError(f"lint: cannot compare source records: {detail or 'Git diff failed'}")
+
+    try:
+        changes = parse_name_status(changed.stdout.decode("utf-8"))
+    except UnicodeDecodeError as error:
+        raise KbError("lint: source-record paths must be valid UTF-8") from error
+    current = _bare_source_snapshot(directory, current_commit)
+    baseline = _bare_source_snapshot(directory, previous_commit)
+    return v5_findings(changes, current, baseline)
+
+
+def _bare_commit(git_directory: Path, revision: str, label: str) -> str:
+    """Resolve one commit name through an explicit bare Git directory."""
+    result = git.run(
+        git_directory,
+        "--git-dir",
+        str(git_directory),
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        f"{revision}^{{commit}}",
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise KbError(f"lint: cannot read {label} commit {revision}")
+    return result.stdout.strip()
+
+
+def _bare_source_snapshot(git_directory: Path, commit_id: str) -> snapshot.GitFiles:
+    """Read source paths and blobs from one commit in a bare Git directory."""
+    listing = git.run_bytes(
+        git_directory,
+        "--git-dir",
+        str(git_directory),
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        commit_id,
+        "--",
+        "sources",
+    )
+    if listing.returncode != 0:
+        detail = listing.stderr.decode("utf-8", errors="replace").rstrip("\n")
+        raise KbError(f"lint: cannot read source-record tree: {detail or 'Git ls-tree failed'}")
+
+    entries: list[tuple[str, str, bytes]] = []
+    try:
+        for record in listing.stdout.split(b"\0"):
+            if not record:
+                continue
+            metadata, raw_path = record.split(b"\t", 1)
+            raw_mode, kind, object_id = metadata.split()
+            if kind == b"blob":
+                entries.append((raw_path.decode("utf-8"), raw_mode.decode("ascii"), object_id))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise KbError("lint: Git returned a malformed source-record tree") from error
+
+    object_ids = [object_id for _, _, object_id in entries]
+    blobs = git.run_bytes(
+        git_directory,
+        "--git-dir",
+        str(git_directory),
+        "cat-file",
+        "--batch",
+        input_bytes=b"".join(object_id + b"\n" for object_id in object_ids),
+    )
+    if blobs.returncode != 0:
+        raise KbError("lint: cannot read source-record blobs")
+
+    files: dict[str, tuple[str, bytes]] = {}
+    offset = 0
+    try:
+        for source_path, file_mode, object_id in entries:
+            header_end = blobs.stdout.index(b"\n", offset)
+            header = blobs.stdout[offset:header_end].split()
+            if len(header) != 3 or header[0] != object_id or header[1] != b"blob":
+                raise ValueError("Git returned an unexpected blob header")
+            blob_size = int(header[2])
+            offset = header_end + 1
+            files[source_path] = (file_mode, blobs.stdout[offset : offset + blob_size])
+            offset += blob_size + 1
+    except (IndexError, ValueError) as error:
+        raise KbError("lint: Git returned malformed source-record blobs") from error
+    return snapshot.GitFiles(git_directory, files, command="lint")
 
 
 def _existing_source_problem(

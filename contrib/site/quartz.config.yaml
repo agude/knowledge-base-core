@@ -1,0 +1,36 @@
+extends: default
+
+configuration:
+  pageTitle: Knowledge Base
+  pageTitleSuffix: ""
+  enableSPA: true
+  enablePopovers: true
+  analytics: null
+  locale: en-US
+  ignorePatterns:
+    - observations/**
+    - questions/**
+    - cache/**
+    - AGENTS.md
+    - plan.md
+  links:
+    markdownLinkResolution: relative
+  publishAssets: referenced
+
+plugins:
+  - source: "@quartz-community/github-flavored-markdown"
+    options:
+      singleTilde: false
+      enableSmartyPants: false
+  - source: "@quartz-community/obsidian-flavored-markdown"
+    options:
+      preset: strict
+      math: false
+      parseTags: false
+      wikilinks: false
+      highlight: false
+      comments: false
+      parseBlockReferences: false
+      callouts: true
+      mermaid: true
+      markdownEmbeds: true

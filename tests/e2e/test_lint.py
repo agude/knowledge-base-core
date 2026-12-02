@@ -1,5 +1,8 @@
 """End-to-end tests for `kb lint`."""
 
+import shutil
+from pathlib import Path
+
 import pytest
 
 from .harness import Kb, link_fixture_pages
@@ -11,14 +14,51 @@ def test_help_describes_paths_and_switches(kb: Kb) -> None:
     assert result.returncode == 0
     assert result.stdout == (
         "Usage: kb lint [PATH...] [--strict] [--verbose]\n"
-        "       kb lint --stale [N]\n\n"
+        "       kb lint --stale [N]\n"
+        "       kb lint --records-since SHA --git-dir BARE\n\n"
         "Check article structure and metadata. PATH is under knowledge/ "
         "(default: all of knowledge/). --strict treats deprecation warnings as errors "
         "and applies V8 to every page.\n"
         "Without PATH or --strict, warnings are summarized unless you pass --verbose.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20).\n"
+        "--records-since checks V5 source-record immutability from SHA through BARE's HEAD.\n"
     )
     assert result.stderr == ""
+
+
+def test_strict_lint_runs_on_an_archive_without_git(kb: Kb, tmp_path: Path) -> None:
+    archive = tmp_path / "archive"
+    for name in ("knowledge", "sources", "questions"):
+        source = kb.content / name
+        if source.exists():
+            shutil.copytree(source, archive / name)
+
+    result = kb("lint", "--strict", env={"KB_CONTENT": str(archive)})
+
+    assert result.returncode in {0, 1}
+    assert "Lint:" in result.stdout
+    assert result.stderr == ""
+
+
+def test_records_since_checks_a_bare_repository_range(git_kb: Kb, tmp_path: Path) -> None:
+    source = git_kb.content / "sources" / "vendor-guide.md"
+    baseline = git_kb.git("rev-parse", "HEAD").strip()
+    bare = tmp_path / "content.git"
+    git_kb.git("clone", "--bare", str(git_kb.content), str(bare))
+
+    source.write_text(source.read_text(encoding="utf-8") + "Changed body.\n", encoding="utf-8")
+    git_kb.git("add", "sources/vendor-guide.md")
+    git_kb.git("commit", "-q", "-m", "Change an existing source record")
+    git_kb.git("push", "-q", str(bare), "main")
+
+    result = git_kb("lint", "--records-since", baseline, "--git-dir", str(bare))
+
+    assert result.returncode == 1
+    assert (
+        "sources/vendor-guide.md:1: error: V5: existing source records allow only adding superseded_by"
+        in (result.stdout)
+    )
+    assert result.stdout.endswith(f"V5: 1 error(s) since {baseline}\n")
 
 
 def test_clean_article_has_the_exact_summary(kb: Kb) -> None:
@@ -230,7 +270,9 @@ def test_path_outside_knowledge_is_a_usage_error(kb: Kb) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == (
-        "Usage: kb lint [PATH...] [--strict] [--verbose]\n       kb lint --stale [N]\n"
+        "Usage: kb lint [PATH...] [--strict] [--verbose]\n"
+        "       kb lint --stale [N]\n"
+        "       kb lint --records-since SHA --git-dir BARE\n"
     )
 
 

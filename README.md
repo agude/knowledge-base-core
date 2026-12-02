@@ -25,6 +25,7 @@ kb export DIR [--git-dir BARE] [--root CONTENT] [--force]
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
+kb lint --records-since SHA --git-dir BARE  # check V5 across a Git range
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
 kb edit {replace,append,insert,move,remove,supersede,meta,extract,merge} ...
@@ -319,6 +320,7 @@ the correction as an edit to an existing record.
 ```sh
 kb lint [PATH...] [--strict] [--verbose]
 kb lint --stale [N]
+kb lint --records-since SHA --git-dir BARE
 ```
 
 With no path, `kb lint` checks every Markdown article under `knowledge/`. A
@@ -420,6 +422,12 @@ use `PATH:LINE: error|warning: MESSAGE`. The totals line has the form
 an error or cannot read its input. Warnings alone exit 0. Deprecation warnings
 have a `deprecated:` prefix. With `--strict`, lint reports and counts them as
 errors. Usage errors print the usage line.
+
+`kb lint --records-since SHA --git-dir BARE` checks V5 source-record
+immutability between the full commit SHA and `HEAD` in a bare Git repository.
+It uses the same rule as publication validation: existing Markdown records may
+only gain a valid `superseded_by` field. Findings exit 1. This mode reads Git
+objects directly and does not need a checked-out content directory.
 
 #### `kb new` and `kb edit meta`
 

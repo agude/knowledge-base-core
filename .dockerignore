@@ -1,0 +1,8 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE.md
+!contrib/
+!contrib/site/
+!contrib/site/**

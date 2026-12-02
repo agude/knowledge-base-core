@@ -1,0 +1,65 @@
+services:
+  builder:
+    build:
+      context: ../..
+      dockerfile: contrib/site/Dockerfile
+      args:
+        BUILDER_UID: ${BUILDER_UID:-1100}
+        BUILDER_GID: ${BUILDER_GID:-1100}
+    environment:
+      BARE_REPO: /repo/content.git
+      OUTPUT_DIR: /output
+      POLL_MINUTES: ${POLL_MINUTES:-5}
+      SITE_BASE_URL: ${SITE_BASE_URL:-}
+    volumes:
+      - type: bind
+        source: ${BARE_REPO_PATH:-/volume1/homes/agude/git/knowledge-content.git}
+        target: /repo/content.git
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: site-output
+        target: /output
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    image: nginx:1.31.10-alpine
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        test -s /etc/nginx/htpasswd
+        || { echo 'web - htpasswd file is missing or empty' >&2; exit 1; };
+        exec nginx -g 'daemon off;'
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${SITE_PORT:-38417}:80"
+    volumes:
+      - type: volume
+        source: site-output
+        target: /srv/site
+        read_only: true
+      - type: bind
+        source: ${HTPASSWD_FILE:-./htpasswd}
+        target: /etc/nginx/htpasswd
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./nginx.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  site-output:

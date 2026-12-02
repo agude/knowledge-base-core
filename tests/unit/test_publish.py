@@ -10,6 +10,7 @@ import pytest
 
 from kb import curation, lint, model, publish, snapshot
 from kb import git as git_module
+from kb.errors import KbError
 
 from .test_hook import git, repo
 
@@ -51,6 +52,103 @@ def test_vanished_paths_are_deleted_files_and_rename_sources() -> None:
     ]
 
     assert publish.vanished_paths(changes) == frozenset({"knowledge/gone.md", "knowledge/was.md"})
+
+
+RECORD = (
+    b"---\n"
+    b'title: "Existing source"\n'
+    b"date: 2026-10-01\n"
+    b'origin: "Test source"\n'
+    b"synced: 2026-10-26\n"
+    b"---\n\nOriginal body.\n"
+)
+NEW_RECORD = (
+    b"---\n"
+    b'title: "Replacement source"\n'
+    b"date: 2026-10-02\n"
+    b'origin: "Test source"\n'
+    b"synced: 2026-10-26\n"
+    b"---\n\nReplacement body.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_findings"),
+    [
+        pytest.param("unchanged", 0, id="unchanged-record"),
+        pytest.param("superseded-by", 0, id="only-superseded-by-added"),
+        pytest.param("body", 1, id="body-changed"),
+        pytest.param("front-matter", 1, id="front-matter-changed"),
+        pytest.param("deleted", 1, id="record-deleted"),
+        pytest.param("renamed", 1, id="record-renamed"),
+        pytest.param("added", 0, id="new-record-added"),
+        pytest.param("page", 0, id="non-record-page-changed"),
+    ],
+)
+def test_v5_checks_a_bare_repository_commit_range(
+    tmp_path: Path, case: str, expected_findings: int
+) -> None:
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/page.md": ARTICLE.encode(),
+            "sources/existing.md": RECORD,
+        },
+    )
+    bare = tmp_path / "content.git"
+    git(tmp_path, "clone", "--bare", str(root), str(bare))
+    git(root, "remote", "add", "bare", str(bare))
+    baseline = git(root, "rev-parse", "HEAD").strip()
+
+    if case == "unchanged":
+        _write(root, "knowledge/page.md", ARTICLE + "Another page change.\n")
+    elif case == "superseded-by":
+        _write(root, "sources/replacement.md", NEW_RECORD.decode("utf-8"))
+        _write(
+            root,
+            "sources/existing.md",
+            RECORD.decode("utf-8").replace(
+                "---\n\n", "superseded_by: sources/replacement.md\n---\n\n"
+            ),
+        )
+    elif case == "body":
+        _write(root, "sources/existing.md", RECORD.decode("utf-8").replace("Original", "Edited"))
+    elif case == "front-matter":
+        _write(
+            root,
+            "sources/existing.md",
+            RECORD.decode("utf-8").replace('title: "Existing source"', 'title: "Edited source"'),
+        )
+    elif case == "deleted":
+        (root / "sources/existing.md").unlink()
+    elif case == "renamed":
+        (root / "sources/existing.md").rename(root / "sources/renamed.md")
+    elif case == "added":
+        _write(root, "sources/new.md", NEW_RECORD.decode("utf-8"))
+    elif case == "page":
+        _write(root, "knowledge/page.md", ARTICLE + "Another page change.\n")
+    else:
+        pytest.fail(f"unexpected case: {case}")
+
+    git(root, "add", "--all")
+    git(root, "commit", "-q", "-m", f"Apply {case} case")
+    git(root, "push", "-q", "bare", "main")
+
+    findings = publish.record_range_findings(bare, baseline)
+
+    assert len(findings) == expected_findings
+    if case in {"body", "front-matter", "deleted", "renamed"}:
+        assert findings[
+            0
+        ].message == "V5: existing source records allow only adding superseded_by" or (
+            case in {"deleted", "renamed"}
+            and findings[0].message == "V5: existing source records cannot be deleted"
+        )
+
+
+def test_record_range_requires_a_full_commit_sha(tmp_path: Path) -> None:
+    with pytest.raises(KbError, match="requires a full Git commit SHA"):
+        publish.record_range_findings(tmp_path, "abc")
 
 
 @pytest.mark.parametrize(
