@@ -1281,6 +1281,8 @@ def test_hand_commit_on_top_of_committed_batch_rebases_without_amending(
             + "\n## 3. Remote\n\nRemote hand paragraph.\n\nLocal hand line.\n"
         )
         _resolve_rebase(kb, hand_path, reconciled)
+    recorded = kb("curate", "rebase", run, reviewed_sha)
+    assert recorded.returncode == 0, recorded.stderr
 
     assert "Local hand commit on top" in run_git(kb.content, "log", "--format=%s", "-5")
     finished = kb("curate", "finish", run)
@@ -1460,7 +1462,6 @@ def test_pre_rebase_hook_failure_reports_that_no_rebase_started(remote_git_kb: K
     before = _head(kb)
     upstream_before = _batch_ref(kb, run, "upstream")
     base_before = _batch_ref(kb, run, "base")
-    base_before = _batch_ref(kb, run, "base")
 
     rebased = kb("curate", "rebase", run, reviewed_sha)
 
@@ -1526,8 +1527,10 @@ def test_open_batch_review_rebase_and_finish_preserves_the_hand_edit(remote_git_
 
     assert rebased.returncode == 1
     assert "git rebase --continue" in rebased.stderr
+    assert f"kb curate rebase {run} {reviewed_sha}" in rebased.stderr
     assert _batch_ref(kb, run, "base") == base
     assert _batch_ref(kb, run, "upstream") == reviewed_sha
+    assert not (kb.content / ".git/kb-curate-review").exists()
     conflict = (kb.content / "knowledge/workflow.md").read_text(encoding="utf-8")
     assert "<<<<<<<" in conflict, rebased.stderr
 
@@ -1541,7 +1544,7 @@ def test_open_batch_review_rebase_and_finish_preserves_the_hand_edit(remote_git_
 
     repeated = kb("curate", "rebase", run, reviewed_sha)
     assert repeated.returncode == 0, repeated.stderr
-    assert f"Batch base already recorded: {reviewed_sha}" in repeated.stdout
+    assert f"Batch base recorded: {reviewed_sha}" in repeated.stdout
     finished = kb("curate", "finish", run)
 
     assert finished.returncode == 0, finished.stderr
@@ -1580,6 +1583,7 @@ def test_committed_batch_review_rebase_and_finish_preserves_the_hand_edit(
 
     assert rebased.returncode == 1
     assert "git rebase --continue" in rebased.stderr
+    assert f"kb curate rebase {run} {reviewed_sha}" in rebased.stderr
     merged = (
         ARTICLE.replace("A durable workflow fact.", "A reconciled workflow fact, confirmed.")
         + "\n## 3. Remote hand edit\n\nKeep this paragraph.\n"
@@ -1588,6 +1592,9 @@ def test_committed_batch_review_rebase_and_finish_preserves_the_hand_edit(
 
     assert run_git(kb.content, "log", "-1", "--format=%s").strip() == original_subject
     assert run_git(kb.content, "rev-parse", "HEAD^").strip() == reviewed_sha
+    repeated = kb("curate", "rebase", run, reviewed_sha)
+    assert repeated.returncode == 0, repeated.stderr
+    assert f"Batch base recorded: {reviewed_sha}" in repeated.stdout
     finished = kb("curate", "finish", run)
 
     assert finished.returncode == 0, finished.stderr
@@ -1597,6 +1604,38 @@ def test_committed_batch_review_rebase_and_finish_preserves_the_hand_edit(
     published = run_git(kb.origin, "show", "refs/heads/main:knowledge/workflow.md")
     assert "A reconciled workflow fact, confirmed." in published
     assert "Keep this paragraph." in published
+
+
+def test_abandon_clears_refs_after_git_skips_the_batch_commit(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _page_batch(kb, "knowledge/workflow.md")
+    page = kb.content / "knowledge/workflow.md"
+    page.write_text(ARTICLE.replace("A durable workflow fact.", "Curated resolution."))
+    writer = _clone(kb, "writer")
+    _push_from(
+        writer,
+        "knowledge/workflow.md",
+        ARTICLE.replace("A durable workflow fact.", "A hand-edited workflow fact."),
+    )
+
+    refused = kb("curate", "finish", run)
+    assert refused.returncode == 1
+    reviewed_sha = _reviewed_sha(refused.stderr, run)
+    rebased = kb("curate", "rebase", run, reviewed_sha)
+    assert rebased.returncode == 1
+    assert "git rebase --continue" in rebased.stderr
+
+    run_git(kb.content, "rebase", "--skip")
+    assert not (kb.content / "observations/batches" / f"{run}.json").exists()
+    assert _batch_ref(kb, run, "base") is not None
+
+    abandoned = kb("curate", "abandon", run)
+
+    assert abandoned.returncode == 0, abandoned.stderr
+    assert f"Cleared refs for skipped batch {run}." in abandoned.stdout
+    assert _batch_ref(kb, run, "base") is None
+    assert _batch_ref(kb, run, "upstream") is None
 
 
 def test_add_add_conflict_uses_the_reviewed_rebase_path(remote_git_kb: Kb) -> None:
@@ -1630,6 +1669,8 @@ def test_add_add_conflict_uses_the_reviewed_rebase_path(remote_git_kb: Kb) -> No
         "knowledge/shared.md",
         "---\ntitle: Shared\nupdated: 2026-10-20\n---\n# Shared\n\nHand version kept. Batch details reviewed.\n",
     )
+    recorded = kb("curate", "rebase", run, reviewed_sha)
+    assert recorded.returncode == 0, recorded.stderr
     finished = kb("curate", "finish", run)
 
     assert finished.returncode == 0, finished.stderr

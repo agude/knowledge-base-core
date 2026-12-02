@@ -103,7 +103,7 @@ DROP_SPEC = Spec(
 )
 ABANDON_SPEC = Spec(
     usage="curate abandon RUN",
-    summary="Remove an untouched, uncommitted batch and its local review refs.",
+    summary="Remove an untouched batch or clear refs left by a skipped batch commit.",
 )
 AMEND_SPEC = Spec(
     usage="curate amend RUN FILENAME LOCATOR...",
@@ -369,7 +369,7 @@ def _drop_command(words: Sequence[str]) -> int:
 
 
 def _abandon_command(words: Sequence[str]) -> int:
-    """Remove an untouched, uncommitted batch and its per-clone refs."""
+    """Remove an untouched batch or refs orphaned by a skipped batch commit."""
     parsed = args.parse(ABANDON_SPEC, words)
     if parsed.help:
         sys.stdout.write(ABANDON_SPEC.help_text())
@@ -387,7 +387,22 @@ def _abandon_command(words: Sequence[str]) -> int:
         git_directory = lock.git_dir(root, WHO)
         backend = lock.default_backend(sys.platform)
         with lock.write_lock(git_directory, wait, backend):
-            batch = _read_batch(root, parsed.words[0])
+            run_id = parsed.words[0]
+            try:
+                batch = _read_batch(root, run_id)
+            except KbError as error:
+                if str(error) != f"{WHO}: batch not found: {run_id}":
+                    raise
+                if run_id in _worktree_manifest_ids(root):
+                    raise
+                run_refs = {
+                    name for name in curation_refs.refs(root) if _ref_batch_id(name) == run_id
+                }
+                if not run_refs:
+                    raise
+                curation_refs.delete(root, run_id)
+                sys.stdout.write(f"Cleared refs for skipped batch {run_id}.\n")
+                return 0
             if _committed_batch(root, batch) is not None:
                 raise KbError(
                     f"{WHO}: batch is committed; publish it with kb curate finish {batch.id}"
@@ -724,7 +739,6 @@ def _rebase_command(words: Sequence[str]) -> int:
             if branch is None:
                 raise KbError(f"{WHO}: HEAD is detached; check out a branch before rebasing")
             _require_commit_id(root, reviewed_sha)
-            _recover_review(root, branch)
             committed = _committed_batch(root, batch)
             if committed is not None and _is_published(root, committed, branch):
                 if not _has_origin(root):
@@ -747,11 +761,6 @@ def _rebase_command(words: Sequence[str]) -> int:
             run_ids = tuple(dict.fromkeys((*unpublished, batch.id)))
             rewritten = False
             if upstream_status is not None:
-                if previous_upstream is None:
-                    for run_id in unpublished:
-                        previous_upstream = curation_refs.read(root, run_id, "upstream")
-                        if previous_upstream is not None:
-                            break
                 upstream_sha = upstream_status.upstream_commit
                 assert upstream_sha is not None
                 rewritten = previous_upstream is not None and not _is_ancestor(
@@ -794,6 +803,21 @@ def _rebase_command(words: Sequence[str]) -> int:
                     sys.stdout.write(f"Batch base already recorded: {reviewed_sha}\n")
                     return 0
 
+                already_rebased = committed is not None and _is_ancestor(
+                    root, reviewed_sha, committed
+                )
+                if already_rebased and (
+                    not rewritten
+                    or previous_upstream is None
+                    or not _is_ancestor(root, previous_upstream, "HEAD")
+                ):
+                    upstream = upstream_status.upstream_commit
+                    _record_review_refs(root, run_ids, reviewed_sha, upstream)
+                    sys.stdout.write(
+                        f"Batch base recorded: {reviewed_sha}\nRun: kb curate finish {batch.id}\n"
+                    )
+                    return 0
+
             if committed is None:
                 _finish(root, git_directory, batch.id, no_push=True, reviewed_rebase=True)
                 committed = _committed_batch(root, batch)
@@ -803,31 +827,15 @@ def _rebase_command(words: Sequence[str]) -> int:
             rebase_args = _reviewed_rebase_args(
                 root, reviewed_sha, previous_upstream, rewritten=rewritten
             )
-            before_rebase = head_commit(root)
             rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", *rebase_args)
             if rebased.returncode != 0:
                 detail = rebased.stderr.rstrip("\n") or rebased.stdout.rstrip("\n")
                 if _rebase_in_progress(root):
-                    if upstream_status is not None:
-                        assert upstream_status.upstream_commit is not None
-                        pending = _pending_review_path(root)
-                        _publish_manifest(
-                            git_directory,
-                            pending,
-                            "\n".join(
-                                (
-                                    branch,
-                                    before_rebase,
-                                    reviewed_sha,
-                                    upstream_status.upstream_commit,
-                                    *run_ids,
-                                )
-                            ),
-                        )
                     raise KbError(
                         f"{WHO}: rebase onto {reviewed_sha} stopped; resolve files, run "
-                        f"git add PATH... and git rebase --continue, then run: "
-                        f"kb curate finish {batch.id}" + (f"\n{detail}" if detail else "")
+                        f"git add PATH... and git rebase --continue, then rerun: "
+                        f"kb curate rebase {batch.id} {reviewed_sha}"
+                        + (f"\n{detail}" if detail else "")
                     )
                 raise KbError(
                     f"{WHO}: git rebase onto {reviewed_sha} failed; no rebase started"
@@ -894,38 +902,6 @@ def _record_review_refs(
             curation_refs.write(root, run_id, base=reviewed_sha, upstream=upstream)
 
 
-def _pending_review_path(root: Path) -> Path:
-    return (
-        root
-        / _git_output(
-            root,
-            "rev-parse",
-            "--git-path",
-            "kb-curate-review",
-            message="cannot locate pending review",
-        ).strip()
-    )
-
-
-def _recover_review(root: Path, branch: str) -> None:
-    """Record a stopped review only after Git finishes replacing the old branch tip."""
-    pending = _pending_review_path(root)
-    if not pending.is_file():
-        return
-    saved_branch, previous_head, base, upstream, *run_ids = pending.read_text(
-        encoding="utf-8"
-    ).splitlines()
-    original = git.run(root, "rev-parse", "--verify", "--quiet", "ORIG_HEAD")
-    if (
-        saved_branch == branch
-        and original.stdout.strip() == previous_head
-        and _is_ancestor(root, base, "HEAD")
-        and not _is_ancestor(root, previous_head, "HEAD")
-    ):
-        _record_review_refs(root, run_ids, base, upstream if _has_origin(root) else None)
-    pending.unlink()
-
-
 def _rebase_in_progress(root: Path) -> bool:
     """Whether Git left a rebase state directory in the current worktree."""
     for name in ("rebase-merge", "rebase-apply"):
@@ -963,7 +939,6 @@ def _finish(
     branch = _branch(root)
     if branch is None:
         raise KbError(f"{WHO}: HEAD is detached; check out a branch before finishing")
-    _recover_review(root, branch)
     has_origin = _has_origin(root)
     no_origin_refusal = not no_push and not has_origin and not batch.pages
     if not no_push and not has_origin and batch.pages:
@@ -1134,8 +1109,22 @@ def _tracking_before_rewrite(
         f"refs/remotes/origin/{branch}",
         optional_locks=False,
     )
+    if not history.stdout.splitlines():
+        return tracking
+    unique_to_base = git.run(
+        root,
+        "rev-list",
+        base,
+        "--not",
+        tracking,
+        optional_locks=False,
+    )
+    if unique_to_base.returncode != 0:
+        detail = unique_to_base.stderr.rstrip("\n")
+        raise KbError(f"{WHO}: cannot inspect tracking history" + (f": {detail}" if detail else ""))
+    candidates = set(unique_to_base.stdout.splitlines())
     for tip in history.stdout.splitlines():
-        if _is_ancestor(root, tip, base) and not _is_ancestor(root, tip, tracking):
+        if tip in candidates:
             return tip
     return tracking
 
@@ -2584,11 +2573,14 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
     if git.run(root, "rev-parse", "--git-dir", optional_locks=False).returncode == 0:
         ref_names = curation_refs.refs(root)
         manifests = _worktree_manifest_ids(root)
-        findings.extend(
-            f"orphaned curation ref {name}; batch manifest is missing"
-            for name in ref_names
-            if _ref_batch_id(name) not in manifests
-        )
+        for name in ref_names:
+            run_id = _ref_batch_id(name)
+            if run_id in manifests:
+                continue
+            finding = f"orphaned curation ref {name}; batch manifest is missing"
+            if run_id is not None:
+                finding += f"; clear with: kb curate abandon {run_id}"
+            findings.append(finding)
     for path in paths:
         if path.suffix == ".json":
             try:

@@ -1117,6 +1117,8 @@ def test_finish_checks_and_publishes_legacy_batches_together(
         (root / second_page).write_text(reviewed.replace("A durable fact.", "A curated fact."))
         git(root, "add", "--", second_page)
         git(root, "-c", "core.editor=true", "rebase", "--continue")
+        code, _, error = _run(capsys, "rebase", second, hand)
+        assert code == 0, error
 
     code, _, error = _run(capsys, "finish", first)
 
@@ -1261,7 +1263,7 @@ def test_rebase_without_origin_releases_review_refs(
 
 
 @pytest.mark.parametrize("abort", [False, True], ids=["continue", "abort"])
-def test_conflicted_rewrite_records_review_only_after_rebase_completes(
+def test_conflicted_rewrite_records_review_when_rebase_command_retries(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],
     abort: bool,
@@ -1285,7 +1287,9 @@ def test_conflicted_rewrite_records_review_only_after_rebase_completes(
     code, _, error = _run(capsys, "rebase", run, original)
     assert code == 1
     assert "git rebase --continue" in error
+    assert f"kb curate rebase {run} {original}" in error
     assert _refs(root, run) == {"base": mistaken, "upstream": mistaken}
+    assert not (root / ".git/kb-curate-review").exists()
 
     if abort:
         git(root, "rebase", "--abort")
@@ -1301,6 +1305,10 @@ def test_conflicted_rewrite_records_review_only_after_rebase_completes(
     (root / page).write_text(ARTICLE + "\nCurated resolution after review.\n")
     git(root, "add", "--", page)
     git(root, "-c", "core.editor=true", "rebase", "--continue")
+    code, output, error = _run(capsys, "rebase", run, original)
+    assert code == 0, error
+    assert f"Batch base recorded: {original}" in output
+    assert _refs(root, run) == {"base": original, "upstream": original}
     code, _, error = _run(capsys, "finish", run)
 
     assert code == 0, error

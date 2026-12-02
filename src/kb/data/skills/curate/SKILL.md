@@ -160,7 +160,9 @@ commits alive until publication or abandonment.
 clean, every observation member is still pending, and the manifest is the only
 dirty worktree path. It refuses if any member has a recorded completion
 (including an interrupted completion), defer, or drop decision; finish that
-batch instead. `drop` always
+batch instead. If `git rebase --skip` removes a batch commit and its manifest,
+`kb doctor` points to `kb curate abandon RUN`; abandon clears the batch refs
+when no linked worktree has the manifest. `drop` always
 requires `RUN FILENAME --reason TEXT` and keeps the batch open.
 
 Harvest skips Codex auto-approval reviewer sessions.
@@ -398,8 +400,11 @@ unpushed local commits and leaves dropped upstream commits out of the new
 branch. With no usable `upstream` ref, it uses a plain rebase onto `SHA`.
 
 After a history rewrite, review the exact upstream SHA that finish names, then
-run the printed command. If Git stops with conflicts, resolve the files, stage
-them, run `git rebase --continue`, and then run `kb curate finish RUN`. A
+run the printed command. When `git rebase` stops, it does not record the
+reviewed SHA in the refs. Resolve the files, stage them, and run
+`git rebase --continue`. Once it completes, rerun
+`kb curate rebase RUN SHA`; the command finds the batch already on `SHA` and
+records the refs. Then run `kb curate finish RUN`. A
 successful reviewed rebase records the reviewed SHA in `base` and the fetched
 tip in `upstream`. A refusal or abort after an upstream rewrite preserves the
 previous upstream comparison point. If `upstream` is missing, finish uses the
@@ -420,7 +425,8 @@ batch commit is unpublished; `kb doctor` names that batch and points to
 `kb curate finish RUN`. Doctor uses the same finish hint for a held sync. It
 also names curation refs retained by a committed
 batch; finish checks publication and clears those refs when the batch is
-published. A ref is orphaned only when no linked worktree has its manifest.
+published. A ref is orphaned only when no linked worktree has its manifest;
+doctor points to `kb curate abandon RUN` to clear an orphaned ref.
 Every `kb curate start` mode refuses and prints `run: kb curate finish RUN`. Repeat
 `kb curate finish RUN` when the remote is reachable; it checks upstream changes
 before rebasing. If publication fails after the local commit, resolve the reported cause and repeat

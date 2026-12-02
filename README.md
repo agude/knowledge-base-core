@@ -694,7 +694,10 @@ the required `kb curate finish RUN` command. `kb curate abandon RUN` removes an
 uncommitted batch only when the index is clean, every observation member is
 still pending, and the manifest is the only dirty worktree path. If any member
 has a recorded completion (including an interrupted completion), defer, or
-drop decision, settle the remaining members and finish the batch.
+drop decision, settle the remaining members and finish the batch. If
+`git rebase --skip` removes a batch commit and its manifest, `kb doctor` points
+to `kb curate abandon RUN`; abandon clears the batch refs when no linked
+worktree has the manifest.
 `kb curate drop` always requires `RUN FILENAME --reason TEXT`; it drops one
 pending observation and keeps the batch open.
 It pushes when `origin` is configured, unless you pass `--no-push`. Page batch
@@ -898,11 +901,12 @@ the previous upstream commit. Without the ref, a batch whose parent holds
 unpushed local commits is also refused this way; review the printed SHA and
 run the printed rebase command.
 
-If Git stops with conflicts, resolve the files, stage them, run
-`git rebase --continue`, and then run `kb curate finish RUN`. On a successful
-reviewed rebase, kb records the reviewed SHA in `base` and the fetched tip in
-`upstream`. An aborted rebase leaves the previous review in effect. After an
-automatic rebase, finish records the checked upstream SHA in both refs before
+When `git rebase` stops, it does not record the reviewed SHA in the refs.
+Resolve the files, stage them, and run `git rebase --continue`. Once it
+completes, rerun `kb curate rebase RUN SHA`; the command finds the batch
+already on `SHA` and records the refs. Then run `kb curate finish RUN`. An
+aborted rebase leaves the previous review in effect. After an automatic
+rebase, finish records the checked upstream SHA in both refs before
 pushing. A rejected push leaves the rebased commits and review refs in place
 for the next finish. Publication releases the refs. Without origin, rebase
 also releases both refs.
@@ -1454,7 +1458,8 @@ units in `~/.config/systemd/user/`, as the install section below describes.
 check's name and message. Each `WARN` or `FAIL` line is followed by a `fix:`
 line. The curation check names refs retained by a committed batch and points
 to `kb curate finish RUN`; it calls a ref orphaned only when no linked worktree
-has that batch's manifest. Doctor exits 1 when a check fails. It only reads: it
+has that batch's manifest and points to `kb curate abandon RUN` to clear an
+orphaned ref. Doctor exits 1 when a check fails. It only reads: it
 takes no lock, sets
 `GIT_OPTIONAL_LOCKS=0`, never fetches, and writes no file. A check that cannot
 gather its facts reports why, and the other checks still run.

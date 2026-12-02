@@ -329,6 +329,11 @@ def test_doctor_reports_a_curation_ref_without_a_manifest(remote_git_kb: Kb) -> 
         f"WARN curation: orphaned curation ref refs/kb/curate/{run}/upstream" in line
         for line in lines
     )
+    assert any(
+        f"kb curate abandon {run}" in line
+        for line in lines
+        if f"orphaned curation ref refs/kb/curate/{run}/upstream" in line
+    )
 
 
 def test_doctor_does_not_call_a_batch_in_another_worktree_orphaned(

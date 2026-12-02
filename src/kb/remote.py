@@ -129,7 +129,8 @@ def integrate(
             return Result(
                 pulled=pulled,
                 errors=(
-                    f"sync: push origin/{remote.branch} refused; HEAD no longer contains {target}",
+                    f"sync: push origin/{remote.branch} refused; local branch {remote.branch} "
+                    f"no longer contains {target}",
                 ),
             )
         # The ancestry check makes this a fast-forward push. The lease also rejects a rewind.
