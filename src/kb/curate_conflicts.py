@@ -230,7 +230,7 @@ def _ranges(
     if side == "before":
         if not is_ancestor(root, batch_commit, endpoint):
             raise KbError(f"curate: batch commit {batch_commit} is not an ancestor of HEAD")
-        if base == parent:
+        if is_ancestor(root, parent, base):
             return []
         if not is_ancestor(root, base, parent):
             raise KbError(

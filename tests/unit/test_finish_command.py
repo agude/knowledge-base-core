@@ -1307,7 +1307,7 @@ def test_conflicted_rewrite_records_review_when_rebase_command_retries(
     git(root, "-c", "core.editor=true", "rebase", "--continue")
     code, output, error = _run(capsys, "rebase", run, original)
     assert code == 0, error
-    assert f"Batch base recorded: {original}" in output
+    assert f"Batch base: {original}" in output
     assert _refs(root, run) == {"base": original, "upstream": original}
     code, _, error = _run(capsys, "finish", run)
 

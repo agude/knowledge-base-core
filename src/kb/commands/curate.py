@@ -388,21 +388,12 @@ def _abandon_command(words: Sequence[str]) -> int:
         backend = lock.default_backend(sys.platform)
         with lock.write_lock(git_directory, wait, backend):
             run_id = parsed.words[0]
-            try:
-                batch = _read_batch(root, run_id)
-            except KbError as error:
-                if str(error) != f"{WHO}: batch not found: {run_id}":
-                    raise
-                if run_id in _worktree_manifest_ids(root):
-                    raise
-                run_refs = {
-                    name for name in curation_refs.refs(root) if _ref_batch_id(name) == run_id
-                }
-                if not run_refs:
-                    raise
-                curation_refs.delete(root, run_id)
-                sys.stdout.write(f"Cleared refs for skipped batch {run_id}.\n")
-                return 0
+            curation.validate_run_id(run_id)
+            directory = _fixed_directory(root, BATCHES, create=False, optional=True)
+            manifest_path = None if directory is None else directory / f"{run_id}.json"
+            if manifest_path is None or not (manifest_path.exists() or manifest_path.is_symlink()):
+                return _clear_stranded_refs(root, run_id)
+            batch = _read_batch(root, run_id)
             if _committed_batch(root, batch) is not None:
                 raise KbError(
                     f"{WHO}: batch is committed; publish it with kb curate finish {batch.id}"
@@ -761,6 +752,13 @@ def _rebase_command(words: Sequence[str]) -> int:
             run_ids = tuple(dict.fromkeys((*unpublished, batch.id)))
             rewritten = False
             if upstream_status is not None:
+                if previous_upstream is None:
+                    # A batch without its own ref uses the comparison point of an earlier
+                    # unpublished batch, so a rewrite is still replayed with --onto.
+                    for run_id in unpublished:
+                        previous_upstream = curation_refs.read(root, run_id, "upstream")
+                        if previous_upstream is not None:
+                            break
                 upstream_sha = upstream_status.upstream_commit
                 assert upstream_sha is not None
                 rewritten = previous_upstream is not None and not _is_ancestor(
@@ -803,27 +801,14 @@ def _rebase_command(words: Sequence[str]) -> int:
                     sys.stdout.write(f"Batch base already recorded: {reviewed_sha}\n")
                     return 0
 
-                already_rebased = committed is not None and _is_ancestor(
-                    root, reviewed_sha, committed
-                )
-                if already_rebased and (
-                    not rewritten
-                    or previous_upstream is None
-                    or not _is_ancestor(root, previous_upstream, "HEAD")
-                ):
-                    upstream = upstream_status.upstream_commit
-                    _record_review_refs(root, run_ids, reviewed_sha, upstream)
-                    sys.stdout.write(
-                        f"Batch base recorded: {reviewed_sha}\nRun: kb curate finish {batch.id}\n"
-                    )
-                    return 0
-
             if committed is None:
                 _finish(root, git_directory, batch.id, no_push=True, reviewed_rebase=True)
                 committed = _committed_batch(root, batch)
                 if committed is None:
                     raise KbError(f"{WHO}: batch commit was not created; run finish again")
 
+            if previous_upstream is None and upstream_status is not None:
+                _refuse_unreviewed_commits_below(root, batch.id, committed, reviewed_sha)
             rebase_args = _reviewed_rebase_args(
                 root, reviewed_sha, previous_upstream, rewritten=rewritten
             )
@@ -867,6 +852,26 @@ def _rebase_command(words: Sequence[str]) -> int:
         raise KbError(f"{WHO}: {error}") from error
     except (OSError, RuntimeError, UnicodeError) as error:
         raise KbError(f"{WHO}: {error}") from error
+
+
+def _refuse_unreviewed_commits_below(
+    root: Path, run_id: str, committed: str, reviewed_sha: str
+) -> None:
+    """Refuse a plain rebase that would replay commits origin may have dropped.
+
+    Without an upstream ref, kb cannot tell a commit that a rewrite removed from origin
+    from a local commit that was never pushed, so the curator chooses.
+    """
+    parent = curate_conflicts.commit_parent(root, committed)
+    if _is_ancestor(root, parent, reviewed_sha):
+        return
+    raise KbError(
+        f"{WHO}: batch {run_id} has no upstream ref, and HEAD holds commits below the batch "
+        f"that {reviewed_sha} lacks; origin may have dropped them in a rewrite. Review them: "
+        f"git log --oneline {reviewed_sha}..{parent}. To drop them all: "
+        f"git rebase --onto {reviewed_sha} {parent}. Then rerun: "
+        f"kb curate rebase {run_id} {reviewed_sha}"
+    )
 
 
 def _fetch_rebase_upstream(root: Path) -> remote.RemoteStatus | None:
@@ -1071,9 +1076,13 @@ def _publication_preflight(
             tracking_rewound = tracking is not None and not _is_ancestor(
                 root, tracking, upstream_sha
             )
-            parent_missing = earliest_commit is not None and not _is_ancestor(
-                root, curate_conflicts.commit_parent(root, earliest_commit), upstream_sha
+            # An open batch will be committed on HEAD, so HEAD plays the parent's part.
+            below_batch = (
+                curate_conflicts.commit_parent(root, earliest_commit)
+                if earliest_commit is not None
+                else head_commit(root)
             )
+            parent_missing = not _is_ancestor(root, below_batch, upstream_sha)
             rewritten = tracking_rewound or parent_missing
             if tracking_rewound:
                 assert tracking is not None
@@ -2606,6 +2615,47 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
     return tuple(findings)
 
 
+def _clear_stranded_refs(root: Path, run_id: str) -> int:
+    """Clear the refs of a batch whose manifest no commit, stash, or worktree still holds.
+
+    This is the state `git rebase --skip` of a batch commit leaves behind.
+    """
+    if not any(_ref_batch_id(name) == run_id for name in curation_refs.refs(root)):
+        raise KbError(f"{WHO}: batch not found: {run_id}")
+    if _rebase_in_progress(root):
+        raise KbError(
+            f"{WHO}: a rebase is in progress; run git rebase --continue or git rebase --abort, "
+            f"then rerun: kb curate abandon {run_id}"
+        )
+    if run_id in _worktree_manifest_ids(root):
+        raise KbError(f"{WHO}: batch {run_id} is open in another worktree")
+    stashes = git.run(root, "stash", "list", "--format=%H", optional_locks=False)
+    if stashes.returncode != 0:
+        raise KbError(f"{WHO}: cannot list stashes")
+    holders = git.run(
+        root,
+        "log",
+        "--all",
+        *stashes.stdout.split(),
+        "--format=%H",
+        "--diff-filter=A",
+        "--",
+        f"{BATCHES}/{run_id}.json",
+        optional_locks=False,
+    )
+    if holders.returncode != 0:
+        raise KbError(f"{WHO}: cannot search history for batch {run_id}")
+    if holders.stdout.strip():
+        holder = holders.stdout.split()[0]
+        raise KbError(
+            f"{WHO}: commit {holder} still holds batch {run_id}; check out its branch or "
+            f"apply its stash, then run kb curate finish {run_id}"
+        )
+    curation_refs.delete(root, run_id)
+    sys.stdout.write(f"Cleared refs for batch {run_id}; no commit, stash, or worktree holds it.\n")
+    return 0
+
+
 def _worktree_manifest_ids(root: Path) -> set[str]:
     """Find batch manifests in every linked worktree before calling a ref orphaned."""
     result = git.run(root, "worktree", "list", "--porcelain", optional_locks=False)
@@ -2617,9 +2667,10 @@ def _worktree_manifest_ids(root: Path) -> set[str]:
         for line in result.stdout.splitlines()
         if line.startswith("worktree ")
     ]
+    prefix = git_paths.repository_prefix(root, WHO)
     manifests: set[str] = set()
     for worktree in worktrees:
-        directory = _fixed_directory(worktree, BATCHES, create=False, optional=True)
+        directory = _fixed_directory(worktree / prefix, BATCHES, create=False, optional=True)
         if directory is None:
             continue
         manifests.update(

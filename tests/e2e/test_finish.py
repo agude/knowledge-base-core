@@ -1544,7 +1544,7 @@ def test_open_batch_review_rebase_and_finish_preserves_the_hand_edit(remote_git_
 
     repeated = kb("curate", "rebase", run, reviewed_sha)
     assert repeated.returncode == 0, repeated.stderr
-    assert f"Batch base recorded: {reviewed_sha}" in repeated.stdout
+    assert f"Batch base: {reviewed_sha}" in repeated.stdout
     finished = kb("curate", "finish", run)
 
     assert finished.returncode == 0, finished.stderr
@@ -1594,7 +1594,7 @@ def test_committed_batch_review_rebase_and_finish_preserves_the_hand_edit(
     assert run_git(kb.content, "rev-parse", "HEAD^").strip() == reviewed_sha
     repeated = kb("curate", "rebase", run, reviewed_sha)
     assert repeated.returncode == 0, repeated.stderr
-    assert f"Batch base recorded: {reviewed_sha}" in repeated.stdout
+    assert f"Batch base: {reviewed_sha}" in repeated.stdout
     finished = kb("curate", "finish", run)
 
     assert finished.returncode == 0, finished.stderr
@@ -1633,7 +1633,9 @@ def test_abandon_clears_refs_after_git_skips_the_batch_commit(remote_git_kb: Kb)
     abandoned = kb("curate", "abandon", run)
 
     assert abandoned.returncode == 0, abandoned.stderr
-    assert f"Cleared refs for skipped batch {run}." in abandoned.stdout
+    assert (
+        f"Cleared refs for batch {run}; no commit, stash, or worktree holds it." in abandoned.stdout
+    )
     assert _batch_ref(kb, run, "base") is None
     assert _batch_ref(kb, run, "upstream") is None
 
