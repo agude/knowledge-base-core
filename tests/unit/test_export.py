@@ -1,5 +1,6 @@
 """Tests for the site export transformations and generated content."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -9,6 +10,12 @@ import pytest
 from kb import export, git, locators, model
 from kb.errors import KbError
 from kb.question import Claim
+
+
+@pytest.mark.parametrize("field", ["kind", "private", "recheck"])
+def test_export_drops_retired_page_fields(field: str) -> None:
+    text = f"---\ntitle: Page\n{field}: old\n---\n\n# Page\n"
+    assert export._render_page("knowledge/page.md", text) == "---\ntitle: Page\n---\n\n# Page\n"
 
 
 @pytest.mark.parametrize(
@@ -791,8 +798,8 @@ def test_protects_unsafe_destinations(
         ("wrong", True, "without a valid"),
         ("symlink", True, "without a valid"),
         ("directory", True, "without a valid"),
-        (export.EXPORT_MARKER_CONTENT, False, "not empty"),
-        (export.EXPORT_MARKER_CONTENT, True, None),
+        ("inventory", False, "not empty"),
+        ("inventory", True, None),
     ],
     ids=[
         "missing-without-force",
@@ -812,10 +819,14 @@ def test_force_requires_the_export_marker(
     (output / "keep.txt").write_text("keep", encoding="utf-8")
     if marker == "symlink":
         target = tmp_path / "marker-target"
-        target.write_text(export.EXPORT_MARKER_CONTENT, encoding="utf-8")
+        target.write_text(json.dumps(export._inventory(output)), encoding="utf-8")
         (output / export.EXPORT_MARKER).symlink_to(target)
     elif marker == "directory":
         (output / export.EXPORT_MARKER).mkdir()
+    elif marker == "inventory":
+        (output / export.EXPORT_MARKER).write_text(
+            json.dumps(export._inventory(output)), encoding="utf-8"
+        )
     elif marker is not None:
         (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
 
@@ -833,7 +844,9 @@ def test_replace_output_rechecks_the_moved_tree_and_restores_an_invalid_director
 ) -> None:
     output = tmp_path / "site"
     output.mkdir()
-    (output / export.EXPORT_MARKER).write_text(export.EXPORT_MARKER_CONTENT, encoding="utf-8")
+    (output / "old.txt").write_text("old", encoding="utf-8")
+    marker = json.dumps(export._inventory(output))
+    (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
     original = tmp_path / "original"
     replacement = tmp_path / "replacement"
     replacement.mkdir()
@@ -855,9 +868,7 @@ def test_replace_output_rechecks_the_moved_tree_and_restores_an_invalid_director
         export._replace_output(staging, output, force=True)
 
     assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
-    assert (original / export.EXPORT_MARKER).read_text(encoding="utf-8") == (
-        export.EXPORT_MARKER_CONTENT
-    )
+    assert (original / export.EXPORT_MARKER).read_text(encoding="utf-8") == marker
     assert (staging / "new.txt").read_text(encoding="utf-8") == "new"
 
 
@@ -870,8 +881,9 @@ def test_replace_output_restores_the_old_tree_after_install_failure(
 ) -> None:
     output = tmp_path / "site"
     output.mkdir()
-    (output / export.EXPORT_MARKER).write_text(export.EXPORT_MARKER_CONTENT, encoding="utf-8")
     (output / "old.txt").write_text("old", encoding="utf-8")
+    marker = json.dumps(export._inventory(output))
+    (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
     temporary = tmp_path / "temporary"
     staging = temporary / "tree"
     staging.mkdir(parents=True)
@@ -905,9 +917,7 @@ def test_replace_output_restores_the_old_tree_after_install_failure(
         assert f"previous export kept at {backup}" in capsys.readouterr().err
         return
     assert (output / "old.txt").read_text(encoding="utf-8") == "old"
-    assert (output / export.EXPORT_MARKER).read_text(encoding="utf-8") == (
-        export.EXPORT_MARKER_CONTENT
-    )
+    assert (output / export.EXPORT_MARKER).read_text(encoding="utf-8") == marker
     assert not list(tmp_path.glob("kb-export-previous-*"))
 
 

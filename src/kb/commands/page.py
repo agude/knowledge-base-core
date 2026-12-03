@@ -37,7 +37,7 @@ META_SPEC = Spec(
     usage="edit meta ARTICLE KEY [VALUE... | --unset | --add ALIAS | --remove ALIAS]",
     summary=(
         "Set the front-matter title or replace the alias list. Use --add or --remove "
-        "with one alias. Use --unset for deprecated ttl, verified, sources, or conflict. "
+        "with one alias. Use --unset for deprecated page fields. "
         "A title edit also updates a matching H1. "
         "Requires an open curation batch."
     ),
@@ -135,7 +135,7 @@ def run_mv(words: Sequence[str]) -> int:
         _scan(directory, "mv", (old, new) if title is None else (old, new, title))
         if title is not None:
             _check_names(root, old, (title,))
-        note = page_move.move(
+        _, note = page_move.rewrite_page(
             root, directory, batch, curate.batch_path(root, batch.id), old, target, title
         )
         report = f"Moved: {old} -> {new}"
@@ -264,6 +264,7 @@ def _extract(
         "edit",
         rewrite_context=False,
         target_mappings=plan.question_target_map(),
+        rewrite_body=plan.rewrite_question,
     )
     page_move.apply_batch(
         root,
@@ -315,6 +316,7 @@ def _merge(
         target.relpath,
         "edit",
         target_mappings=plan.question_target_map(),
+        rewrite_body=plan.rewrite_question,
     )
     page_move.apply_batch(
         root,
@@ -376,7 +378,7 @@ def _create(
 def render_template(template: str, title: str, lead: str, aliases: tuple[str, ...] = ()) -> str:
     """Render a page template and its required front matter."""
     body = files("kb").joinpath("data", "templates", f"{template}.md").read_text(encoding="utf-8")
-    text = "---\n---\n\n" + body.format(title=_heading_text(title), lead=lead)
+    text = "---\n---\n\n" + body.format(title=page_move.heading_text(title), lead=lead)
     text = model.edit_front_matter(text, "title", title, quoted=True)
     if aliases:
         text = model.edit_front_matter_list(text, "aliases", aliases)
@@ -419,7 +421,8 @@ def _edit_meta(
     path = corpus.resolve_path(root, locator.path, "edit")
     if path is None:
         raise KbError(f"edit: no article matches {article}")
-    if not articles.page_path(root, path, "edit").is_file():
+    target = articles.page_path(root, path, "edit")
+    if not target.is_file():
         raise KbError(f"edit: no such article: {path}")
     curate.check_page_scope(root, batch, path, "edit")
     original = articles.read(root, path, "edit")
@@ -430,41 +433,22 @@ def _edit_meta(
         else:
             _check_names(root, path, values)
     if key == "title":
-        text, note = _edit_title(path, original.text, values[0])
-    else:
-        note = ""
-        if operation in {"--add", "--remove"}:
-            existing = model.parse_front_matter(path, original.text).items("aliases")
-            requested = names.normalize(values[0])
-            kept = tuple(alias for alias in existing if names.normalize(alias) != requested)
-            if operation == "--add":
-                values = existing if kept != existing else (*existing, *values)
-            else:
-                values = kept
-        text = model.edit_front_matter_list(original.text, key, values)
+        changed, note = page_move.rewrite_page(
+            root, directory, batch, curate.batch_path(root, batch.id), path, target, values[0]
+        )
+        report = f"{'Edited' if changed else 'Unchanged'}: {path}"
+        return f"{report}\n{note}" if note else report
+    if operation in {"--add", "--remove"}:
+        existing = model.parse_front_matter(path, original.text).items("aliases")
+        requested = names.normalize(values[0])
+        kept = tuple(alias for alias in existing if names.normalize(alias) != requested)
+        if operation == "--add":
+            values = existing if kept != existing else (*existing, *values)
+        else:
+            values = kept
+    text = model.edit_front_matter_list(original.text, key, values)
     changed = articles.write(root, directory, original, text, "edit")
-    return f"{'Edited' if changed else 'Unchanged'}: {path}{note}"
-
-
-def _edit_title(path: str, text: str, title: str) -> tuple[str, str]:
-    document = model.parse(path, text)
-    note = ""
-    if document.h1 is None:
-        note = "\nNote: the article has no H1 to update."
-    elif document.h1 != document.title:
-        note = "\nNote: kept the existing H1 because it differs from the old title."
-    elif document.h1 != title:
-        lines = text.split("\n")
-        position = document.h1_positions[0]
-        ending = "\r" if lines[position].endswith("\r") else ""
-        lines[position] = f"# {_heading_text(title)}{ending}"
-        text = "\n".join(lines)
-    return model.edit_front_matter(text, "title", title, quoted=True), note
-
-
-def _heading_text(title: str) -> str:
-    heading = title.strip()
-    return heading if model.heading(f"# {heading}") == (1, heading) else heading + " #"
+    return f"{'Edited' if changed else 'Unchanged'}: {path}"
 
 
 def _check_names(root: Path, path: str, values: tuple[str, ...]) -> None:

@@ -425,8 +425,8 @@ checks names in the staged snapshot.
 
 `updated` must be a valid `YYYY-MM-DD` date. Lint warns once per legacy
 `<!-- kb-section: ... -->` marker and once per legacy `sources`, `ttl`,
-`verified`, or `conflict` field in front matter. The retired front-matter
-`conflict` flag only produces its deprecation warning; it does not add a
+`verified`, `conflict`, `kind`, `private`, or `recheck` field in front matter.
+The retired front-matter `conflict` flag only produces its deprecation warning; it does not add a
 `, conflict` suffix to article headers. V6 validates open gap and conflict
 question contexts, conflict targets, and claim sources. Proposals skip V6
 context checks; lint reports a missing, malformed, or content-repository
@@ -524,9 +524,10 @@ at commit time.
 Titles and aliases must be unique across pages, ignoring case and runs of
 whitespace. Each alias is one shell argument. Pass a list to replace the
 aliases, or use `--add` or `--remove` to change one alias. `--unset` removes
-the deprecated `ttl`, `verified`, `sources`, or `conflict` field. A title edit
-updates the H1 if it matches the old title. If the H1 differs or is missing,
-the command prints a note and changes only the front matter.
+the deprecated `ttl`, `verified`, `sources`, `conflict`, `kind`, `private`, or
+`recheck` field. A title edit updates the H1 if it matches the old title and
+rewrites links and conflict targets whose heading anchors change. If the H1
+differs or is missing, the command prints a note and changes only the front matter.
 
 #### `kb mv` and `kb rm`
 
@@ -543,9 +544,9 @@ under `knowledge/`. Include the page you intend to move or remove in
 
 `kb mv` updates incoming Markdown links in `knowledge/` and open question bodies,
 relative links in the moved page, matching open question contexts, and conflict
-targets that point into the moved page. A title change also rewrites conflict
-targets on an H1 whose heading changes. It preserves
-query strings and fragments and includes the affected files in the batch.
+targets that point into the moved page. A title change also rewrites links and
+conflict targets whose heading anchors change. The command preserves query
+strings and includes the affected files in the batch.
 `--title` changes the front-matter title, adds the old title as an alias, and
 updates the H1 when it matches the old title. The command reports a distinct H1.
 
@@ -565,7 +566,7 @@ kb edit merge FROM INTO [--under HEADING]
 Start a page batch with `kb curate start --pages PATH...`. Include the
 existing source page for extract, or both pages for merge. The commands add
 rewritten knowledge pages to the batch. Extract and merge add open questions
-whose contexts or conflict targets they update. Run `kb lint` and
+whose contexts, conflict targets, or body links they update. Run `kb lint` and
 `kb curate finish` to validate and commit the result.
 
 Before extracting or merging, convert legacy `sources` in front matter or
@@ -1005,7 +1006,7 @@ kb curate rebase RUN SHA
 
 `kb curate rebase RUN SHA` fetches origin and checks for new overlapping
 changes after `SHA`. It uses the validation and message from `finish --no-push`
-to commit an open batch. When the previous `upstream` shares history with HEAD,
+to commit an open batch. When the previous upstream shares history with HEAD,
 rebase uses that history to select the local commits to replay onto `SHA`.
 This preserves unpushed local commits and leaves dropped upstream commits out
 of the new branch. A plain `git rebase origin/BRANCH` can replay commits that
@@ -1022,15 +1023,13 @@ the batch, then `git cherry-pick` your own commits from the list, oldest
 first (the list shows newest first), and run `kb sync`.
 
 If upstream history was rewritten, review the exact SHA printed by finish and
-run the printed rebase command. A rewrite refusal keeps the previous upstream
-as the comparison point. If the `upstream` ref is missing (a batch from an
-older kb, or one started before origin was fetched), finish refuses as
-rewritten when either the pre-fetch tracking commit or the parent of the
-earliest unpublished batch commit is missing from the fetched branch. If
-another fetch already recorded the rewrite, the tracking reflog can supply
-the previous upstream commit. Without the ref, a batch whose parent holds
-unpushed local commits is also refused this way; review the printed SHA and
-run the printed rebase command.
+run the printed rebase command. Both commands check the recorded upstream,
+the pre-fetch tracking tip, and the tracking reflog for former upstream
+commits in local history. This includes upstream commits integrated after
+the batch started. When the reflog is unavailable and the refs do not explain
+local commits, finish and rebase require an explicit decision to keep or drop
+them. An explicit decision to keep local commits is stored in the clone's
+`refs/kb/curate/RUN/reviewed` ref.
 
 If the rebase stops before applying the batch commit, `kb curate finish RUN`
 reports that a rebase is in progress. When `kb curate rebase` encounters a
@@ -1043,7 +1042,7 @@ aborted rebase leaves the previous review in effect. After an automatic
 rebase, finish records the checked upstream SHA in both refs before pushing.
 A rejected push leaves the rebased commits and review refs in place for the
 next finish. Publication releases the refs. Without origin, rebase also
-releases both refs.
+releases the refs.
 
 `--no-push` checks local commits but does not fetch. With origin configured, it
 leaves the batch committed locally; finish checks upstream changes when it is
@@ -1220,7 +1219,8 @@ kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]
 
 `kb export` copies `knowledge/` and `sources/` into a publishable tree while
 keeping their relative paths. It removes legacy section markers and the
-deprecated `ttl`, `verified`, `sources`, and `conflict` front-matter fields.
+deprecated `ttl`, `verified`, `sources`, `conflict`, `kind`, `private`, and
+`recheck` front-matter fields.
 Observation locators in footnotes become plain text. Local links to content
 outside the exported tree become their visible label; links between exported
 pages and links to source records remain links. Non-Markdown files are copied
@@ -1252,9 +1252,12 @@ Without `--git-dir`, the content root must be a Git worktree. `--commit SHA`
 limits `recent.md` to history through the selected full commit ID; the default
 is the bare repository's `HEAD`.
 
-Output Markdown uses UTF-8 and LF line endings. Every export writes the fixed
-marker file `DIR/.kb-export`. `--force` replaces a non-empty `DIR` only when
-that marker file has the expected content; otherwise the command refuses.
+Output Markdown uses UTF-8 and LF line endings. Every export writes its
+inventory to `DIR/.kb-export`, including the SHA-256 hash of each file.
+`--force` replaces a non-empty `DIR` only when its contents match the
+inventory. The command reports up to ten unexpected, missing, or changed
+paths. For an export with an older marker that lacks an inventory, remove
+`DIR` by hand once before exporting again.
 The command refuses a `DIR` that is itself a symlink. Export refuses `DIR`
 when it equals home or is an ancestor of home, including `/`; a `DIR` inside
 home is allowed. It refuses `DIR` when it equals, is inside, or contains
@@ -1508,17 +1511,25 @@ Upgrade every host that works on the same content repository together:
 
 - 0.6.6 cannot read schema-4 page manifests, which `kb curate start --pages`
   and `--stale` write. Once such a batch is published, `kb curate start`
-  fails on every 0.6.6 host, and `status` and `next` fail for that batch.
+  and `kb curate triage` without `--dry-run` fail on every 0.6.6 host.
+  `status` and `next` fail for that batch.
 - 0.6.6 lint requires `verified`, and its pre-commit hook and finish also
   require `ttl` on changed pages. They reject pages created with `kb new` or
-  edited with `kb edit meta FIELD --unset`.
+  edited with `kb edit meta ARTICLE ttl --unset` or
+  `kb edit meta ARTICLE verified --unset`. Unsetting the other retired
+  fields is compatible with 0.6.6.
 - 0.6.6 has no footnote support. Its lint and hook reject footnote citations
-  of `sources/` links and `Alex, YYYY-MM-DD`; only inline-code
-  `observations/archived/…` locators pass.
+  of `sources/` links and `Alex, YYYY-MM-DD`. For compatibility, the
+  footnote definition must contain only the inline-code
+  `observations/archived/…` locator. A prefix such as “observation” also
+  fails 0.6.6 lint.
+- Markdown links to numbered sections such as `page.md#1` pass 0.6.6 lint
+  and fail the new lint. Replace them with heading anchors before editing a
+  page that contains them so it can pass the new hook.
 
-Existing pages keep working: retired fields and section markers produce
-deprecation warnings, never errors. Run `kb lint --strict` to list the
-migrations required.
+Retired fields and section markers produce deprecation warnings during
+ordinary lint and publication. Run `kb lint --strict` to list the migrations
+required.
 
 ## Setup and diagnosis
 

@@ -71,7 +71,7 @@ reference is deleted.
 - `kb edit meta ARTICLE title "New title"` — change a page title.
 - `kb edit meta ARTICLE aliases --add ALIAS` — add an alias.
 - `kb edit meta ARTICLE aliases --remove ALIAS` — remove an alias.
-- `kb edit meta ARTICLE FIELD --unset` — remove deprecated `ttl`, `verified`, `sources`, or `conflict` metadata after migrating its content.
+- `kb edit meta ARTICLE FIELD --unset` — remove deprecated `ttl`, `verified`, `sources`, `conflict`, `kind`, `private`, or `recheck` metadata after migrating its content.
 - `kb edit replace ARTICLE#N` — replace a numbered section with text from standard input.
 - `kb edit replace ARTICLE#top` — replace the lead between the H1 and first H2.
 - `kb edit append ARTICLE#N` — append paragraphs to a numbered section.
@@ -91,11 +91,15 @@ The `--pages` path must name an existing page. Start a page batch before
 creating a new page; `kb new` adds the new page to the batch. A page batch
 requires a clean worktree, selects no observations, and does not synchronize.
 Do not combine `--pages` with `--max-bytes` or `--no-sync`.
+For the first page in an empty knowledge base, run `kb new` inside an
+observation batch. You can also create and commit one page by hand, then
+open a batch with `--pages` naming that page.
 
-Include every existing page that a command will touch in `kb curate start
---pages`. This includes both pages for `merge`; `mv`, `rm`, `extract`,
-and `merge` refuse pages outside the batch scope. A move destination must be
-unused. Before `rm`, clear inbound links and open-question contexts or targets.
+List the existing pages named on the command line in `kb curate start
+--pages`, including both pages for `merge`. `mv`, `extract`, and `merge`
+automatically enroll the pages whose backlinks they rewrite. A move
+destination must be unused. Before `rm`, clear inbound links and
+open-question contexts or targets.
 
 Extract and merge refuse pages whose front matter has the legacy `sources`
 field. Convert its provenance to footnotes, then run

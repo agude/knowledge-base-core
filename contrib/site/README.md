@@ -45,7 +45,9 @@ sudo docker compose up --detach
 3. In **Control Panel → Security → Certificate**, import or create the certificate for the internal hostname. Click **Configure** and assign that certificate to the reverse proxy's hostname service.
 4. Add an AdGuard Home DNS rewrite for `SITE_BASE_URL` to the NAS address. Do not add a public DNS record or router port forward.
 
-The site port binds to localhost. nginx requires basic authentication for pages, assets, `/404.html`, and `/status.html`. nginx serves Quartz's `404.html` for missing pages. The Content Security Policy permits Quartz's inline scripts and styles, `new Function`, and jsDelivr scripts used by the graph and Mermaid plugins.
+The site port binds to localhost. nginx requires basic authentication for pages, assets, `/404.html`, and `/status.html`. nginx serves Quartz's `404.html` for missing pages. The Content Security Policy permits Quartz's inline scripts and styles, `new Function`, and scripts from jsDelivr.
+
+Quartz 5.3.1 locks the graph plugin to 1.0.10. That plugin hard-codes jsDelivr URLs for D3 and PixiJS and exposes no option to use local copies. Removing jsDelivr from the policy while keeping the graph requires a change to the plugin. The Obsidian-flavored Markdown plugin renders Mermaid blocks with its bundled Pele assets and uses jsDelivr as a fallback.
 
 ## Build behavior
 
@@ -71,5 +73,7 @@ Run it from any directory:
 ```sh
 contrib/site/test.sh
 ```
+
+Check that the fixture export publishes successfully, the authenticated page response includes the expected CSP, and the asset, status, and 404 routes require authentication. The script checks headers and output files. To verify browser rendering, open the local and global graphs and a page with a Mermaid block. Confirm that the graph loads D3 and PixiJS from jsDelivr, the diagram loads Pele from the site, and the browser reports no CSP violations.
 
 The repository's `just lint` recipe does not run shellcheck. `build.sh` and `test.sh` are checked with `bash -n`, `shellcheck`, and `shellcheck -o all`.

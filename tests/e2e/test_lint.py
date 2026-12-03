@@ -324,27 +324,26 @@ def test_each_legacy_marker_warns_once_and_strict_lint_promotes_it(kb: Kb) -> No
     )
 
 
-def test_strict_promotes_each_legacy_front_matter_warning_to_an_error(kb: Kb) -> None:
+@pytest.mark.parametrize(
+    "field", ["ttl", "verified", "sources", "conflict", "kind", "private", "recheck"]
+)
+def test_strict_promotes_each_legacy_front_matter_warning_to_an_error(kb: Kb, field: str) -> None:
     article = "knowledge/legacy.md"
     (kb.content / article).write_text(
-        "---\ntitle: Legacy\nupdated: 2026-10-20\nttl: 0\nverified: bad\n"
-        "sources:\n  - missing.md\n---\n# Legacy\n",
+        f"---\ntitle: Legacy\nupdated: 2026-10-20\n{field}: old\n---\n# Legacy\n",
         encoding="utf-8",
     )
-    findings = "".join(
-        f"{article}:{line}: warning: deprecated: front matter {field}\n"
-        for line, field in enumerate(("ttl", "verified", "sources"), 4)
-    )
+    finding = f"{article}:4: warning: deprecated: front matter {field}\n"
 
     link_fixture_pages(kb)
     normal = kb("lint", article)
     strict = kb("lint", "--strict", article)
 
     assert normal.returncode == 0, normal.stderr
-    assert normal.stdout == findings + "Lint: 0 errors, 3 warnings in 1 file(s)\n"
+    assert normal.stdout == finding + "Lint: 0 errors, 1 warning in 1 file(s)\n"
     assert strict.returncode == 1
     assert strict.stdout == (
-        findings.replace(": warning: ", ": error: ") + "Lint: 3 errors, 0 warnings in 1 file(s)\n"
+        finding.replace(": warning: ", ": error: ") + "Lint: 1 error, 0 warnings in 1 file(s)\n"
     )
 
 

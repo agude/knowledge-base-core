@@ -168,6 +168,90 @@ def _finish_reviewed(kb: Kb, run: str, reviewed: str) -> None:
     assert finished.returncode == 0, finished.stderr
 
 
+@pytest.mark.parametrize(
+    "integration",
+    [
+        "pull",
+        "fetch-rebase",
+        "sync",
+        "pull-before-start",
+        "pull-no-rewrite",
+        "fetch-merge",
+        "plain-rebase",
+        "pre-fetch-only",
+        "no-reflog",
+    ],
+)
+def test_publish_preserves_origin_after_integrating_a_newer_tip(
+    tmp_path: Path, integration: str
+) -> None:
+    kb = _remote_kb(tmp_path)
+    base = _head(kb)
+    writer = _clone(kb)
+    page = "knowledge/workflow.md"
+    if integration != "pull-before-start":
+        run = _start_batch(kb, page)
+    upstream_edit = OTHER + "\nMISTAKE X.\n"
+    _push(writer, "knowledge/other.md", upstream_edit, "Upstream mistake D")
+    if integration == "sync":
+        # Sync requires a clean worktree, including the untracked batch manifest.
+        run_git(kb.content, "stash", "push", "-q", "-u")
+        synced = kb("sync")
+        assert synced.returncode == 0, synced.stderr
+        assert "Pulled: 1 commit(s)" in synced.stdout
+        run_git(kb.content, "stash", "pop", "-q")
+    elif integration == "fetch-merge":
+        run_git(kb.content, "fetch", "-q", "origin")
+        run_git(kb.content, "merge", "--ff-only", "origin/main")
+    else:
+        run_git(kb.content, "pull", "-q", "--ff-only", "origin", "main")
+    if integration == "pull-before-start":
+        run = _start_batch(kb, page)
+    assert (kb.content / "knowledge/other.md").read_text(encoding="utf-8") == upstream_edit
+    curated = ARTICLE.replace("A durable workflow fact.", "Curated resolution.")
+    _write(kb.content, page, curated)
+
+    if integration == "pull-no-rewrite":
+        finished = kb("curate", "finish", run)
+        assert finished.returncode == 0, finished.stderr
+        assert _origin_text(kb, page) == curated
+        assert _origin_text(kb, "knowledge/other.md") == upstream_edit
+        return
+
+    if integration in {"plain-rebase", "no-reflog"}:
+        committed = kb("curate", "finish", run, "--no-push")
+        assert committed.returncode == 0, committed.stderr
+    rewritten_text = THIRD + "\nRewrite Y drops D.\n"
+    reviewed = _rewrite(writer, base, "knowledge/third.md", rewritten_text)
+    if integration in {"fetch-rebase", "plain-rebase", "no-reflog"}:
+        run_git(kb.content, "fetch", "-q", "origin")
+    if integration == "plain-rebase":
+        run_git(kb.content, "rebase", "--onto", "origin/main", base)
+        assert (kb.content / "knowledge/other.md").read_text(encoding="utf-8") == upstream_edit
+    if integration in {"pre-fetch-only", "no-reflog"}:
+        run_git(kb.content, "config", "core.logAllRefUpdates", "false")
+        run_git(kb.content, "reflog", "expire", "--expire=now", "--all")
+
+    if integration != "fetch-rebase":
+        refused = kb("curate", "finish", run)
+        assert refused.returncode == 1
+        assert f"kb curate rebase {run} {reviewed}" in refused.stderr
+        assert _origin_text(kb, page) == ARTICLE
+        assert _origin_text(kb, "knowledge/other.md") == OTHER
+
+    if integration == "no-reflog":
+        refused = kb("curate", "rebase", run, reviewed)
+        assert refused.returncode == 1
+        parent = run_git(kb.content, "rev-parse", "HEAD^").strip()
+        _assert_no_ref_recovery_message(refused.stderr, run, reviewed, parent)
+        run_git(kb.content, "rebase", "--onto", reviewed, parent)
+    _finish_reviewed(kb, run, reviewed)
+    _assert_dropped_commit_absent(kb, "knowledge/other.md")
+    assert _origin_text(kb, page) == curated
+    assert _origin_text(kb, "knowledge/other.md") == OTHER
+    assert _origin_text(kb, "knowledge/third.md") == rewritten_text
+
+
 def _resolve_reviewed_rebase(kb: Kb, run: str, reviewed: str) -> None:
     stopped = kb("curate", "rebase", run, reviewed)
     assert stopped.returncode == 1
@@ -621,7 +705,10 @@ def test_legacy_batch_review_refuses_then_drops_untracked_commit(
     assert "A durable workflow fact, batch." in _origin_text(kb, "knowledge/workflow.md")
 
 
-def test_no_ref_keep_path_publishes_the_unpushed_observation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_reflog", [True, False])
+def test_no_ref_keep_path_publishes_the_unpushed_observation(
+    tmp_path: Path, with_reflog: bool
+) -> None:
     kb = _remote_kb(tmp_path)
     run = _start_batch(kb, "knowledge/workflow.md")
 
@@ -651,6 +738,9 @@ def test_no_ref_keep_path_publishes_the_unpushed_observation(tmp_path: Path) -> 
     )
     _delete_refs(kb, run)
     run_git(kb.content, "fetch", "-q", "origin")
+    if not with_reflog:
+        run_git(kb.content, "config", "core.logAllRefUpdates", "false")
+        run_git(kb.content, "reflog", "expire", "--expire=now", "--all")
     refused = kb("curate", "rebase", run, reviewed)
     assert refused.returncode == 1
     assert "has no upstream ref" in refused.stderr

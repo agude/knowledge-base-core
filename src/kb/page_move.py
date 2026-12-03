@@ -25,7 +25,7 @@ class Edit:
     content: bytes
 
 
-def move(
+def rewrite_page(
     root: Path,
     git_directory: Path,
     batch: curation.Batch,
@@ -33,48 +33,58 @@ def move(
     old: str,
     target: Path,
     title: str | None,
-) -> str | None:
-    """Prepare every content edit and register changed paths with the page batch."""
+) -> tuple[bool, str | None]:
+    """Move or retitle a page and preserve what its inbound links refer to."""
     new = target.relative_to(root).as_posix()
-    index = LinkIndex(root)
+    moving = old != new
+    who = "mv" if moving else "edit"
+    article = articles.read(root, old, who)
+    document = model.parse(old, article.text)
     content = snapshot.Worktree(root)
-    linking_pages = {link.source.locator.path for link in index.inbound(old)}
-    page_edits = []
     note = None
-    heading_target_mappings: dict[str, str] = {}
-    for path in sorted(linking_pages | {old}):
-        original = articles.page_path(root, path, "mv")
-        article = articles.read(root, path, "mv")
-        document = model.parse(path, article.text)
-        moved = path == old
-        text = _rewrite_links(content, document, article.text, old, new)
-        if moved and title is not None and title != document.title:
-            text, note = _rename(text, document, title)
-            renamed_document = model.parse(new, text)
-            heading_target_mappings.update(_changed_heading_anchors(document, renamed_document))
-        if moved or text != article.text:
-            page_edits.append(
-                Edit(original, target if moved else original, (article.bom + text).encode())
-            )
+    text = article.text
+    if title is not None and (not moving or title != document.title):
+        text, note = edit_title(text, document, title, keep_alias=moving)
+    heading_map = _changed_heading_anchors(document, model.parse(new, text))
+    if not moving and not heading_map:
+        return articles.write(root, git_directory, article, text, who), note
+
+    original = articles.page_path(root, old, who)
+    rewritten = _rewrite_links(content, document, article.text, old, new, heading_map)
+    if rewritten != article.text:
+        text = rewritten
+        if title is not None and (not moving or title != document.title):
+            text, _ = edit_title(text, document, title, keep_alias=moving)
+    page_edits = [Edit(original, target, (article.bom + text).encode())]
+    linking_pages = {link.source.locator.path for link in LinkIndex(root).inbound(old)} - {old}
+    for path in sorted(linking_pages):
+        backlink = articles.read(root, path, who)
+        text = _rewrite_links(
+            content, model.parse(path, backlink.text), backlink.text, old, new, heading_map
+        )
+        if text != backlink.text:
+            original = articles.page_path(root, path, who)
+            page_edits.append(Edit(original, original, (backlink.bom + text).encode()))
     apply_batch(
         root,
         git_directory,
         batch,
         manifest,
         page_edits,
-        "mv",
-        removed=old,
-        created=new,
+        who,
+        removed=old if moving else None,
+        created=new if moving else None,
         questions=question_edits(
             root,
             old,
             new,
-            "mv",
+            who,
             rewrite_links=True,
-            heading_target_mappings=heading_target_mappings,
+            rewrite_context=moving,
+            heading_target_mappings=heading_map,
         ),
     )
-    return note
+    return True, note
 
 
 def apply_batch(
@@ -101,7 +111,9 @@ def apply_batch(
         pages=tuple(dict.fromkeys((*batch.pages, *scoped_pages))),
         questions=tuple(dict.fromkeys((*batch.questions, *scoped_questions))),
     )
-    manifest_edit = Edit(manifest, manifest, curation.render_batch(updated).encode())
+    edits = [*page_edits, *question_changes]
+    if batch.pages and updated != batch:
+        edits.append(Edit(manifest, manifest, curation.render_batch(updated).encode()))
 
     def make_target_directory(rollback: ExitStack) -> None:
         def remove_on_failure(directory: Path) -> None:
@@ -120,7 +132,7 @@ def apply_batch(
         temporary = scratch.shared_directory(git_directory, who)
         _apply(
             temporary,
-            [*page_edits, *question_changes, manifest_edit],
+            edits,
             root / removed if removed is not None else None,
             make_target_directory,
         )
@@ -132,7 +144,12 @@ def apply_batch(
 
 
 def _rewrite_links(
-    content: snapshot.Worktree, document: model.Document, text: str, old: str, new: str
+    content: snapshot.Worktree,
+    document: model.Document,
+    text: str,
+    old: str,
+    new: str,
+    heading_map: Mapping[str, str],
 ) -> str:
     source = new if document.path == old else document.path
     source_directory = Path(source).parent
@@ -140,21 +157,27 @@ def _rewrite_links(
     lines = text.split("\n")
     for reference in links.references(document):
         local = reference.local_target(decode_percent_escapes=True)
-        if local is None or not links.split_destination(reference.destination)[0]:
+        if local is None:
             continue
         try:
             destination = content.resolve(local.path)
         except (ValueError, RuntimeError):
             continue
-        if destination == old:
-            destination = new
-        elif source_directory == Path(document.path).parent:
-            continue
-
         span = reference.span
-        _, suffix = links.split_destination(lines[span.line][span.start : span.end])
-        relative = Path(os.path.relpath(destination, source_directory)).as_posix()
-        changes[span.line][span] = quote(relative, safe="/") + suffix
+        path, suffix = links.split_destination(lines[span.line][span.start : span.end])
+        if destination == old and local.fragment is not None:
+            fragment = heading_map.get(locators.lower_heading(local.fragment))
+            if fragment is not None:
+                suffix = suffix.partition("#")[0] + "#" + quote(fragment, safe="")
+        if path and (
+            (destination == old and old != new) or source_directory != Path(document.path).parent
+        ):
+            if destination == old:
+                destination = new
+            relative = Path(os.path.relpath(destination, source_directory)).as_posix()
+            path = quote(relative, safe="/")
+        if path + suffix != lines[span.line][span.start : span.end]:
+            changes[span.line][span] = path + suffix
 
     for line, edits in changes.items():
         for span in sorted(edits, key=lambda item: item.start, reverse=True):
@@ -162,27 +185,37 @@ def _rewrite_links(
     return "\n".join(lines)
 
 
-def _rename(text: str, document: model.Document, title: str) -> tuple[str, str | None]:
-    aliases = document.items("aliases")
+def edit_title(
+    text: str, document: model.Document, title: str, *, keep_alias: bool
+) -> tuple[str, str | None]:
     old_title = document.title
     note = None
     if document.h1 is None:
-        note = "Note: the page has no H1 to update."
+        noun = "page" if keep_alias else "article"
+        note = f"Note: the {noun} has no H1 to update."
     elif document.h1 != old_title:
-        note = f"Note: kept the H1 {document.h1!r} because it differs from the old title."
-    else:
+        heading = f"H1 {document.h1!r}" if keep_alias else "existing H1"
+        note = f"Note: kept the {heading} because it differs from the old title."
+    elif document.h1 != title:
         lines = model.split_raw_lines(text)
         index = document.h1_positions[0]
         line = lines[index]
         ending = line[len(line.rstrip("\r\n")) :]
-        heading = f"# {title.strip()}"
-        if model.heading(heading) != (1, title.strip()):
-            heading += " #"
-        lines[index] = heading + ending
+        lines[index] = f"# {heading_text(title)}{ending}"
         text = "".join(lines)
-    if old_title and all(names.normalize(old_title) != names.normalize(alias) for alias in aliases):
+    aliases = document.items("aliases")
+    if (
+        keep_alias
+        and old_title
+        and all(names.normalize(old_title) != names.normalize(alias) for alias in aliases)
+    ):
         text = model.edit_front_matter_list(text, "aliases", (*aliases, old_title))
     return model.edit_front_matter(text, "title", title, quoted=True), note
+
+
+def heading_text(title: str) -> str:
+    heading = title.strip()
+    return heading if model.heading(f"# {heading}") == (1, heading) else heading + " #"
 
 
 def _changed_heading_anchors(before: model.Document, after: model.Document) -> dict[str, str]:
@@ -237,40 +270,52 @@ def question_edits(
     rewrite_context: bool = True,
     target_mappings: Mapping[str, Mapping[str, str]] | None = None,
     heading_target_mappings: Mapping[str, str] | None = None,
+    rewrite_body: Callable[[snapshot.Worktree, model.Document, str], str] | None = None,
 ) -> list[Edit]:
-    """Update matching contexts, conflict targets, and, for moves, question body links."""
+    """Update matching contexts, conflict targets, and Markdown body links."""
     edits: list[Edit] = []
     content = snapshot.Worktree(root)
     resolver = areas.PathResolver(content)
-    parse = model.parse if rewrite_links else model.parse_front_matter
+    parse = model.parse if rewrite_links or rewrite_body else model.parse_front_matter
+    heading_map = heading_target_mappings or {}
     for path, raw in _open_questions(root, who):
         text = corpus.decode_text(raw)
         document = parse(path, text)
-        updated = _rewrite_links(content, document, text, old, new) if rewrite_links else text
+        updated = text
+        if rewrite_body is not None:
+            updated = rewrite_body(content, document, text)
+        elif rewrite_links:
+            updated = _rewrite_links(content, document, text, old, new, heading_map)
         if rewrite_context and resolver.canonical_area(document.scalar("context")) == old:
             updated = model.edit_front_matter(updated, "context", new, quoted=True)
         target_value = document.scalar("target")
         if target_value is not None:
             locator = locators.parse_locator(target_value)
-            mapped = (
-                None
-                if target_mappings is None
-                else target_mappings.get(locator.path, {}).get(locator.fragment or "")
-            )
-            if mapped is not None:
-                updated = model.edit_front_matter(updated, "target", mapped, quoted=True)
-            elif target_mappings is None and locator.path == old and locator.fragment is not None:
-                fragment = (heading_target_mappings or {}).get(locator.fragment, locator.fragment)
-                updated = model.edit_front_matter(
-                    updated, "target", f"{new}#{fragment}", quoted=True
+            try:
+                target_path = content.resolve(locator.path)
+            except (ValueError, RuntimeError):
+                target_path = None
+            fragment = locator.fragment
+            mapped = None
+            if target_mappings is not None and target_path is not None:
+                fragments = target_mappings.get(target_path, {})
+                fragment_key = fragment or ""
+                mapped = fragments.get(
+                    fragment_key, fragments.get(locators.lower_heading(fragment_key))
                 )
+            elif target_path == old:
+                new_fragment = heading_map.get(locators.lower_heading(fragment or ""), fragment)
+                if new != old or new_fragment != fragment:
+                    mapped = str(locators.Locator(new, new_fragment))
+            if mapped is not None and mapped != target_value:
+                updated = model.edit_front_matter(updated, "target", mapped, quoted=True)
         if updated != text:
             try:
                 bom, _ = corpus.split_bom(raw.decode("utf-8"))
             except UnicodeDecodeError as error:
                 raise KbError(f"{who}: {path} is not valid UTF-8: {error.reason}") from error
-            target_path = root / path
-            edits.append(Edit(target_path, target_path, (bom + updated).encode()))
+            question_path = root / path
+            edits.append(Edit(question_path, question_path, (bom + updated).encode()))
     return edits
 
 

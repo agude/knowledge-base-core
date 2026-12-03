@@ -32,7 +32,9 @@ MAX_ARTICLE_LINES = 300
 MAX_ARTICLE_H2S = 15
 DEFAULT_STALE_LIMIT = 20
 TEMPLATE_PLACEHOLDER = "**TODO: Replace this paragraph with the page lead.**"
-RETIRED_PAGE_FIELDS = frozenset({"ttl", "verified", "sources", "conflict"})
+RETIRED_PAGE_FIELDS = frozenset(
+    {"ttl", "verified", "sources", "conflict", "kind", "private", "recheck"}
+)
 _SENTENCE_END = re.compile(
     rf"""(?ix)
     (?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\betc)(?<!\bcf)(?<!\bfig)(?<!\bno)(?<!\bu\.s)

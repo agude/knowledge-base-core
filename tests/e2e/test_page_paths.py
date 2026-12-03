@@ -290,6 +290,50 @@ def test_move_with_title_preserves_conflict_heading_targets_by_position(
     assert f'target: "{new}#{expected_anchor}"' in moved_question
 
 
+@pytest.mark.parametrize("command", ["move", "title-only"])
+def test_title_change_preserves_links_to_duplicate_headings(git_kb: Kb, command: str) -> None:
+    old = "knowledge/device.md"
+    new = "knowledge/renamed.md" if command == "move" else old
+    _write(
+        git_kb,
+        old,
+        _page("Device", "[Self](#device-2).\n\n## Device\n\nFirst.\n\n## Device\n\nSecond.\n"),
+    )
+    inbound = _write(
+        git_kb,
+        "knowledge/manual.md",
+        _page(
+            "Device manual",
+            "[Title](device.md?view=full#device) [First](device.md#device-1) See note.[^second]\n\n"
+            "[^second]: [Second](device.md#device-2).\n",
+        ),
+    )
+    question = _write(
+        git_kb,
+        OPEN,
+        f"---\ntitle: Device conflict\ncontext: knowledge/infra\nkind: conflict\ntarget: {old}#device-2\n"
+        'claims:\n  - {"text": "First", "source": "Alex, 2026-10-19"}\n'
+        '  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+        "---\n\n[Title](../../knowledge/device.md#device) [First](../../knowledge/device.md#device-1).\n",
+    )
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", old)
+
+    if command == "move":
+        _ok(git_kb, "mv", old, new, "--title", "Peripheral")
+    else:
+        _ok(git_kb, "edit", "meta", old, "title", "Peripheral")
+    _ok(git_kb, "curate", "finish")
+
+    filename = Path(new).name
+    assert "[Self](#device-1)" in (git_kb.content / new).read_text(encoding="utf-8")
+    assert f"[Title]({filename}?view=full#peripheral)" in inbound.read_text()
+    assert f"[First]({filename}#device)" in inbound.read_text()
+    assert f"[^second]: [Second]({filename}#device-1)" in inbound.read_text()
+    assert f'target: "{new}#device-1"' in question.read_text()
+    assert f"[Title](../../{new}#peripheral) [First](../../{new}#device)" in question.read_text()
+
+
 def test_remove_refuses_a_page_targeted_by_an_open_conflict(git_kb: Kb) -> None:
     page = "knowledge/user/targeted.md"
     _write(git_kb, page, _page("Targeted", "Status.\n"))

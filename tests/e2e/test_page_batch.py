@@ -47,6 +47,55 @@ def _refused(kb: Kb, words: Sequence[str], message: str, *, stdin: str | None = 
     assert message in result.stderr
 
 
+@pytest.mark.parametrize("first_page", ["observation-batch", "manual-page"])
+def test_first_page_can_be_created_without_an_existing_page(git_kb: Kb, first_page: str) -> None:
+    kb = git_kb
+    kb.git("rm", "-qr", "knowledge")
+    kb.git("commit", "-qm", "Start with no knowledge pages")
+    article = kb.content / PAGE
+    if first_page == "observation-batch":
+        observation = kb.content / "observations/pending/request.md"
+        observation.parent.mkdir(parents=True, exist_ok=True)
+        observation.write_text(
+            "---\ntitle: First page\ncreated: 2026-10-20\n---\n\nDocument the first fact.\n",
+            encoding="utf-8",
+        )
+        kb.git("add", "observations/pending/request.md")
+        kb.git("commit", "-qm", "Record request for the first page")
+        started = _ok(kb, "curate", "start", "--no-sync", "--observation", "request")
+        run = next(
+            line.removeprefix("Created batch: ")
+            for line in started.splitlines()
+            if line.startswith("Created batch: ")
+        )
+        _ok(kb, "new", PAGE, "--template", "page", "--title", "First page")
+        _ok(kb, "edit", "replace", f"{PAGE}#top", stdin="The first curated fact.\n")
+        _ok(
+            kb,
+            "curate",
+            "complete",
+            run,
+            "request.md",
+            "--disposition",
+            "incorporated",
+            f"{PAGE}#top",
+        )
+    else:
+        article.parent.mkdir(parents=True, exist_ok=True)
+        article.write_text(
+            "---\ntitle: First page\nupdated: 2026-10-20\n---\n\n# First page\n",
+            encoding="utf-8",
+        )
+        kb.git("add", PAGE)
+        kb.git("commit", "-qm", "Create the first page")
+        _start(kb)
+        _ok(kb, "edit", "replace", f"{PAGE}#top", stdin="The first curated fact.\n")
+
+    _ok(kb, "curate", "finish", "--no-push")
+
+    assert "The first curated fact." in kb.git("show", f"HEAD:{PAGE}")
+
+
 def test_page_batch_commits_a_new_page_and_metadata_change_once(git_kb: Kb) -> None:
     kb = git_kb
     _prepare(kb)
@@ -191,9 +240,18 @@ def test_meta_edits_keep_title_and_h1_in_sync_and_preserve_bom_and_crlf(git_kb: 
     assert b"aliases:" not in (kb.content / PAGE).read_bytes()
 
 
-@pytest.mark.parametrize("field", ["ttl", "verified", "sources", "conflict"])
+@pytest.mark.parametrize(
+    "field", ["ttl", "verified", "sources", "conflict", "kind", "private", "recheck"]
+)
 def test_meta_unsets_each_retired_front_matter_field(git_kb: Kb, field: str) -> None:
     _prepare(git_kb)
+    page = git_kb.content / PAGE
+    if field in {"kind", "private", "recheck"}:
+        page.write_bytes(
+            page.read_bytes().replace(b"title: A\r\n", f"title: A\r\n{field}: old\r\n".encode())
+        )
+        git_kb.git("commit", "-qam", "Set retired page field")
+    assert f"{field}:" in page.read_text(encoding="utf-8").split("---", 2)[1]
     _start(git_kb)
 
     _ok(git_kb, "edit", "meta", PAGE, field, "--unset")

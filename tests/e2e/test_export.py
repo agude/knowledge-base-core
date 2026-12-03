@@ -1,5 +1,7 @@
 """End-to-end tests for `kb export` against isolated fixture repositories."""
 
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -181,7 +183,15 @@ def test_export_builds_bare_repo_history_and_preserves_relative_tree(
     result = kb("export", str(output), "--git-dir", str(bare), "--root", str(archive))
 
     assert result.returncode == 0, result.stderr
-    assert (output / ".kb-export").read_text(encoding="utf-8") == "kb export tree\n"
+    inventory = json.loads((output / ".kb-export").read_text(encoding="utf-8"))
+    assert list(inventory) == sorted(inventory)
+    assert inventory == {
+        path.relative_to(output).as_posix(): (
+            None if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
+        )
+        for path in output.rglob("*")
+        if path != output / ".kb-export"
+    }
     assert (output / "knowledge/area/page.md").is_file()
     assert (output / "sources/guide.md").is_file()
     assert (output / "index.md").is_file()
@@ -258,7 +268,7 @@ def test_export_recent_history_stops_at_selected_commit(tmp_path: Path, kb: Kb) 
     assert "Remove obsolete page" not in recent
 
 
-def test_export_is_repeatable_and_force_removes_stale_files(tmp_path: Path, kb: Kb) -> None:
+def test_export_is_repeatable_and_force_removes_only_exported_files(tmp_path: Path, kb: Kb) -> None:
     _, bare, archive = make_export_repository(tmp_path)
     output = tmp_path / "site"
     args = (str(output), "--git-dir", str(bare), "--root", str(archive))
@@ -270,18 +280,68 @@ def test_export_is_repeatable_and_force_removes_stale_files(tmp_path: Path, kb: 
         for path in sorted(output.rglob("*"))
         if path.is_file()
     }
-    (output / "stale.txt").write_text("stale", encoding="utf-8")
-
     second = kb("export", *args, "--force")
 
     assert second.returncode == 0, second.stderr
-    assert not (output / "stale.txt").exists()
     current = {
         path.relative_to(output).as_posix(): path.read_bytes()
         for path in sorted(output.rglob("*"))
         if path.is_file()
     }
     assert current == original
+    asset = "knowledge/area/diagram.bin"
+    (archive / asset).unlink()
+    updated = kb("export", *args, "--force")
+    assert updated.returncode == 0, updated.stderr
+    assert not (output / asset).exists()
+
+
+def test_force_preserves_unexpected_missing_and_changed_paths(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "site"
+    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
+    first = kb("export", *args)
+    assert first.returncode == 0, first.stderr
+    marker = (output / ".kb-export").read_bytes()
+    (output / "manual-notes.txt").write_text("My notes.", encoding="utf-8")
+    (output / "empty-directory").mkdir()
+    (output / "index.md").write_text("My index.", encoding="utf-8")
+    (output / "disputed.md").unlink()
+    for index in range(10):
+        (output / f"zz-{index}.txt").touch()
+
+    refused = kb("export", *args, "--force")
+
+    assert refused.returncode == 1
+    assert refused.stderr.splitlines()[1:] == [
+        "  missing: disputed.md",
+        "  unexpected: empty-directory",
+        "  changed: index.md",
+        "  unexpected: manual-notes.txt",
+        *(f"  unexpected: zz-{index}.txt" for index in range(6)),
+    ]
+    assert (output / ".kb-export").read_bytes() == marker
+    assert (output / "manual-notes.txt").read_text(encoding="utf-8") == "My notes."
+    assert (output / "index.md").read_text(encoding="utf-8") == "My index."
+    assert not (output / "disputed.md").exists()
+
+
+def test_force_refuses_an_old_marker_and_names_manual_removal(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "site"
+    output.mkdir()
+    marker = output / ".kb-export"
+    marker.write_text("kb export tree\n", encoding="utf-8")
+    notes = output / "manual-notes.txt"
+    notes.write_text("My notes.", encoding="utf-8")
+
+    refused = kb("export", str(output), "--git-dir", str(bare), "--root", str(archive), "--force")
+
+    assert refused.returncode == 1
+    assert "has no inventory" in refused.stderr
+    assert f"Remove {output} by hand once" in refused.stderr
+    assert notes.read_text(encoding="utf-8") == "My notes."
+    assert marker.read_text(encoding="utf-8") == "kb export tree\n"
 
 
 def test_nonempty_output_without_force_is_refused_without_writing(tmp_path: Path, kb: Kb) -> None:

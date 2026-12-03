@@ -1,24 +1,26 @@
 """Build a deterministic, publishable Markdown tree from the curated content areas."""
 
+import hashlib
+import json
 import os
 import posixpath
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from kb import corpus, git, links, locators, model, observation, publish, question, sections
+from kb import corpus, git, links, lint, locators, model, observation, publish, question, sections
 from kb.errors import KbError
 
 AREAS = ("knowledge", "sources")
-DEPRECATED_FIELDS = frozenset({"ttl", "verified", "sources", "conflict"})
 RECENT_LIMIT = 100
 _LOG_FORMAT = "%x1e%H%x00%cs%x00%s%x00"
 EXPORT_MARKER = ".kb-export"
-EXPORT_MARKER_CONTENT = "kb export tree\n"
+LEGACY_EXPORT_MARKER = "kb export tree\n"
 _MARKDOWN_SPECIAL = frozenset("\\`*_[]#|~!")
 
 
@@ -78,9 +80,8 @@ def build(
         resolved_git_directory,
         (common_git_directory, *protected_roots),
     )
-    _validate_existing_output(output, force)
-
     try:
+        _validate_existing_output(output, force)
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="kb-export-", dir=output.parent) as temporary:
             staging = Path(temporary) / "tree"
@@ -104,7 +105,9 @@ def build(
             )
             _write_text(staging / "recent.md", _recent_page(changes, documents))
             _write_text(staging / "disputed.md", _disputed_page(conflicts, documents))
-            _write_text(staging / EXPORT_MARKER, EXPORT_MARKER_CONTENT)
+            _write_text(
+                staging / EXPORT_MARKER, json.dumps(_inventory(staging), sort_keys=True) + "\n"
+            )
             _replace_output(staging, output, force=force)
             for path, reason in sorted(set(skipped_paths)):
                 sys.stderr.write(f"kb export: skipped symlink: {path} ({reason})\n")
@@ -194,7 +197,9 @@ def _overlaps(left: Path, right: Path) -> bool:
 
 
 def _validate_existing_output(output: Path, force: bool) -> None:
-    """Require a valid export marker before replacing a non-empty directory."""
+    """Require an unchanged export before replacing a non-empty directory."""
+    if output.is_symlink():
+        raise KbError(f"kb export: output directory must not be a symlink: {output}")
     if not output.exists():
         return
     if not output.is_dir():
@@ -203,24 +208,76 @@ def _validate_existing_output(output: Path, force: bool) -> None:
         return
     if not force:
         raise KbError(f"kb export: output directory is not empty: {output} (use --force)")
-    if not _has_export_marker(output):
+    expected = _read_inventory(output)
+    actual = _inventory(output)
+    differences = []
+    for path in sorted(expected.keys() | actual.keys()):
+        if path not in expected:
+            differences.append(f"unexpected: {path}")
+        elif path not in actual:
+            differences.append(f"missing: {path}")
+        elif actual[path] != expected[path]:
+            differences.append(f"changed: {path}")
+    if differences:
+        details = "\n".join(f"  {item}" for item in differences[:10])
         raise KbError(
-            f"kb export: refusing --force for a non-empty directory without a valid "
-            f"{EXPORT_MARKER} marker: {output}"
+            f"kb export: refusing --force because the export changed: {output}\n{details}"
         )
 
 
-def _has_export_marker(output: Path) -> bool:
-    """Whether a directory contains the expected regular export marker file."""
+def _read_inventory(output: Path) -> dict[str, str | None]:
     marker = output / EXPORT_MARKER
+    invalid = KbError(
+        f"kb export: refusing --force for a non-empty directory without a valid "
+        f"{EXPORT_MARKER} marker: {output}"
+    )
     try:
-        return (
-            not marker.is_symlink()
-            and marker.is_file()
-            and marker.read_bytes() == EXPORT_MARKER_CONTENT.encode("utf-8")
+        if marker.is_symlink() or not marker.is_file():
+            raise invalid
+        text = marker.read_text(encoding="utf-8")
+        if text == LEGACY_EXPORT_MARKER:
+            raise KbError(
+                f"kb export: old export marker has no inventory. Remove {output} by hand once."
+            )
+        inventory = json.loads(text)
+    except (OSError, ValueError) as error:
+        raise invalid from error
+    if (
+        not isinstance(inventory, dict)
+        or not inventory
+        or any(
+            path == EXPORT_MARKER
+            or (
+                digest is not None
+                and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest))
+            )
+            for path, digest in inventory.items()
         )
-    except OSError:
-        return False
+    ):
+        raise invalid
+    return dict(inventory)
+
+
+def _inventory(output: Path) -> dict[str, str | None]:
+    """Hash regular files and record directories, including empty ones."""
+    inventory: dict[str, str | None] = {}
+    directories = [output]
+    while directories:
+        for path in directories.pop().iterdir():
+            relative = path.relative_to(output).as_posix()
+            if relative == EXPORT_MARKER:
+                continue
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                inventory[relative] = None
+                directories.append(path)
+            elif stat.S_ISREG(mode):
+                with path.open("rb") as file:
+                    inventory[relative] = hashlib.file_digest(file, "sha256").hexdigest()
+            else:
+                # A symlink or special file can never match an exported entry.
+                inventory[relative] = ""
+    return inventory
 
 
 def _copy_content(
@@ -328,7 +385,7 @@ def _read_file(path: Path, root: Path, allowed_areas: tuple[str, ...] | None = N
 def _render_page(path: str, text: str) -> str:
     """Apply the Markdown transformations in parser-safe order and normalize line endings."""
     normalized = corpus.strip_bom(text).replace("\r\n", "\n").replace("\r", "\n")
-    normalized = model.drop_front_matter_fields(normalized, DEPRECATED_FIELDS)
+    normalized = model.drop_front_matter_fields(normalized, lint.RETIRED_PAGE_FIELDS)
     normalized = sections.strip_legacy_markers(normalized)
     document = model.parse(path, normalized)
     normalized = _plain_observation_footnotes(document, normalized)

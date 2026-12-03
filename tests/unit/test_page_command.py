@@ -2,7 +2,7 @@
 
 import pytest
 
-from kb.commands.page import _edit_title
+from kb import model, page_move
 
 
 @pytest.mark.parametrize(
@@ -42,8 +42,9 @@ def test_title_edits_rewrite_only_an_h1_that_matches_the_old_title(
         + (f"# {old_h1}{ending}" if old_h1 is not None else f"Body without an H1.{ending}")
     )
 
-    edited, note = _edit_title("knowledge/page.md", article, new_title)
+    document = model.parse("knowledge/page.md", article)
+    edited, note = page_move.edit_title(article, document, new_title, keep_alias=False)
 
-    assert note == expected_note
+    assert (note or "") == expected_note.removeprefix("\n")
     assert f'title: "{new_title}"{ending}' in edited
     assert expected_heading + ending in edited

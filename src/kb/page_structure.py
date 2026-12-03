@@ -3,6 +3,7 @@
 import os
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import quote
 
@@ -50,15 +51,8 @@ class Restructure:
 
     def question_target_map(self) -> dict[str, dict[str, str]]:
         """Map moved heading slugs to their new content-relative question targets."""
-        documents = {
-            block.document.path: block.document
-            for layout in self.layouts.values()
-            for block in layout.blocks
-        }
-        documents[self.source.path] = self.source
-        mapping = self._retargeted_headings(documents)
         result: dict[str, dict[str, str]] = {}
-        for old_path, fragments in mapping.items():
+        for old_path, fragments in self._retargeted_headings.items():
             for old_fragment, destination in fragments.items():
                 if old_fragment is None:
                     continue
@@ -73,16 +67,17 @@ class Restructure:
                     result.setdefault(old_path, {})[old_fragment] = f"{destination.path}#{fragment}"
         return result
 
+    def rewrite_question(
+        self, content: snapshot.Worktree, document: model.Document, text: str
+    ) -> str:
+        return _rewrite(
+            content, document.path, _unchanged_layout(document, text), self._retargeted_headings
+        )
+
     def edits(self, root: Path) -> list[tuple[str, str]]:
         """Return changed page texts, including all rewritten inbound links."""
         content = snapshot.Worktree(root)
-        documents = {
-            block.document.path: block.document
-            for layout in self.layouts.values()
-            for block in layout.blocks
-        }
-        documents[self.source.path] = self.source
-        moved_targets = self._retargeted_headings(documents)
+        moved_targets = self._retargeted_headings
         result = []
         for path in sorted(set(content.markdown_files()) | self.layouts.keys()):
             if not articles.is_page_path(path):
@@ -100,16 +95,20 @@ class Restructure:
             else:
                 original = corpus.decode_text(content.read_bytes(path))
                 document = model.parse(path, original)
-                lines = model.split_raw_lines(original)
-                layout = _Layout((_Block(document, _raw_lines(lines, 0, len(lines))),))
+                layout = _unchanged_layout(document, original)
                 text = _rewrite(content, path, layout, moved_targets)
                 if text != original:
                     result.append((path, text))
         return result
 
-    def _retargeted_headings(
-        self, documents: dict[str, model.Document]
-    ) -> dict[str, dict[str | None, locators.Locator]]:
+    @cached_property
+    def _retargeted_headings(self) -> dict[str, dict[str | None, locators.Locator]]:
+        documents = {
+            block.document.path: block.document
+            for layout in self.layouts.values()
+            for block in layout.blocks
+        }
+        documents[self.source.path] = self.source
         targets: dict[str, dict[str | None, locators.Locator]] = {}
         for new_path, layout in self.layouts.items():
             anchors = locators.heading_anchors(model.parse(new_path, layout.text()))
@@ -150,6 +149,11 @@ class Restructure:
                 if locators.select(self.source, fragment) is not None:
                     mapped.setdefault(fragment, page)
         return targets
+
+
+def _unchanged_layout(document: model.Document, text: str) -> _Layout:
+    lines = model.split_raw_lines(text)
+    return _Layout((_Block(document, _raw_lines(lines, 0, len(lines))),))
 
 
 def extraction_lead(source: str, destination: str) -> str:

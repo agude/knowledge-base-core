@@ -94,6 +94,73 @@ def test_extract_keeps_shared_and_nested_footnotes_and_rewrites_links(git_kb: Kb
     assert kb.git("status", "--porcelain") == ""
 
 
+@pytest.mark.parametrize("command", ["extract", "merge"])
+def test_restructure_preserves_duplicate_heading_links_in_pages_and_questions(
+    git_kb: Kb, command: str
+) -> None:
+    kb = git_kb
+    named_pages: tuple[str, ...]
+    words: tuple[str, ...]
+    if command == "extract":
+        _page(
+            kb,
+            SOURCE,
+            "Operations",
+            "## Segment\n\n### Repeat\n\nMoved.\n\n## Later\n\n### Repeat\n\nStayed.\n",
+        )
+        original_first = "operations.md#repeat"
+        original_second = "operations.md#repeat-1"
+        mapped_first = "team/details.md#repeat-1"
+        mapped_second = "operations.md#repeat"
+        named_pages = (SOURCE,)
+        words = (
+            "extract",
+            f"{SOURCE}#segment",
+            "--to",
+            DESTINATION,
+            "--title",
+            "Repeat",
+            "--summary",
+            "Summary.",
+        )
+    else:
+        _page(kb, SOURCE, "Operations", "## Repeat\n\nFirst.\n\n## Repeat\n\nSecond.\n")
+        _page(kb, DESTINATION, "Details", "## Spot\n\nHere.\n\n## Repeat\n\nStayed.\n")
+        original_first = "operations.md#repeat-1"
+        original_second = "team/details.md#repeat"
+        mapped_first = "team/details.md#repeat-1"
+        mapped_second = "team/details.md#repeat-2"
+        named_pages = (SOURCE, DESTINATION)
+        words = ("merge", SOURCE, DESTINATION, "--under", "spot")
+    _page(
+        kb,
+        INDEX,
+        "Wiki",
+        f"[First]({original_first}).[^second]\n\n[^second]: [Second]({original_second}).\n",
+    )
+    _write(
+        kb,
+        QUESTION,
+        "---\ntitle: Repeat conflict\ncontext: knowledge\nkind: conflict\n"
+        f"target: knowledge/{original_second}\nclaims:\n"
+        '  - {"text": "First", "source": "Alex, 2026-10-19"}\n'
+        '  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+        f"---\n\n[First](../../knowledge/{original_first}) [Second](../../knowledge/{original_second}).\n",
+    )
+    _start(kb, *named_pages)
+
+    _ok(kb, "edit", *words)
+    _ok(kb, "curate", "finish")
+
+    index = (kb.content / INDEX).read_text(encoding="utf-8")
+    assert f"[First]({mapped_first})" in index
+    assert f"[^second]: [Second]({mapped_second})" in index
+    question = (kb.content / QUESTION).read_text(encoding="utf-8")
+    assert f'target: "knowledge/{mapped_second}"' in question
+    assert f"[First](../../knowledge/{mapped_first})" in question
+    assert f"[Second](../../knowledge/{mapped_second})" in question
+
+
 def test_extract_subsection_blocks_on_the_default_summary(git_kb: Kb) -> None:
     kb = git_kb
     _page(kb, INDEX, "Wiki", "")

@@ -6,7 +6,7 @@ from kb import curation, git
 from kb.errors import KbError
 
 PREFIX = "refs/kb/curate"
-KINDS = frozenset({"base", "upstream"})
+KINDS = frozenset({"base", "upstream", "reviewed"})
 
 
 def refname(run_id: str, kind: str) -> str:
@@ -23,10 +23,12 @@ def read(root: Path, run_id: str, kind: str) -> str | None:
     return _read_name(root, name)
 
 
-def write(root: Path, run_id: str, *, base: str | None, upstream: str | None) -> None:
+def write(
+    root: Path, run_id: str, *, base: str | None, upstream: str | None, reviewed: str | None = None
+) -> None:
     """Record the available review commits together in one Git ref transaction."""
     commands = []
-    for kind, commit in (("base", base), ("upstream", upstream)):
+    for kind, commit in (("base", base), ("upstream", upstream), ("reviewed", reviewed)):
         if commit is None:
             continue
         name = refname(run_id, kind)
@@ -40,7 +42,7 @@ def write(root: Path, run_id: str, *, base: str | None, upstream: str | None) ->
 
 
 def delete(root: Path, run_id: str) -> None:
-    """Delete both review refs in one Git ref transaction."""
+    """Delete the batch's review refs in one Git ref transaction."""
     names = [refname(run_id, kind) for kind in sorted(KINDS)]
     current = {name: _read_name(root, name) for name in names}
     commands = [f"delete {name} {commit}" for name, commit in current.items() if commit is not None]
