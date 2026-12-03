@@ -1005,57 +1005,48 @@ def _commit_page(root: Path, path: str, body: str, subject: str) -> str:
     return git(root, "rev-parse", "HEAD").strip()
 
 
-@pytest.mark.parametrize("second_state", ["open", "committed", "overlap"])
-def test_finish_checks_and_publishes_legacy_batches_together(
+@pytest.mark.parametrize(
+    ("command", "commit_second"),
+    [("finish", False), ("finish", True), ("rebase", False)],
+    ids=["finish-open", "finish-committed", "rebase"],
+)
+def test_publication_checks_only_the_named_batch(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],
-    second_state: str,
+    command: str,
+    commit_second: bool,
 ) -> None:
     root = make_content()
     first_page, second_page = "knowledge/workflow.md", "knowledge/second.md"
-    _commit_page(root, second_page, ARTICLE, "Add second page")
+    base = _commit_page(root, second_page, ARTICLE, "Add second page")
     git(root, "push", "-q", "origin", "main")
     writer = _writer(root)
     first = _start_page(root, capsys, first_page)
     code, _, error = _run(capsys, "finish", first, "--no-push")
     assert code == 0, error
-    git(root, "update-ref", "-d", "refs/remotes/origin/main")
-    git(root, "update-ref", "-d", f"refs/kb/curate/{first}/base")
     second = _start_page(root, capsys, second_page)
-    if second_state == "open":
-        git(root, "fetch", "origin")
-        code, _, error = _run(capsys, "finish", second)
-        assert code == 1
-        assert f"kb curate finish {second} --no-push" in error
-    code, _, error = _run(capsys, "finish", second, "--no-push")
-    assert code == 0, error
-
-    if second_state == "overlap":
-        hand = _commit_page(writer, second_page, ARTICLE + "\nUpstream hand edit.\n", "Hand edit")
-        git(writer, "push", "-q", "origin", "main")
-        code, _, error = _run(capsys, "finish", first)
-        assert code == 1
-        assert f"kb curate rebase {second} {hand}" in error
-        assert git(writer, "rev-parse", "HEAD").strip() == hand
-        code, _, error = _run(capsys, "rebase", second, hand)
-        assert code == 1
-        assert "git rebase --continue" in error
-        reviewed = (writer / second_page).read_text()
-        (root / second_page).write_text(reviewed.replace("A durable fact.", "A curated fact."))
-        git(root, "add", "--", second_page)
-        git(root, "-c", "core.editor=true", "rebase", "--continue")
-        code, _, error = _run(capsys, "rebase", second, hand)
+    if commit_second:
+        code, _, error = _run(capsys, "finish", second, "--no-push")
         assert code == 0, error
+    hand_edit = ARTICLE.replace("Workflow", "Workflow notes")
+    _commit_page(writer, first_page, hand_edit, "Edit first page title")
+    git(writer, "push", "-q", "origin", "main")
 
-    code, _, error = _run(capsys, "finish", first)
+    if command == "rebase":
+        code, output, error = _run(capsys, "rebase", second, base)
+        assert code == 0, error
+        assert f"Batch base: {base}" in output
+        assert _refs(root, second) == {"base": base}
+    code, output, error = _run(capsys, "finish", second)
 
     assert code == 0, error
+    assert "Published: origin/main" in output
     git(writer, "pull", "--ff-only")
-    for path in (first_page, second_page):
-        assert "A curated fact." in (writer / path).read_text()
-    if second_state == "overlap":
-        assert "Upstream hand edit." in (writer / second_page).read_text()
-    assert _refs(root, first) == _refs(root, second) == {}
+    assert (writer / first_page).read_text() == hand_edit.replace(
+        "A durable fact.", "A curated fact."
+    )
+    assert "A curated fact." in (writer / second_page).read_text()
+    assert _refs(root, second) == {}
 
 
 @pytest.mark.parametrize("hook_commit", [False, True], ids=["plain", "hook-commit"])

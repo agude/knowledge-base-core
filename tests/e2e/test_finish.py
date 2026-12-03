@@ -668,6 +668,31 @@ def test_no_push_commits_locally_and_a_later_finish_publishes_it(remote_git_kb: 
     assert _commit_count(kb) == count
 
 
+def test_sync_rebases_and_pushes_a_locally_committed_batch(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _page_batch(kb, "knowledge/workflow.md")
+    page = kb.content / "knowledge/workflow.md"
+    page.write_text(ARTICLE + "\nBatch edit.\n", encoding="utf-8")
+    local = kb("curate", "finish", run, "--no-push")
+    assert local.returncode == 0, local.stderr
+    committed = _head(kb)
+    writer = _clone(kb, "writer")
+    _push_from(writer, "upstream.txt", "Upstream change.\n")
+    upstream = _origin_head(kb)
+
+    synced = kb("sync")
+
+    assert synced.returncode == 0, synced.stderr
+    assert "Pulled: 1 commit(s)" in synced.stdout
+    assert "Pushed: 1 commit(s)" in synced.stdout
+    assert _head(kb) == _origin_head(kb) != committed
+    assert kb.git("rev-parse", "HEAD^").strip() == upstream
+    assert "Batch edit." in _published_text(kb, "knowledge/workflow.md")
+    state = json.loads((kb.content / ".git/kb/sync-state.json").read_text(encoding="utf-8"))
+    assert state["last_outcome"] == "ok"
+
+
 def test_an_interruption_between_commit_and_push_is_reported_and_resumed(
     remote_git_kb: Kb,
 ) -> None:
@@ -1065,25 +1090,6 @@ def test_failed_fetch_leaves_the_batch_committed_for_a_checked_retry(remote_git_
     assert "Change knowledge/workflow.md" in refused.stderr
     assert _head(kb) == committed
 
-    origin_after_hand_edit = _origin_head(kb)
-    synced = kb("sync")
-    assert synced.returncode == 0, synced.stderr
-    assert f"batch {run} is committed locally but unpublished" in synced.stdout
-    assert f"run: kb curate finish {run}" in synced.stdout
-    assert "Pulled:" not in synced.stdout
-    assert "Pushed:" not in synced.stdout
-    assert _head(kb) == committed
-    assert _origin_head(kb) == origin_after_hand_edit
-
-    before_manifests = len(list((kb.content / "observations/batches").glob("*.json")))
-    started = kb("curate", "start", "--max-bytes", "1000000")
-    assert started.returncode == 1
-    assert "no batch created" in started.stderr
-    assert f"run: kb curate finish {run}" in started.stderr
-    assert _head(kb) == committed
-    assert _origin_head(kb) == origin_after_hand_edit
-    assert len(list((kb.content / "observations/batches").glob("*.json"))) == before_manifests
-
 
 def test_a_missing_batch_base_refuses_instead_of_skipping_the_guard(git_kb: Kb) -> None:
     kb = git_kb
@@ -1108,11 +1114,19 @@ def test_a_missing_batch_base_refuses_instead_of_skipping_the_guard(git_kb: Kb) 
 
 
 @pytest.mark.parametrize(
-    "start_mode",
-    ["pages", "no-sync", "sync", "stale", "observation-no-sync", "observation-sync"],
+    ("start_args", "synchronizes"),
+    [
+        (("--pages", "knowledge/other.md"), False),
+        (("--stale", "1"), False),
+        (("--no-sync", "--max-bytes", "1000000"), False),
+        (("--no-sync", "--observation", "request.md"), False),
+        (("--max-bytes", "1000000"), True),
+        (("--observation", "request.md"), True),
+    ],
+    ids=["pages", "stale", "no-sync", "observation-no-sync", "sync", "observation-sync"],
 )
-def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
-    remote_git_kb: Kb, start_mode: str
+def test_start_after_a_locally_committed_batch(
+    remote_git_kb: Kb, start_args: tuple[str, ...], synchronizes: bool
 ) -> None:
     kb = remote_git_kb
     _seed_workflow_page(kb)
@@ -1133,92 +1147,26 @@ def test_start_refuses_while_a_previous_batch_commit_is_unpublished(
     (kb.content / "knowledge/workflow.md").write_text(ARTICLE + "\nBatch one.\n", encoding="utf-8")
     local = kb("curate", "finish", run, "--no-push")
     assert local.returncode == 0, local.stderr
+    committed = _head(kb)
     writer = _clone(kb, "writer")
-    _push_from(writer, "knowledge/workflow.md", ARTICLE + "\nHand edit.\n")
-    refused = kb("curate", "finish", run)
-    assert refused.returncode == 1
-
-    before = len(list((kb.content / "observations/batches").glob("*.json")))
-    if start_mode == "pages":
-        started = kb("curate", "start", "--pages", "knowledge/other.md")
-    elif start_mode == "no-sync":
-        started = kb("curate", "start", "--no-sync", "--max-bytes", "1000000")
-    elif start_mode == "stale":
-        started = kb("curate", "start", "--stale", "1")
-    elif start_mode == "observation-no-sync":
-        started = kb("curate", "start", "--no-sync", "--observation", "request.md")
-    elif start_mode == "observation-sync":
-        started = kb("curate", "start", "--observation", "request.md")
-    else:
-        started = kb("curate", "start", "--max-bytes", "1000000")
-
-    assert started.returncode == 1
-    assert f"batch {run} is committed locally but unpublished" in started.stderr
-    assert f"kb curate finish {run}" in started.stderr
-    assert "skipping integration" not in started.stderr
-    if start_mode in {"sync", "observation-sync"}:
-        assert "refusing to start" in started.stderr
-    assert len(list((kb.content / "observations/batches").glob("*.json"))) == before
-
-
-def test_finish_refuses_a_second_batch_over_an_unpublished_batch(remote_git_kb: Kb) -> None:
-    kb = remote_git_kb
-    _seed_workflow_page(kb)
-    other = kb.content / "knowledge/other.md"
-    other.write_text("---\ntitle: Other\nupdated: 2026-10-20\n---\n# Other\n\nOther page.\n")
-    run_git(kb.content, "add", "--", "knowledge/other.md")
-    run_git(kb.content, "commit", "-q", "-m", "Add other page")
-    run_git(kb.content, "push", "-q", "origin", "main")
-    first = _page_batch(kb, "knowledge/workflow.md")
-    (kb.content / "knowledge/workflow.md").write_text(ARTICLE + "\nBatch one.\n", encoding="utf-8")
-    committed = kb("curate", "finish", first, "--no-push")
-    assert committed.returncode == 0, committed.stderr
-    writer = _clone(kb, "writer")
-    _push_from(writer, "knowledge/workflow.md", ARTICLE + "\nHand edit.\n")
-    refused_first = kb("curate", "finish", first)
-    assert refused_first.returncode == 1
-    second = "20261027T120000-f00dcafe"
-    second_manifest = json.loads(
-        (kb.content / "observations/batches" / f"{first}.json").read_text(encoding="utf-8")
-    )
-    second_manifest["id"] = second
-    second_manifest["pages"] = ["knowledge/other.md"]
-    (kb.content / "observations/batches" / f"{second}.json").write_text(
-        json.dumps(second_manifest, indent=2) + "\n", encoding="utf-8"
-    )
-
-    refused_second = kb("curate", "finish", second)
-
-    assert refused_second.returncode == 1
-    assert f"batch {first} is committed locally but unpublished" in refused_second.stderr
-    assert f"kb curate finish {first}" in refused_second.stderr
-
-
-@pytest.mark.parametrize(
-    "start_args",
-    [("--pages", "knowledge/other.md"), ("--no-sync", "--max-bytes", "1000000")],
-    ids=["pages", "no-sync"],
-)
-def test_start_refuses_second_batch_without_an_origin_tracking_ref(
-    remote_git_kb: Kb, start_args: tuple[str, ...]
-) -> None:
-    kb = remote_git_kb
-    _seed_workflow_page(kb)
-    other = kb.content / "knowledge/other.md"
-    other.write_text("---\ntitle: Other\nupdated: 2026-10-20\n---\n# Other\n\nOther page.\n")
-    run_git(kb.content, "add", "--", "knowledge/other.md")
-    run_git(kb.content, "commit", "-q", "-m", "Add other page")
-    run_git(kb.content, "push", "-q", "origin", "main")
-    run_git(kb.content, "update-ref", "-d", "refs/remotes/origin/main")
-    first = _page_batch(kb, "knowledge/workflow.md")
-    (kb.content / "knowledge/workflow.md").write_text(ARTICLE + "\nBatch one.\n", encoding="utf-8")
-    committed = kb("curate", "finish", first, "--no-push")
-    assert committed.returncode == 0, committed.stderr
+    _push_from(writer, "upstream.txt", "Upstream change.\n")
+    upstream = _origin_head(kb)
 
     started = kb("curate", "start", *start_args)
 
-    assert started.returncode == 1
-    assert f"batch {first} is committed locally but unpublished" in started.stderr
+    assert started.returncode == 0, started.stderr
+    match = RUN_RE.search(started.stdout)
+    assert match is not None and match.group(1) != run
+    manifest = kb.content / "observations/batches" / f"{match.group(1)}.json"
+    assert json.loads(manifest.read_text(encoding="utf-8"))["base_commit"] == _head(kb)
+    if synchronizes:
+        assert "Pushed: 1 commit(s)" in started.stdout
+        assert _head(kb) == _origin_head(kb) != committed
+        assert kb.git("rev-parse", "HEAD^").strip() == upstream
+        assert "Batch one." in _published_text(kb, "knowledge/workflow.md")
+    else:
+        assert _head(kb) == committed
+        assert _origin_head(kb) == upstream
 
 
 def test_an_older_batch_without_review_refs_still_finishes(remote_git_kb: Kb) -> None:

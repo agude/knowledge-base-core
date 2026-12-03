@@ -785,9 +785,8 @@ batch, it commits the changes to the named pages, new pages, files updated by
 `kb mv`, and the manifest.
 If no pages changed, it deletes the local manifest and closes the batch
 without a commit or push.
-Every start mode refuses while another batch commit is unpublished and names
-the required `kb curate finish RUN` command. `kb curate abandon RUN` removes an
-uncommitted batch only when the index is clean, every observation member is
+`kb curate abandon RUN` removes an uncommitted batch only when the index is
+clean, every observation member is
 still pending, and the manifest is the only dirty worktree path. If any member
 has a recorded completion (including an interrupted completion), defer, or
 drop decision, settle the remaining members and finish the batch. If
@@ -835,10 +834,8 @@ size as the budget.
 
 Before it selects anything, `start` takes the writer lock once and runs the same
 recovery and harvest as `kb sync`, when `harvest_since` is set. It then fetches,
-rebases onto the checked upstream commit, and pushes local commits. If a batch
-commit is unpublished, start refuses and prints
-`run: kb curate finish RUN`; it creates no new batch until that batch is
-finished. Otherwise it prints `Pulled: N commit(s)`, `Pushed: N commit(s)`, or
+rebases onto the checked upstream commit, and pushes local commits, including
+batch commits. It prints `Pulled: N commit(s)`, `Pushed: N commit(s)`, or
 `Already in sync.` It creates no batch
 when there is no `origin`, HEAD is detached, the fetch fails, the rebase
 conflicts (the rebase is aborted and local commits are kept), or the push
@@ -999,27 +996,15 @@ If Git stops with conflicts, resolve them in the affected files. Stage the
 files and run `git rebase --continue`. Rerun the same `kb curate rebase RUN SHA`
 command to record the reviewed base, then run `kb curate finish RUN`. A
 rejected push leaves the rebased commits and base ref in place for the next
-finish. Publication releases the base ref.
+finish. A successful finish releases the batch's base ref.
 
-`--no-push` checks local commits but does not fetch. With origin configured, it
-leaves the batch committed locally; finish checks upstream changes when it is
-published later. Without origin, `finish --no-push` is publication and there
-are no unpublished batches. A failed fetch still checks local commits, then
-leaves the publication commit unpublished. `kb sync` records a held outcome and
-does not integrate while a batch commit is unpublished; `kb doctor` names that
-batch and points to `kb curate finish RUN`. Every `kb curate start` mode refuses
-and prints `run: kb curate finish RUN`. Repeat finish after connectivity
-returns; it checks upstream changes
-before any rebase. Finish fetches before making a new publication commit, so an
-overlap leaves an open, uncommitted batch.
-
-With origin configured, a committed batch with a `base` ref counts as
-unpublished even when the tracking ref is missing. If an older kb left
-multiple unpublished commits on one branch, finish on any committed batch
-checks all batches against the same fetched tip and publishes them together.
-Review every reported overlap before running the printed rebase command.
-If a second legacy batch is still open, use `finish RUN --no-push` to include
-its changes in the next publication.
+`--no-push` checks local commits without fetching. With origin configured,
+it leaves the batch committed locally. A failed fetch also leaves a local
+batch commit after checking local changes. When connectivity returns, repeat
+`kb curate finish RUN` to check that batch for upstream page overlaps before
+rebasing. A regular `kb sync` or a synchronizing `kb curate start` rebases and
+pushes the batch commit along with other local commits. Without origin,
+`finish --no-push` publishes the batch locally.
 
 The message lists the counts, each article changed, every
 outcome with its locator or reason, and each question resolved. Section
@@ -1424,13 +1409,9 @@ pull and push for a later run.
 
 A regular `kb sync` also records its outcome in `<git dir>/kb/sync-state.json`,
 in the common Git directory, where Git never commits it. The record names the
-run's outcome (`ok`, `dirty`, `held`, or `error`), the time of the last
-successful exchange with `origin`, and the first diagnostic line. A held run
-records the unpublished batch and preserves any harvest commit warning. Other
-messages may contain a local path. The record stays in the common Git
-directory and is never committed. `kb sync --status` and `kb sync --dry-run`
-write nothing.
-`kb doctor` reads this record and points a held run to `kb curate finish RUN`.
+run's outcome (`ok`, `dirty`, or `error`), the time of the last successful
+exchange with `origin`, and the first diagnostic line. The diagnostic may
+contain a local path. `kb sync --status` and `kb sync --dry-run` write nothing.
 
 #### Install the user timer
 
@@ -1607,7 +1588,7 @@ gather its facts reports why, and the other checks still run.
 | `gitattributes` | `* text=auto eol=lf` is in effect | the attributes differ | |
 | `hook` | kb installed it, and its `kb` runs `--version` | | the hook is absent or foreign, or its `kb` is missing |
 | `curation` | no unsettled batch or leftover refs | a batch is unsettled, committed but not published, has refs to clear, or has an orphaned ref | |
-| `sync` | the last exchange was within 60 minutes | the last run ended `dirty`, `held`, or `error`, or the exchange is older | there is no record |
+| `sync` | the last exchange was within 60 minutes | the last run ended `dirty` or `error`, or the exchange is older | there is no record |
 | `cache` | the token cache matches the evidence files or caching is disabled | the cache is missing or stale | |
 | `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the Windows task is missing or disabled, or the platform is not checked | |
 | `capture` | `harvest_since` is set, the transcript roots are readable, and no ready transcript is older than 20 days | capture is disabled, a root is unreadable, or old ready transcripts exist | |

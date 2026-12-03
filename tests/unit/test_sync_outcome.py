@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import __version__, curate_conflicts, harvest, remote, sync_state, token_cache
+from kb import __version__, harvest, remote, sync_state, token_cache
 from kb.commands import sync
 from kb.errors import KbError
 from kb.transcripts import Message, Session
@@ -13,12 +13,6 @@ from kb.transcripts import Message, Session
 NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
 EARLIER = NOW - timedelta(hours=1)
 START = NOW - timedelta(hours=3)
-
-
-@pytest.fixture(autouse=True)
-def no_unpublished_batch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep these outcome tests focused on their stubbed sync steps."""
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
 
 
 def make_session() -> Session:

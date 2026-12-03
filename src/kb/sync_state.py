@@ -2,8 +2,7 @@
 
 `kb sync` replaces <git dir>/kb/sync-state.json while it holds the writer lock. Git never
 commits the file. The message is the first diagnostic line, so it can contain a path that Git or
-the operating system reported. A held outcome can include both its batch and a harvest commit
-warning separated by a semicolon.
+the operating system reported.
 """
 
 import json
@@ -15,7 +14,7 @@ from kb import scratch
 from kb.errors import KbError
 
 SCHEMA_VERSION = 1
-OUTCOMES = ("ok", "dirty", "held", "error")
+OUTCOMES = ("ok", "dirty", "error")
 DIRECTORY = "kb"
 FILE = "sync-state.json"
 TMP = "kb-tmp"

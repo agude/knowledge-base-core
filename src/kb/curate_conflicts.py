@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import curation, curation_refs, git, git_paths, publish
+from kb import git, git_paths, publish
 from kb.errors import KbError
 
 
@@ -24,10 +24,6 @@ class Conflict:
 
     local: bool = False
     remote: bool = False
-
-
-class OverlapError(KbError):
-    """A reviewed batch page changed on another side of the batch."""
 
 
 def refuse_overlaps(
@@ -51,7 +47,7 @@ def refuse_overlaps(
             upstream_sha
             or git_output(root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD").strip()
         )
-        raise OverlapError(
+        raise KbError(
             f"curate: batch has no base_commit; cannot check for overlapping changes; "
             f"review the batch pages, then recover with: kb curate rebase {run_id} {reviewed}"
         )
@@ -103,7 +99,7 @@ def refuse_overlaps(
     _add_direct_conflicts(conflicts, batch_changes, local_changes, local=True)
     _add_direct_conflicts(conflicts, batch_changes, remote_changes, local=False)
     if conflicts:
-        raise OverlapError(
+        raise KbError(
             _format_conflicts(
                 root,
                 conflicts,
@@ -122,80 +118,6 @@ def refuse_overlaps(
 def page_changes(root: Path, base: str, head: str) -> tuple[publish.Change, ...]:
     """Return changed knowledge pages between two commits, with rename paths retained."""
     return tuple(_changes(root, base, head))
-
-
-def unpublished_batch(
-    root: Path,
-    branch: str,
-    *,
-    who: str,
-    exclude: str | None = None,
-) -> str | None:
-    """Return one unpublished batch ID for commands that must hold publication."""
-    batches = unpublished_batches(root, branch, who=who)
-    return next((run_id for run_id in batches if run_id != exclude), None)
-
-
-def unpublished_batches(
-    root: Path, branch: str, *, who: str, upstream_sha: str | None = None
-) -> dict[str, str]:
-    """Return unpublished batch IDs and commits in history order."""
-    if git.run(root, "remote", "get-url", "origin", optional_locks=False).returncode != 0:
-        return {}
-    tracking_ref = f"refs/remotes/origin/{branch}"
-    if upstream_sha is None and (
-        git.run(root, "show-ref", "--verify", "--quiet", tracking_ref).returncode == 0
-    ):
-        upstream_sha = tracking_ref
-    prefix = git_paths.repository_prefix(root, who)
-    pathspec = f":(top,literal){prefix}observations/batches/"
-    result = git.run(
-        root,
-        "log",
-        "--reverse",
-        "--diff-filter=A",
-        "--format=%H",
-        f"{upstream_sha}..HEAD" if upstream_sha is not None else "HEAD",
-        "--",
-        pathspec,
-        optional_locks=False,
-    )
-    if result.returncode != 0:
-        detail = result.stderr.rstrip("\n")
-        raise KbError(
-            f"{who}: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
-        )
-    batches: dict[str, str] = {}
-    for commit in result.stdout.splitlines():
-        added = git.run(
-            root,
-            "diff-tree",
-            "--no-commit-id",
-            "--name-only",
-            "--diff-filter=A",
-            "-r",
-            commit,
-            "--",
-            pathspec,
-            optional_locks=False,
-        )
-        if added.returncode != 0:
-            detail = added.stderr.rstrip("\n")
-            raise KbError(
-                f"{who}: cannot inspect unpublished batches" + (f": {detail}" if detail else "")
-            )
-        for repository_path in added.stdout.splitlines():
-            content_path = git_paths.to_content_path(repository_path, prefix)
-            manifest = Path(content_path)
-            if manifest.suffix != ".json" or manifest.parent.as_posix() != "observations/batches":
-                continue
-            try:
-                curation.validate_run_id(manifest.stem)
-            except curation.StateError:
-                continue
-            if upstream_sha is not None or curation_refs.read_base(root, manifest.stem) is not None:
-                batches[manifest.stem] = commit
-    return batches
 
 
 def _ranges(

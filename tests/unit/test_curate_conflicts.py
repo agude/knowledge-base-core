@@ -1,11 +1,10 @@
 """Tests for the curation page overlap guard."""
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from kb import curate_conflicts, git, publish
+from kb import curate_conflicts, publish
 from kb.errors import KbError
 
 
@@ -121,73 +120,3 @@ def test_local_overlap_recovery_command_names_the_current_head(
         )
 
     assert f"kb curate rebase 20261028T120000-a1b2c3d4 {head}" in str(raised.value)
-
-
-@pytest.mark.parametrize(
-    ("origin", "tracking", "log_output", "base_ref", "exclude", "expected"),
-    [
-        (False, False, "", False, None, None),
-        (True, False, "a" * 40, False, None, None),
-        (True, False, "a" * 40, True, None, "20261028T120000-a1b2c3d4"),
-        (True, True, "", False, None, None),
-        (
-            True,
-            True,
-            "a" * 40 + "\n",
-            False,
-            None,
-            "20261028T120000-a1b2c3d4",
-        ),
-        (True, True, "a" * 40 + "\n", False, "20261028T120000-a1b2c3d4", None),
-    ],
-    ids=[
-        "without-origin",
-        "without-tracking-or-base-ref",
-        "base-ref-without-tracking-ref",
-        "no-unpublished-batch",
-        "find-batch",
-        "exclude-batch",
-    ],
-)
-def test_unpublished_batch_uses_tracking_or_base_ref(
-    monkeypatch: pytest.MonkeyPatch,
-    origin: bool,
-    tracking: bool,
-    log_output: str,
-    base_ref: bool,
-    exclude: str | None,
-    expected: str | None,
-) -> None:
-    run_id = "20261028T120000-a1b2c3d4"
-
-    def fake_run(_root: Path, *words: str, **_kwargs: object) -> SimpleNamespace:
-        if words == ("remote", "get-url", "origin"):
-            return SimpleNamespace(returncode=0 if origin else 2, stdout="", stderr="")
-        if words == ("show-ref", "--verify", "--quiet", "refs/remotes/origin/main"):
-            return SimpleNamespace(returncode=0 if tracking else 1, stdout="", stderr="")
-        if words == ("rev-parse", "--show-prefix"):
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if words[:1] == ("log",):
-            return SimpleNamespace(returncode=0, stdout=log_output, stderr="")
-        if words == (
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            f"refs/kb/curate/{run_id}/base^{{commit}}",
-        ):
-            return SimpleNamespace(returncode=0 if base_ref else 1, stdout="b" * 40, stderr="")
-        if words[:1] == ("diff-tree",):
-            return SimpleNamespace(
-                returncode=0,
-                stdout=f"observations/batches/{run_id}.json\n",
-                stderr="",
-            )
-        pytest.fail(f"unexpected git command: {words}")
-
-    monkeypatch.setattr(git, "run", fake_run)
-
-    actual = curate_conflicts.unpublished_batch(
-        Path("unused"), "main", who="curate", exclude=exclude
-    )
-
-    assert actual == expected

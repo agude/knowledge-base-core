@@ -519,8 +519,6 @@ def _start(
     check_existing_batches(root)
     if synchronize:
         _synchronize(root, git_directory)
-    else:
-        _refuse_unpublished_batch(root)
     entries = _with_shown_bytes(pending_entries(root))
     if observation_id is not None:
         filename = _resolve_pending_observation(root, observation_id, entries)
@@ -625,7 +623,6 @@ def _check_page_start(root: Path) -> None:
     """Apply the gates shared by local page batch start modes."""
     require_clean_tree(root)
     check_existing_batches(root)
-    _refuse_unpublished_batch(root)
 
 
 def _open_page_batch(
@@ -763,19 +760,6 @@ def _save_new_batch(root: Path, git_directory: Path, batch: curation.Batch) -> N
         raise
 
 
-def _refuse_unpublished_batch(root: Path, *, open_run: str | None = None) -> None:
-    """Refuse another batch commit that is not present in the tracking branch."""
-    branch = _branch(root)
-    if branch is None:
-        return
-    unpublished = curate_conflicts.unpublished_batch(root, branch, who=WHO)
-    if unpublished is not None:
-        hint = f"run: kb curate finish {unpublished}"
-        if open_run is not None:
-            hint = f"run: kb curate finish {open_run} --no-push, then {hint}"
-        raise KbError(f"{WHO}: batch {unpublished} is committed locally but unpublished; {hint}")
-
-
 def _page_batch_scope(batch: curation.Batch, root: Path) -> str:
     label = f"Page batch: {batch.title}" if batch.title else "Page batch"
     existing_pages = {page for page in batch.pages if articles.page_path(root, page, WHO).is_file()}
@@ -820,12 +804,6 @@ def _synchronize(root: Path, git_directory: Path) -> None:
     if error is not None:
         raise KbError(f"{WHO}: no batch created; {error}")
     assert status is not None
-    unpublished = curate_conflicts.unpublished_batch(root, status.branch, who=WHO)
-    if unpublished is not None:
-        raise KbError(
-            f"{WHO}: no batch created; batch {unpublished} is committed locally but unpublished; "
-            f"refusing to start; run: kb curate finish {unpublished}"
-        )
     result = remote.integrate(root, status, push=True)
     if result.errors:
         raise KbError(f"{WHO}: no batch created; " + "; ".join(result.errors))
@@ -924,41 +902,27 @@ def _rebase_command(words: Sequence[str]) -> int:
                 require_clean_tree(root)
             upstream_status = _fetch_rebase_upstream(root)
             upstream_sha = upstream_status.upstream_commit if upstream_status is not None else None
-            unpublished = curate_conflicts.unpublished_batches(
-                root, branch, who=WHO, upstream_sha=upstream_sha
-            )
-            run_ids = tuple(dict.fromkeys((*unpublished, batch.id)))
             _require_commit_id(root, reviewed_sha)
             if upstream_status is not None:
                 assert upstream_sha is not None
-                errors = []
-                for run_id in run_ids:
-                    batch_commit = unpublished.get(run_id, committed)
-                    changes = (
-                        _committed_page_changes(root, batch_commit)
-                        if batch_commit is not None
-                        else _publication_changes(root, batch)
-                    )
-                    try:
-                        curate_conflicts.refuse_overlaps(
-                            root,
-                            reviewed_sha,
-                            changes,
-                            run_id=batch.id,
-                            batch_commit=batch_commit,
-                            upstream_sha=upstream_sha,
-                            upstream_name=f"origin/{upstream_status.branch}",
-                            check_local=False,
-                        )
-                    except curate_conflicts.OverlapError as error:
-                        errors.append(str(error))
-                if errors:
-                    raise KbError("\n".join(errors))
+                changes = (
+                    _committed_page_changes(root, committed)
+                    if committed is not None
+                    else _publication_changes(root, batch)
+                )
+                curate_conflicts.refuse_overlaps(
+                    root,
+                    reviewed_sha,
+                    changes,
+                    run_id=batch.id,
+                    batch_commit=committed,
+                    upstream_sha=upstream_sha,
+                    upstream_name=f"origin/{upstream_status.branch}",
+                    check_local=False,
+                )
                 if (
                     committed is not None
-                    and all(
-                        curation_refs.read_base(root, run_id) == reviewed_sha for run_id in run_ids
-                    )
+                    and curation_refs.read_base(root, batch.id) == reviewed_sha
                     and _is_ancestor(root, reviewed_sha, "HEAD")
                 ):
                     sys.stdout.write(f"Batch base already recorded: {reviewed_sha}\n")
@@ -971,14 +935,11 @@ def _rebase_command(words: Sequence[str]) -> int:
 
             rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", reviewed_sha)
             _check_review_rebase(root, batch, reviewed_sha, rebased)
-            for run_id in run_ids:
-                if upstream_sha is None:
-                    curation_refs.delete(root, run_id)
-                else:
-                    curation_refs.write_base(root, run_id, reviewed_sha)
             if upstream_sha is None:
+                curation_refs.delete(root, batch.id)
                 sys.stdout.write(f"Rebased locally onto: {reviewed_sha}\n")
             else:
+                curation_refs.write_base(root, batch.id, reviewed_sha)
                 sys.stdout.write(f"Batch base: {reviewed_sha}\nRun: kb curate finish {batch.id}\n")
             return 0
     except lock.LockBusy as busy:
@@ -1072,8 +1033,6 @@ def _finish(
     if not no_push and not has_origin and batch.pages:
         no_push = True
     committed = _committed_batch(root, batch)
-    if committed is None and not no_push:
-        _refuse_unpublished_batch(root, open_run=run_id)
     if committed is not None:
         if no_push and _is_published(root, committed, branch):
             curation_refs.delete(root, run_id)
@@ -1081,7 +1040,7 @@ def _finish(
             return 0
         require_clean_tree(root)
         batch_changes = _committed_page_changes(root, committed)
-        remote_status, fetch_error, run_ids = _publication_preflight(
+        remote_status, fetch_error = _publication_preflight(
             root,
             batch,
             batch_changes,
@@ -1097,14 +1056,14 @@ def _finish(
             root,
             committed,
             branch,
-            run_ids,
+            run_id,
             no_push=no_push,
             remote_status=remote_status,
         )
     _require_index_clean(root)
     batch = _require_completed_members(root, git_directory, batch)
     changes = _publication_changes(root, batch)
-    remote_status, fetch_error, run_ids = _publication_preflight(
+    remote_status, fetch_error = _publication_preflight(
         root,
         batch,
         changes,
@@ -1143,7 +1102,7 @@ def _finish(
     # The checked snapshot predates this publication commit. Account for the new
     # commit without fetching again and opening a window before the guarded rebase.
     remote_status = dataclasses.replace(remote_status, ahead=remote_status.ahead + 1)
-    return _publish(root, commit, branch, run_ids, new_commit=True, remote_status=remote_status)
+    return _publish(root, commit, branch, run_id, new_commit=True, remote_status=remote_status)
 
 
 def _publication_preflight(
@@ -1154,45 +1113,24 @@ def _publication_preflight(
     no_push: bool,
     batch_commit: str | None = None,
     skip_overlaps: bool = False,
-) -> tuple[remote.RemoteStatus | None, str | None, tuple[str, ...]]:
-    """Check all batches the push would carry against one fetched snapshot."""
+) -> tuple[remote.RemoteStatus | None, str | None]:
+    """Check the named batch against one fetched snapshot."""
     if no_push or not _has_origin(root):
         if not skip_overlaps:
             _check_publication(root, batch, changes, batch_commit, None)
-        return None, None, (batch.id,)
+        return None, None
 
     remote_status, error = remote.fetch_status(root)
     if error is not None:
         _check_publication(root, batch, changes, batch_commit, None)
-        return None, error, (batch.id,)
+        return None, error
 
     assert remote_status is not None
     upstream_sha = remote_status.upstream_commit
     assert upstream_sha is not None
-    unpublished = curate_conflicts.unpublished_batches(
-        root, remote_status.branch, who=WHO, upstream_sha=upstream_sha
-    )
-    run_ids = tuple(dict.fromkeys((*unpublished, batch.id)))
-    if batch_commit is not None and remote_status.ahead == 0:
-        # No local batch commit will be pushed.
-        return remote_status, None, run_ids
-
-    errors = []
-    for run_id in run_ids:
-        checked_batch = batch if run_id == batch.id else _read_batch(root, run_id)
-        checked_commit = unpublished.get(run_id, batch_commit)
-        if checked_commit is not None and _is_ancestor(root, checked_commit, upstream_sha):
-            continue
-        checked_changes = (
-            changes if run_id == batch.id else _committed_page_changes(root, unpublished[run_id])
-        )
-        try:
-            _check_publication(root, checked_batch, checked_changes, checked_commit, remote_status)
-        except curate_conflicts.OverlapError as overlap:
-            errors.append(str(overlap))
-    if errors:
-        raise KbError("\n".join(errors))
-    return remote_status, None, run_ids
+    if batch_commit is None or not _is_ancestor(root, batch_commit, upstream_sha):
+        _check_publication(root, batch, changes, batch_commit, remote_status)
+    return remote_status, None
 
 
 def _committed_page_changes(root: Path, commit: str) -> tuple[publish.Change, ...]:
@@ -1337,7 +1275,7 @@ def _resume_publication(
     root: Path,
     commit: str,
     branch: str,
-    run_ids: tuple[str, ...],
+    run_id: str,
     *,
     no_push: bool,
     remote_status: remote.RemoteStatus | None = None,
@@ -1345,9 +1283,9 @@ def _resume_publication(
     """Publish a batch commit that already exists, without making another commit."""
     if not no_push:
         assert remote_status is not None
-        return _publish(root, commit, branch, run_ids, remote_status=remote_status)
+        return _publish(root, commit, branch, run_id, remote_status=remote_status)
     if _is_published(root, commit, branch):
-        curation_refs.delete(root, run_ids[0])
+        curation_refs.delete(root, run_id)
         sys.stdout.write(f"Already published: {commit}\n")
     else:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
@@ -1370,7 +1308,7 @@ def _publish(
     root: Path,
     commit: str,
     branch: str,
-    run_ids: tuple[str, ...],
+    run_id: str,
     *,
     new_commit: bool = False,
     remote_status: remote.RemoteStatus,
@@ -1387,14 +1325,12 @@ def _publish(
         and remote_status.behind == 0
         and _is_published(root, commit, branch)
     ):
-        for run_id in run_ids:
-            curation_refs.delete(root, run_id)
+        curation_refs.delete(root, run_id)
         sys.stdout.write(f"Already published: {commit}\n")
         return 0
 
     def record_rebase(upstream: str) -> None:
-        for run_id in run_ids:
-            curation_refs.write_base(root, run_id, upstream)
+        curation_refs.write_base(root, run_id, upstream)
 
     result = remote.integrate(
         root, remote_status, push=True, after_rebase=record_rebase, require_unchanged=True
@@ -1413,14 +1349,13 @@ def _publish(
         hint = "Resolve the conflict" if conflict else "Resolve the cause"
         sys.stderr.write(
             f"{WHO}: Committed locally; not published. {hint}, then run: "
-            f"kb curate finish {run_ids[0]}\n"
+            f"kb curate finish {run_id}\n"
         )
         return 1
     if new_commit:
         sys.stdout.write(f"Commit: {commit}\n")
     published = head_commit(root)
-    for run_id in run_ids:
-        curation_refs.delete(root, run_id)
+    curation_refs.delete(root, run_id)
     if result.pushed:
         sys.stdout.write(f"Published: origin/{branch}\n")
     else:

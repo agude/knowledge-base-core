@@ -16,7 +16,6 @@ from kb import (
     args,
     commit,
     config,
-    curate_conflicts,
     dates,
     git,
     git_paths,
@@ -227,7 +226,7 @@ def _sync(
     Records the outcome in the sync state file. Returns 1 when any step failed, else 0.
     """
     try:
-        dirty, failures, commit_warning, held_message = _integrate(
+        dirty, failures, commit_warning = _integrate(
             root, git_directory, environ, host, now, harvest_since, no_push
         )
     except (KbError, OSError, UnicodeError) as error:
@@ -236,9 +235,7 @@ def _sync(
     if failures:
         _record_outcome(git_directory, now, "error", failures[0])
         return 1
-    outcome = "held" if held_message is not None else ("dirty" if dirty else "ok")
-    messages = [message for message in (held_message, commit_warning) if message is not None]
-    _record_outcome(git_directory, now, outcome, "; ".join(messages) or None)
+    _record_outcome(git_directory, now, "dirty" if dirty else "ok", commit_warning)
     return 0
 
 
@@ -250,10 +247,11 @@ def _integrate(
     now: datetime,
     harvest_since: datetime | None,
     no_push: bool,
-) -> tuple[bool, list[str], str | None, str | None]:
+) -> tuple[bool, list[str], str | None]:
     """Harvest, then integrate with origin when the worktree is clean.
 
-    Prints what sync prints. Returns dirty state, failures, commit warning, and any held batch.
+    Returns whether the worktree was dirty, every failure line, and the warning about a
+    commit that Git reported as failed although it exists.
     """
     warnings, errors, commit_warning = recover_and_harvest(
         root, git_directory, environ, host, now, harvest_since
@@ -268,33 +266,20 @@ def _integrate(
         sys.stderr.write(f"sync: uncommitted changes in {root}; not pulling or pushing\n")
         for path in dirty[:10]:
             sys.stderr.write(f"  {path}\n")
-        return True, list(errors), commit_warning, None
+        return True, list(errors), commit_warning
 
     status, fetch_error = remote.fetch_status(root)
     if fetch_error is not None:
         sys.stderr.write(f"{fetch_error}\n")
-        return False, [*errors, fetch_error], commit_warning, None
+        return False, [*errors, fetch_error], commit_warning
     assert status is not None
-    unpublished = curate_conflicts.unpublished_batch(root, status.branch, who="sync")
-    if unpublished is not None:
-        sys.stdout.write(
-            f"Skipped integration: batch {unpublished} is committed locally but unpublished.\n"
-            f"run: kb curate finish {unpublished}\n"
-        )
-        _refresh_cache(root)
-        return (
-            False,
-            list(errors),
-            commit_warning,
-            f"batch {unpublished} is committed locally but unpublished",
-        )
     actions, sync_errors = _sync_remote(root, status, no_push)
     for action in actions:
         sys.stdout.write(f"{action}\n")
     for message in sync_errors:
         sys.stderr.write(f"{message}\n")
     _refresh_cache(root)
-    return False, [*errors, *sync_errors], commit_warning, None
+    return False, [*errors, *sync_errors], commit_warning
 
 
 def _refresh_cache(root: Path) -> None:

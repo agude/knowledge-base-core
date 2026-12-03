@@ -127,22 +127,6 @@ def test_the_sync_check_covers_every_record_state() -> None:
     assert (fresh.state, fresh.message) == ("pass", "last exchange 2026-10-26T12:00:00Z")
 
 
-def test_a_held_sync_names_the_batch_finish_command() -> None:
-    run = "20261026T120000-deadbeef"
-
-    check = diagnosis.sync_check(
-        record(
-            "held",
-            None,
-            f"batch {run} is committed locally but unpublished; committed, but Git reported an error",
-        ),
-        None,
-        NOW,
-    )
-
-    assert check.fix == f"run kb curate finish {run}"
-
-
 def test_the_sync_check_warns_about_an_ok_run_with_a_warning() -> None:
     warning = "committed, but Git reported an error: reported failure"
 

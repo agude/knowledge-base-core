@@ -246,8 +246,7 @@ If `git rebase --skip` dropped a batch commit, `kb curate abandon RUN` clears
 the batch's refs. It refuses while a rebase is in progress or while any
 branch commit, stash, or linked worktree still holds the batch manifest.
 
-While a batch commit is unpublished, `kb sync` does not integrate changes and
-every `kb curate start` mode refuses. Finish the existing batch before
-syncing or starting another one. Use `--no-push` only for a requested local
-commit or offline work; a later finish checks upstream changes before
-publication.
+Use `--no-push` only for a requested local commit or offline work. Repeat
+`kb curate finish RUN` to check that batch for upstream page overlaps before
+publishing. A regular `kb sync` or a synchronizing `kb curate start` rebases and
+pushes the batch commit along with other local commits.

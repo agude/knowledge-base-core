@@ -10,7 +10,6 @@ from kb import sync_state
 from kb.errors import KbError
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
-EARLIER = NOW - timedelta(hours=1)
 TEXT = (
     '{"schema_version": 1, "kb_version": "0.1.0", "last_run": "2026-10-26T12:00:00Z", '
     '"last_outcome": "ok", "last_exchange": "2026-10-26T12:00:00Z", "message": null}\n'
@@ -48,7 +47,6 @@ def test_render_writes_the_documented_layout_in_utc() -> None:
     [
         ("ok", NOW, None),
         ("dirty", None, None),
-        ("held", EARLIER, "batch 20261026T120000-deadbeef is unpublished"),
         ("error", NOW, "sync: fetch origin failed"),
     ],
 )

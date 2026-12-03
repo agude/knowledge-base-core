@@ -17,7 +17,6 @@ import pytest
 
 from kb import (
     config,
-    curate_conflicts,
     dates,
     harvest,
     lock,
@@ -47,12 +46,6 @@ GIT_ENV = {
     "GIT_COMMITTER_NAME": "Sync Test",
     "GIT_COMMITTER_EMAIL": "sync@example.invalid",
 }
-
-
-@pytest.fixture(autouse=True)
-def no_unpublished_batch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep sync tests focused on the behavior they stub around remote integration."""
-    monkeypatch.setattr(curate_conflicts, "unpublished_batch", lambda *_args, **_kwargs: None)
 
 
 def git(root: Path, *args: str) -> str:
@@ -268,23 +261,6 @@ def test_sync_without_harvesting_runs_recovery_and_syncs_remote(
     assert sync._sync(root, root / ".git", {}, "test-host", NOW, None, False) == 0
     assert calls == ["recover"]
     assert "Already in sync" in capsys.readouterr().out
-
-
-def test_held_sync_keeps_the_harvest_commit_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = make_repo(tmp_path / "content")
-    run = "20261026T120000-deadbeef"
-    held = f"batch {run} is committed locally but unpublished"
-    warning = "committed, but Git reported an error: reported failure"
-    monkeypatch.setattr(sync, "_integrate", lambda *_args: (False, [], warning, held))
-
-    assert sync._sync(root, root / ".git", {}, "test-host", NOW, None, False) == 0
-
-    state = sync_state.read(root / ".git")
-    assert state is not None
-    assert state.last_outcome == "held"
-    assert state.message == f"{held}; {warning}"
 
 
 def test_sync_reports_dirty_paths_and_recovery_errors(
