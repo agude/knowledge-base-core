@@ -88,12 +88,15 @@ def test_unmerged_entries_are_not_a_valid_publication_snapshot(tmp_path: Path) -
         snapshot.read_index(root)
 
 
-def test_head_snapshot_uses_committed_bytes_and_content_relative_paths(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lazy", [False, True])
+def test_head_snapshot_uses_committed_bytes_and_content_relative_paths(
+    tmp_path: Path, lazy: bool
+) -> None:
     root = repo(tmp_path / "repo", {"content/knowledge/a.md": ARTICLE.encode(), "outside.md": b"x"})
     nested = root / "content"
     (nested / "knowledge/a.md").write_bytes(b"unstaged")
 
-    baseline = snapshot.read_head(nested, "curate")
+    baseline = snapshot.read_head(nested, "curate", lazy=lazy)
 
     assert baseline.markdown_files() == ["knowledge/a.md"]
     assert baseline.read_bytes("knowledge/a.md") == ARTICLE.encode()

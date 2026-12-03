@@ -45,7 +45,6 @@ class LinkIndex:
         documents: Mapping[str, Document] | None = None,
     ) -> None:
         self._pages: dict[str, Document] = {}
-        self._canonical_pages: dict[str, str] = {}
         self._outbound: dict[str, tuple[Link, ...]] = {}
         self._inbound: defaultdict[str, list[Link]] = defaultdict(list)
         content = snapshot.Worktree(root) if content is None else content
@@ -54,10 +53,6 @@ class LinkIndex:
                 continue
             document = documents.get(path) if documents is not None else None
             if document is None and documents is not None:
-                continue
-            try:
-                self._canonical_pages[path] = content.resolve(path)
-            except (ValueError, OSError, RuntimeError):
                 continue
             if document is None:
                 document = (
@@ -99,10 +94,7 @@ class LinkIndex:
         return [
             path
             for path in self._pages
-            if not any(
-                self._canonical_pages[link.source.locator.path] != self._canonical_pages[path]
-                for link in self.inbound(self._canonical_pages[path])
-            )
+            if not any(link.source.locator.path != path for link in self.inbound(path))
         ]
 
     def text_mentions(self, path: str) -> Iterator[TextMention]:
