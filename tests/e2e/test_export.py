@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -294,6 +295,53 @@ def test_export_is_repeatable_and_force_removes_only_exported_files(tmp_path: Pa
     updated = kb("export", *args, "--force")
     assert updated.returncode == 0, updated.stderr
     assert not (output / asset).exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_force_preserves_output_root_and_existing_file_modes(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "site"
+    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
+    first = kb("export", *args)
+    assert first.returncode == 0, first.stderr
+    output.chmod(0o700)
+    index = output / "index.md"
+    index.chmod(0o600)
+
+    previous_umask = os.umask(0o022)
+    try:
+        replaced = kb("export", *args, "--force")
+    finally:
+        os.umask(previous_umask)
+
+    assert replaced.returncode == 0, replaced.stderr
+    assert stat.S_IMODE(output.stat().st_mode) == 0o700
+    assert stat.S_IMODE(index.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="requires unprivileged POSIX permissions"
+)
+def test_force_reports_backup_that_cannot_be_removed(tmp_path: Path, kb: Kb) -> None:
+    _, bare, archive = make_export_repository(tmp_path)
+    output = tmp_path / "site"
+    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
+    first = kb("export", *args)
+    assert first.returncode == 0, first.stderr
+    (output / "knowledge" / "area").chmod(0o555)
+
+    try:
+        replaced = kb("export", *args, "--force")
+        (backup,) = tmp_path.glob("kb-export-previous-*")
+        assert replaced.returncode == 0, replaced.stderr
+        assert f"cannot remove previous export at {backup}" in replaced.stderr
+        assert "Permission denied" in replaced.stderr
+        assert (output / "knowledge" / "area" / "page.md").is_file()
+    finally:
+        for tree in (output, *tmp_path.glob("kb-export-previous-*")):
+            area = tree / "knowledge" / "area"
+            if area.is_dir():
+                area.chmod(0o755)
 
 
 def test_force_preserves_unexpected_missing_and_changed_paths(tmp_path: Path, kb: Kb) -> None:

@@ -797,6 +797,7 @@ def _replace_output(staging: Path, output: Path, *, force: bool) -> None:
     try:
         output.rename(backup)
         _validate_existing_output(backup, force)
+        _preserve_output_modes(staging, backup)
         staging.rename(output)
     except BaseException:
         if backup.exists():
@@ -806,4 +807,22 @@ def _replace_output(staging: Path, output: Path, *, force: bool) -> None:
             else:
                 backup.rename(output)
         raise
-    shutil.rmtree(backup, ignore_errors=True)
+    try:
+        shutil.rmtree(backup)
+    except OSError as error:
+        sys.stderr.write(f"kb export: cannot remove previous export at {backup}: {error}\n")
+
+
+def _preserve_output_modes(staging: Path, backup: Path) -> None:
+    """Carry over permissions on the output root and regular files being replaced."""
+    for path in staging.rglob("*"):
+        if not path.is_file():
+            continue
+        previous = backup / path.relative_to(staging)
+        try:
+            mode = previous.lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if stat.S_ISREG(mode):
+            path.chmod(stat.S_IMODE(mode))
+    staging.chmod(stat.S_IMODE(backup.stat().st_mode))

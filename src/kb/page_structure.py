@@ -62,9 +62,10 @@ class Restructure:
                     document = model.parse(destination.path, layout.text())
                     if not document.h1_positions:
                         continue
-                    fragment = locators.heading_anchors(document).get(document.h1_positions[0], "")
-                if fragment:
-                    result.setdefault(old_path, {})[old_fragment] = f"{destination.path}#{fragment}"
+                    fragment = locators.heading_anchors(document).get(
+                        document.h1_positions[0], "title"
+                    )
+                result.setdefault(old_path, {})[old_fragment] = f"{destination.path}#{fragment}"
         return result
 
     def rewrite_question(
@@ -89,7 +90,7 @@ class Restructure:
                 if self.extracted_root is not None and path != self.source.path:
                     document = model.parse(path, layout.text())
                     anchors = locators.heading_anchors(document)
-                    extracted_anchor = anchors.get(document.h1_positions[0], "")
+                    extracted_anchor = anchors.get(document.h1_positions[0])
                 text = _rewrite(content, path, layout, moved_targets, extracted_anchor)
                 result.append((path, text))
             else:

@@ -334,6 +334,45 @@ def test_title_change_preserves_links_to_duplicate_headings(git_kb: Kb, command:
     assert f"[Title](../../{new}#peripheral) [First](../../{new}#device)" in question.read_text()
 
 
+@pytest.mark.parametrize("command", ["move", "title-only"])
+def test_slugless_title_retargets_old_h1_links_to_the_page(git_kb: Kb, command: str) -> None:
+    old = "knowledge/device.md"
+    new = "knowledge/renamed.md" if command == "move" else old
+    _write(git_kb, old, _page("Device", "[Self](#device).\n\n## Device\n\nDetails.\n"))
+    inbound = _write(
+        git_kb,
+        "knowledge/manual.md",
+        _page(
+            "Manual",
+            "[Title](device.md?view=full#device) [Details](device.md#device-1).[^title]\n\n"
+            "[^title]: [Title](device.md#device).\n",
+        ),
+    )
+    question = _write(
+        git_kb,
+        OPEN,
+        f"---\ntitle: Device conflict\ncontext: knowledge\nkind: conflict\ntarget: {old}#device\n"
+        'claims:\n  - {"text": "First", "source": "Alex, 2026-10-19"}\n'
+        '  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+        "---\n\n[Title](../../knowledge/device.md#device).\n",
+    )
+    _seed(git_kb)
+    _ok(git_kb, "curate", "start", "--pages", old)
+
+    if command == "move":
+        _ok(git_kb, "mv", old, new, "--title", "!!!")
+    else:
+        _ok(git_kb, "edit", "meta", old, "title", "!!!")
+    _ok(git_kb, "curate", "finish")
+
+    filename = Path(new).name
+    assert f"# !!!\n\n[Self]({filename})." in (git_kb.content / new).read_text(encoding="utf-8")
+    assert f"[Title]({filename}?view=full) [Details]({filename}#device)." in inbound.read_text()
+    assert f"[^title]: [Title]({filename})." in inbound.read_text()
+    assert f'target: "{new}#title"' in question.read_text()
+    assert f"[Title](../../{new})." in question.read_text()
+
+
 def test_remove_refuses_a_page_targeted_by_an_open_conflict(git_kb: Kb) -> None:
     page = "knowledge/user/targeted.md"
     _write(git_kb, page, _page("Targeted", "Status.\n"))

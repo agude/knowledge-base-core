@@ -1,6 +1,7 @@
 """End-to-end regressions for curation batches across upstream rewrites."""
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -235,7 +236,12 @@ def test_publish_preserves_origin_after_integrating_a_newer_tip(
     if integration != "fetch-rebase":
         refused = kb("curate", "finish", run)
         assert refused.returncode == 1
-        assert f"kb curate rebase {run} {reviewed}" in refused.stderr
+        if integration == "plain-rebase":
+            replay = run_git(kb.content, "rev-parse", "HEAD^").strip()
+            assert f"outgoing commit {replay} replays commit" in refused.stderr
+            run_git(kb.content, "rebase", "--onto", reviewed, replay)
+        else:
+            assert f"kb curate rebase {run} {reviewed}" in refused.stderr
         assert _origin_text(kb, page) == ARTICLE
         assert _origin_text(kb, "knowledge/other.md") == OTHER
 
@@ -252,23 +258,109 @@ def test_publish_preserves_origin_after_integrating_a_newer_tip(
     assert _origin_text(kb, "knowledge/third.md") == rewritten_text
 
 
-def _resolve_reviewed_rebase(kb: Kb, run: str, reviewed: str) -> None:
-    stopped = kb("curate", "rebase", run, reviewed)
-    assert stopped.returncode == 1
-    assert "stopped" in stopped.stderr
-    finish_while_stopped = kb("curate", "finish", run)
-    assert finish_while_stopped.returncode == 1
-    assert "a rebase is in progress" in finish_while_stopped.stderr
-    assert "batch not found" not in finish_while_stopped.stderr
+@pytest.mark.parametrize(
+    ("integration", "command"),
+    [
+        ("hand-rebase", "finish"),
+        ("hand-rebase", "rebase"),
+        ("cherry-pick", "finish"),
+        ("no-reflog", "finish"),
+        ("no-reflog", "rebase"),
+        ("local-commit", "finish"),
+    ],
+)
+def test_guard_compares_author_and_subject_when_patch_context_changes(
+    tmp_path: Path, integration: str, command: str
+) -> None:
+    kb = _remote_kb(tmp_path)
+    page = "knowledge/workflow.md"
+    other = "knowledge/other.md"
+    original = OTHER + "Line two.\nLine three.\nLine four.\nLine five.\n"
+    _write(kb.content, other, original)
+    run_git(kb.content, "add", "--", other)
+    run_git(kb.content, "commit", "-qm", "Prepare patch context")
+    run_git(kb.content, "push", "-q", "origin", "main")
+    base = _head(kb)
+    writer = _clone(kb)
+    run = _start_batch(kb, page)
+    subject = "Upstream mistake D"
+    dropped = _push(writer, other, original.replace("Other text.", "MISTAKE X."), subject)
+    run_git(kb.content, "pull", "-q", "--ff-only", "origin", "main")
+    curated = ARTICLE.replace("A durable workflow fact.", "Curated resolution.")
+    _write(kb.content, page, curated)
+    committed = kb("curate", "finish", run, "--no-push")
+    assert committed.returncode == 0, committed.stderr
+    batch_commit = _head(kb)
+    rewrite_line = "Line five." if integration == "local-commit" else "Line four."
+    rewritten = original.replace(rewrite_line, "Rewrite Y.")
+    reviewed = _rewrite(writer, base, other, rewritten)
+    if integration == "no-reflog":
+        run_git(kb.content, "config", "core.logAllRefUpdates", "false")
+        run_git(kb.content, "reflog", "expire", "--expire=now", "--all")
+        assert _ref(kb, run, "upstream") == base
+    run_git(kb.content, "fetch", "-q", "origin")
+    if integration in {"cherry-pick", "local-commit"}:
+        run_git(kb.content, "reset", "--hard", "origin/main")
+        if integration == "cherry-pick":
+            run_git(kb.content, "cherry-pick", dropped)
+        else:
+            _write(kb.content, other, rewritten.replace("Other text.", "MISTAKE X."))
+            run_git(kb.content, "add", "--", other)
+            run_git(kb.content, "commit", "-qm", subject, "--date=2001-01-01T00:00:00Z")
+            author = "%an <%ae> %s"
+            assert kb.git("show", "-s", f"--format={author}", "HEAD") == kb.git(
+                "show", "-s", f"--format={author}", dropped
+            )
+        run_git(kb.content, "cherry-pick", batch_commit)
+    else:
+        run_git(kb.content, "rebase", "--no-fork-point", "origin/main")
+    replay = kb.git("rev-parse", "HEAD^").strip()
+    assert replay != dropped
+    cherry_marker = "-" if integration == "local-commit" else "+"
+    assert kb.git("cherry", "HEAD", dropped).strip() == f"{cherry_marker} {dropped}"
+
+    if integration == "local-commit":
+        finished = kb("curate", "finish", run)
+        assert finished.returncode == 0, finished.stderr
+        assert _origin_text(kb, other) == rewritten.replace("Other text.", "MISTAKE X.")
+        assert _origin_text(kb, page) == curated
+        return
+
+    words = ("rebase", run, reviewed) if command == "rebase" else ("finish", run)
+    refused = kb("curate", *words)
+    assert refused.returncode == 1, refused.stderr
+    if integration == "no-reflog":
+        _assert_no_ref_recovery_message(refused.stderr, run, reviewed, replay)
+    else:
+        assert f"outgoing commit {replay} replays commit {dropped}" in refused.stderr
+        assert f"git rebase -i {replay}^" in refused.stderr
+        if command == "rebase":
+            finished = kb("curate", "finish", run)
+            assert finished.returncode == 1, finished.stderr
+            assert f"outgoing commit {replay} replays commit {dropped}" in finished.stderr
+    assert kb.git("rev-parse", "HEAD^").strip() == replay
+    assert _origin_text(kb, other) == rewritten
+    assert _origin_text(kb, page) == ARTICLE
+
+    run_git(kb.content, "rebase", "--onto", reviewed, replay)
+    _finish_reviewed(kb, run, reviewed)
+    assert _origin_text(kb, other) == rewritten
+    assert _origin_text(kb, page) == curated
+
+
+def _drop_replayed_commit_and_finish(kb: Kb, run: str, reviewed: str) -> None:
+    replay = run_git(kb.content, "rev-parse", "HEAD^").strip()
+    refused = kb("curate", "rebase", run, reviewed)
+    assert refused.returncode == 1
+    assert f"outgoing commit {replay} replays commit" in refused.stderr
+    with pytest.raises(subprocess.CalledProcessError, match="exit status 1"):
+        run_git(kb.content, "rebase", "--onto", reviewed, replay)
     _continue_conflicted_batch(kb)
-    retried = kb("curate", "rebase", run, reviewed)
-    assert retried.returncode == 0, retried.stderr
-    finished = kb("curate", "finish", run)
-    assert finished.returncode == 0, finished.stderr
+    _finish_reviewed(kb, run, reviewed)
 
 
 @pytest.mark.parametrize("state", ["committed", "open"])
-def test_plain_rebase_then_reviewed_rebase_drops_replayed_commit(
+def test_plain_rebase_requires_manually_dropping_replayed_commit(
     tmp_path: Path, state: str
 ) -> None:
     kb, _, run, _, reviewed, _ = _dropped_batch(tmp_path, committed=state == "committed")
@@ -278,13 +370,13 @@ def test_plain_rebase_then_reviewed_rebase_drops_replayed_commit(
 
     run_git(kb.content, "fetch", "-q", "origin")
     run_git(kb.content, "rebase", "origin/main")
-    _resolve_reviewed_rebase(kb, run, reviewed)
+    _drop_replayed_commit_and_finish(kb, run, reviewed)
 
     _assert_dropped_commit_absent(kb, "knowledge/workflow.md")
     assert "Curated resolution." in _origin_text(kb, "knowledge/workflow.md")
 
 
-def test_aborted_review_rebase_then_plain_rebase_still_drops_replayed_commit(
+def test_aborted_review_rebase_then_plain_rebase_still_refuses_replayed_commit(
     tmp_path: Path,
 ) -> None:
     kb, _, run, _, reviewed, _ = _dropped_batch(tmp_path)
@@ -299,7 +391,7 @@ def test_aborted_review_rebase_then_plain_rebase_still_drops_replayed_commit(
     run_git(kb.content, "rebase", "--abort")
     run_git(kb.content, "fetch", "-q", "origin")
     run_git(kb.content, "rebase", "origin/main")
-    _resolve_reviewed_rebase(kb, run, reviewed)
+    _drop_replayed_commit_and_finish(kb, run, reviewed)
 
     _assert_dropped_commit_absent(kb, "knowledge/workflow.md")
 

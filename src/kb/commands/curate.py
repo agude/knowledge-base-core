@@ -1356,13 +1356,21 @@ def _upstream_history(
             ).splitlines()
         )
         dropped.update(dropped_upstream & outgoing)
-        # A manual rebase may have changed the SHA of an integrated upstream commit.
-        for tip in _independent_commits(root, tips & dropped_upstream):
-            if tip in outgoing:
-                continue
-            replayed = _cherry_commits(root, "HEAD", tip, "-") & dropped_upstream
-            if replayed:
-                dropped.update(replayed & _cherry_commits(root, upstream, tip, "+"))
+        replay = _find_replayed_commit(root, dropped_upstream, outgoing - dropped_upstream)
+        if replay is not None:
+            original, rewritten = replay
+            if (
+                previous_tracking is not None
+                and previous_tracking not in reflog
+                and _is_ancestor(root, original, previous_tracking)
+            ):
+                # The fetch displaced the only tracking tip that may remember the replay.
+                for run_id in run_ids:
+                    curation_refs.write(root, run_id, base=None, upstream=previous_tracking)
+            raise KbError(
+                f"{WHO}: outgoing commit {rewritten} replays commit {original} that origin dropped. "
+                f"Drop the replay with git rebase -i {rewritten}^ before rerunning."
+            )
 
     replay_bases = _independent_commits(root, dropped)
     restored = None
@@ -1412,6 +1420,40 @@ def _upstream_history(
     )
 
 
+def _find_replayed_commit(
+    root: Path, dropped: set[str], outgoing: set[str]
+) -> tuple[str, str] | None:
+    """Match rewritten outgoing commits to the author, date, and subject Git preserves."""
+    if not outgoing:
+        return None
+    former_commits = {identity: sha for sha, identity in _commit_identities(root, dropped)}
+    for sha, identity in _commit_identities(root, outgoing):
+        if original := former_commits.get(identity):
+            return original, sha
+    return None
+
+
+def _commit_identities(root: Path, commits: set[str]) -> list[tuple[str, str]]:
+    result = git.run(
+        root,
+        "log",
+        "--no-walk=unsorted",
+        "--stdin",
+        "--no-show-signature",
+        "-z",
+        "--format=%H%x00%an%x00%ae%x00%aI%x00%s",
+        input_text="".join(f"{commit}\n" for commit in sorted(commits)),
+        optional_locks=False,
+    )
+    if result.returncode != 0:
+        raise KbError(f"{WHO}: cannot read commit identities: {result.stderr.strip()}")
+    fields = result.stdout.split("\0")[:-1]
+    return [
+        (fields[index], "\0".join(fields[index + 1 : index + 5]))
+        for index in range(0, len(fields), 5)
+    ]
+
+
 def _tracking_reflog_disabled(root: Path) -> bool:
     configured = git.run(
         root, "config", "--type=bool-or-str", "--get", "core.logAllRefUpdates", optional_locks=False
@@ -1439,11 +1481,6 @@ def _independent_commits(root: Path, commits: set[str]) -> tuple[str, ...]:
             message="cannot compare former upstream commits",
         ).splitlines()
     )
-
-
-def _cherry_commits(root: Path, base: str, tip: str, marker: str) -> set[str]:
-    output = _git_output(root, "cherry", base, tip, message="cannot compare replayed commits")
-    return {line[2:] for line in output.splitlines() if line.startswith(marker + " ")}
 
 
 def _below_batch(root: Path, earliest_commit: str | None) -> str:

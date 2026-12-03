@@ -161,6 +161,59 @@ def test_restructure_preserves_duplicate_heading_links_in_pages_and_questions(
     assert f"[Second](../../knowledge/{mapped_second})" in question
 
 
+def test_extract_with_slugless_title_retargets_links_and_conflict_to_new_page(git_kb: Kb) -> None:
+    kb = git_kb
+    _page(
+        kb,
+        SOURCE,
+        "Operations",
+        "## Operations\n\nMoved prose. [Self](#operations-1).\n",
+    )
+    _page(
+        kb,
+        INDEX,
+        "Wiki",
+        "[Section](operations.md#operations-1).[^section]\n\n"
+        "[^section]: [Section](operations.md#operations-1).\n",
+    )
+    _write(
+        kb,
+        QUESTION,
+        "---\ntitle: Operations conflict\ncontext: knowledge\nkind: conflict\n"
+        f"target: {SOURCE}#operations-1\nclaims:\n"
+        '  - {"text": "First", "source": "Alex, 2026-10-19"}\n'
+        '  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
+        f"---\n\n[Section](../../{SOURCE}#operations-1).\n",
+    )
+    _start(kb, SOURCE)
+
+    _ok(
+        kb,
+        "edit",
+        "extract",
+        f"{SOURCE}#1",
+        "--to",
+        DESTINATION,
+        "--title",
+        "!!!",
+        "--summary",
+        "Summary.",
+    )
+    _ok(kb, "curate", "finish")
+
+    source = (kb.content / SOURCE).read_text(encoding="utf-8")
+    assert "## Operations\n\nSummary." in source
+    extracted = (kb.content / DESTINATION).read_text(encoding="utf-8")
+    assert "# !!!\n" in extracted
+    assert "Moved prose. [Self](details.md)." in extracted
+    index = (kb.content / INDEX).read_text(encoding="utf-8")
+    assert "[Section](team/details.md).[^section]" in index
+    assert "[^section]: [Section](team/details.md)." in index
+    question = (kb.content / QUESTION).read_text(encoding="utf-8")
+    assert f'target: "{DESTINATION}#title"' in question
+    assert f"[Section](../../{DESTINATION})." in question
+
+
 def test_extract_subsection_blocks_on_the_default_summary(git_kb: Kb) -> None:
     kb = git_kb
     _page(kb, INDEX, "Wiki", "")

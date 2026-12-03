@@ -149,7 +149,7 @@ def _rewrite_links(
     text: str,
     old: str,
     new: str,
-    heading_map: Mapping[str, str],
+    heading_map: Mapping[str, str | None],
 ) -> str:
     source = new if document.path == old else document.path
     source_directory = Path(source).parent
@@ -166,9 +166,14 @@ def _rewrite_links(
         span = reference.span
         path, suffix = links.split_destination(lines[span.line][span.start : span.end])
         if destination == old and local.fragment is not None:
-            fragment = heading_map.get(locators.lower_heading(local.fragment))
-            if fragment is not None:
-                suffix = suffix.partition("#")[0] + "#" + quote(fragment, safe="")
+            anchor = locators.lower_heading(local.fragment)
+            if anchor in heading_map:
+                fragment = heading_map[anchor]
+                suffix = suffix.partition("#")[0]
+                if fragment is not None:
+                    suffix += "#" + quote(fragment, safe="")
+                elif not path and not suffix:
+                    path = quote(Path(new).name, safe="")
         if path and (
             (destination == old and old != new) or source_directory != Path(document.path).parent
         ):
@@ -218,7 +223,9 @@ def heading_text(title: str) -> str:
     return heading if model.heading(f"# {heading}") == (1, heading) else heading + " #"
 
 
-def _changed_heading_anchors(before: model.Document, after: model.Document) -> dict[str, str]:
+def _changed_heading_anchors(
+    before: model.Document, after: model.Document
+) -> dict[str, str | None]:
     """Map changed anchors for headings at the same body-relative line."""
     old_anchors = locators.heading_anchors(before)
     new_anchors = locators.heading_anchors(after)
@@ -226,8 +233,7 @@ def _changed_heading_anchors(before: model.Document, after: model.Document) -> d
     return {
         old_anchor: new_anchor
         for line, old_anchor in old_anchors.items()
-        if (new_anchor := new_by_body_line.get(line - before.body_start)) is not None
-        and old_anchor != new_anchor
+        if old_anchor != (new_anchor := new_by_body_line.get(line - before.body_start))
     }
 
 
@@ -269,7 +275,7 @@ def question_edits(
     rewrite_links: bool = False,
     rewrite_context: bool = True,
     target_mappings: Mapping[str, Mapping[str, str]] | None = None,
-    heading_target_mappings: Mapping[str, str] | None = None,
+    heading_target_mappings: Mapping[str, str | None] | None = None,
     rewrite_body: Callable[[snapshot.Worktree, model.Document, str], str] | None = None,
 ) -> list[Edit]:
     """Update matching contexts, conflict targets, and Markdown body links."""
@@ -305,6 +311,8 @@ def question_edits(
                 )
             elif target_path == old:
                 new_fragment = heading_map.get(locators.lower_heading(fragment or ""), fragment)
+                if fragment is not None and new_fragment is None:
+                    new_fragment = "title"
                 if new != old or new_fragment != fragment:
                     mapped = str(locators.Locator(new, new_fragment))
             if mapped is not None and mapped != target_value:

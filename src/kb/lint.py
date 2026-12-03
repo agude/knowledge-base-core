@@ -334,6 +334,8 @@ def _conflict_target_findings(
         ]
     assert result.document is not None
     locator = locators.parse_locator(value)
+    if locator.fragment == "title" and result.document.title is not None:
+        return []
     if locators.heading_anchor(result.document, locator.fragment or "") == locator.fragment:
         return []
     return [
