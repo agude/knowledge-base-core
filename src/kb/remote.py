@@ -89,7 +89,6 @@ def integrate(
     push: bool,
     after_rebase: Callable[[str], None] | None = None,
     require_unchanged: bool = False,
-    rebase_options: tuple[str, ...] = (),
 ) -> Result:
     """Rebase onto origin's branch when behind, then push local commits when ahead.
 
@@ -102,7 +101,7 @@ def integrate(
         return Result(already_in_sync=True)
     pulled = 0
     if remote.behind:
-        rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", *rebase_options, target)
+        rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", target)
         if rebased.returncode != 0:
             aborted = git.run(root, "-c", "rebase.autoStash=false", "rebase", "--abort")
             if aborted.returncode != 0:
@@ -134,7 +133,7 @@ def integrate(
                     f"no longer contains {target}",
                 ),
             )
-        # The ancestry check makes this a fast-forward push. The lease also rejects a rewind.
+        # Require the remote to match the snapshot the caller checked for overlaps.
         pushed = git.run(
             root,
             "push",

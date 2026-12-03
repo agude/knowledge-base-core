@@ -235,23 +235,13 @@ the reconciliation a normal commit on top of it. Then run the exact
 `kb curate rebase RUN SHA`
 command printed by `finish`.
 
-After an upstream rewrite, finish lists outgoing commits it cannot publish,
-including commits below the batch. Review the exact upstream SHA and inspect
-each listed commit with `git show COMMIT`. Run
-`kb curate rebase RUN SHA [--keep COMMIT ...]` with one `--keep COMMIT` for
-each commit that is your own work. If you cannot tell whether a listed commit
-is your own work, stop and ask the user. Rebase replays the selected commits
-in their original order, then the unpublished batch commits in their original
-order. It drops the other outgoing commits,
-prints the previous tip, and gives a `git cherry-pick` command for each
-dropped commit. Use `--keep` only after a detected rewrite. A plain Git rebase
-can replay commits that origin dropped.
+If history on origin was rewritten, stop and ask the user.
 
 If Git stops during the rebase, resolve the conflicts, stage the files, and
-run `git rebase --continue`. Rerun the same `kb curate rebase` command with
-the same `--keep` arguments to record the replay, then finish the batch.
-Resolving conflict markers during a stopped rebase is the only time to edit
-article files by hand.
+run `git rebase --continue`. Rerun the same `kb curate rebase RUN SHA` command
+to record the reviewed base, then finish the batch. Resolving conflict
+markers during a stopped rebase is the only time to edit article files by
+hand.
 
 If `git rebase --skip` dropped a batch commit, `kb curate abandon RUN` clears
 the batch's refs. It refuses while a rebase is in progress or while any

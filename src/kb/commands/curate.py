@@ -11,7 +11,6 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from typing import cast
 
@@ -23,7 +22,6 @@ from kb import (
     config,
     corpus,
     curate_conflicts,
-    curate_rewrite,
     curation,
     curation_refs,
     curation_view,
@@ -128,12 +126,8 @@ FINISH_SPEC = Spec(
     switches=frozenset({"--no-push"}),
 )
 REBASE_SPEC = Spec(
-    usage="curate rebase RUN SHA [--keep COMMIT ...]",
-    summary=(
-        "Rebase onto the exact commit that was reviewed. After an upstream rewrite, "
-        "repeat --keep for each non-batch commit to replay."
-    ),
-    repeated=frozenset({"--keep"}),
+    usage="curate rebase RUN SHA",
+    summary="Rebase onto the exact commit that was reviewed.",
 )
 SPEC = Spec(
     usage=("curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ..."),
@@ -762,33 +756,11 @@ def _save_new_batch(root: Path, git_directory: Path, batch: curation.Batch) -> N
         raise KbError(f"{WHO}: batch manifest already exists: {target.name}")
     _publish_manifest(git_directory, target, curation.render_batch(batch))
     try:
-        upstream = _tracking_commit(root)
-        curation_refs.write(root, batch.id, base=batch.base_commit, upstream=upstream)
-        branch = _branch(root)
-        if branch is not None and _has_origin(root):
-            reflog = _tracking_reflog(root, branch) if upstream is not None else []
-            # Record the position within the current second as Git logs whole seconds.
-            epoch = reflog[0][1] if reflog else 0
-            count = sum(timestamp == epoch for _, timestamp in reflog)
-            curation_refs.write_data(root, batch.id, "tracking", f"{epoch} {count}")
+        assert batch.base_commit is not None
+        curation_refs.write_base(root, batch.id, batch.base_commit)
     except BaseException:
         target.unlink(missing_ok=True)
-        curation_refs.delete(root, batch.id)
         raise
-
-
-def _tracking_commit(root: Path) -> str | None:
-    """Read the current branch's already-fetched origin ref without fetching."""
-    branch = _branch(root)
-    if branch is None or not _has_origin(root):
-        return None
-    tracking_ref = f"refs/remotes/origin/{branch}"
-    exists = git.run(root, "show-ref", "--verify", "--quiet", tracking_ref, optional_locks=False)
-    if exists.returncode != 0:
-        return None
-    return _git_output(
-        root, "rev-parse", "--verify", tracking_ref, message="cannot read upstream"
-    ).strip()
 
 
 def _refuse_unpublished_batch(root: Path, *, open_run: str | None = None) -> None:
@@ -920,7 +892,6 @@ def _rebase_command(words: Sequence[str]) -> int:
     if len(parsed.words) != 2 or not curation.is_commit_id(parsed.words[1]):
         raise REBASE_SPEC.usage_error()
     reviewed_sha = parsed.words[1]
-    keep_words = parsed.repeated.get("--keep", [])
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:
@@ -951,48 +922,15 @@ def _rebase_command(words: Sequence[str]) -> int:
                 _require_index_clean(root)
             else:
                 require_clean_tree(root)
-            previous_tracking = _tracking_commit(root)
             upstream_status = _fetch_rebase_upstream(root)
             upstream_sha = upstream_status.upstream_commit if upstream_status is not None else None
             unpublished = curate_conflicts.unpublished_batches(
                 root, branch, who=WHO, upstream_sha=upstream_sha
             )
             run_ids = tuple(dict.fromkeys((*unpublished, batch.id)))
-            history = (
-                _upstream_history(root, upstream_status, previous_tracking, run_ids, unpublished)
-                if upstream_status is not None
-                else UpstreamHistory()
-            )
             _require_commit_id(root, reviewed_sha)
-            keeps: dict[str, str] = {}
-            keep_tip = None
             if upstream_status is not None:
                 assert upstream_sha is not None
-                if history.rewritten:
-                    if reviewed_sha != upstream_sha:
-                        raise KbError(
-                            _rewrite_refusal(root, batch.id, upstream_status, history, unpublished)
-                        )
-                    keep_tip = curate_rewrite.replayed_keep_tip(
-                        root, batch.id, reviewed_sha, keep_words, unpublished
-                    )
-                    if keep_tip is None:
-                        keeps = curate_rewrite.resolve_keeps(root, keep_words)
-                        _validate_keeps(
-                            set(keeps.values()), history.outgoing, unpublished, reviewed_sha
-                        )
-                    if batch.id in history.formerly_published:
-                        raise KbError(
-                            f"{WHO}: batch {batch.id} was already published before the rewrite"
-                        )
-                    unpublished = {
-                        run_id: commit_id
-                        for run_id, commit_id in unpublished.items()
-                        if run_id not in history.formerly_published
-                    }
-                    run_ids = tuple(dict.fromkeys((*unpublished, batch.id)))
-                elif keep_words:
-                    raise KbError(f"{WHO}: --keep is unnecessary without an upstream rewrite")
                 errors = []
                 for run_id in run_ids:
                     batch_commit = unpublished.get(run_id, committed)
@@ -1018,50 +956,26 @@ def _rebase_command(words: Sequence[str]) -> int:
                     raise KbError("\n".join(errors))
                 if (
                     committed is not None
-                    and not history.rewritten
                     and all(
-                        curation_refs.read(root, run_id, "base") == reviewed_sha
-                        and curation_refs.read(root, run_id, "upstream") == upstream_sha
-                        for run_id in run_ids
+                        curation_refs.read_base(root, run_id) == reviewed_sha for run_id in run_ids
                     )
                     and _is_ancestor(root, reviewed_sha, "HEAD")
                 ):
                     sys.stdout.write(f"Batch base already recorded: {reviewed_sha}\n")
                     return 0
 
-            if keep_words and upstream_status is None:
-                raise KbError(f"{WHO}: --keep is unnecessary without an upstream rewrite")
             if committed is None:
                 _finish(root, git_directory, batch.id, no_push=True, reviewed_rebase=True)
-                committed = _committed_batch(root, batch)
-                if committed is None:
+                if _committed_batch(root, batch) is None:
                     raise KbError(f"{WHO}: batch commit was not created; run finish again")
-                unpublished[batch.id] = committed
 
-            if keep_tip is None:
-                if history.rewritten:
-                    rebased = curate_rewrite.replay(
-                        root, git_directory, batch.id, reviewed_sha, keeps, unpublished
-                    )
+            rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", reviewed_sha)
+            _check_review_rebase(root, batch, reviewed_sha, rebased)
+            for run_id in run_ids:
+                if upstream_sha is None:
+                    curation_refs.delete(root, run_id)
                 else:
-                    rebase_args = _reviewed_rebase_args(root, reviewed_sha, history.recorded)
-                    rebased = git.run(root, "-c", "rebase.autoStash=false", "rebase", *rebase_args)
-                _check_review_rebase(root, batch, reviewed_sha, keep_words, rebased)
-                if history.rewritten:
-                    assert upstream_status is not None
-                    replayed_batches = curate_conflicts.unpublished_batches(
-                        root, branch, who=WHO, upstream_sha=reviewed_sha
-                    )
-                    keep_tip = curate_rewrite.replayed_keep_tip(
-                        root, batch.id, reviewed_sha, keep_words, replayed_batches
-                    )
-                    if keep_tip is None:
-                        raise KbError(
-                            f"{WHO}: the completed rebase does not match the selected batches"
-                        )
-
-            _record_review_refs(root, run_ids, reviewed_sha, upstream_sha, keep_tip=keep_tip)
-            curation_refs.delete(root, batch.id, ("pending", "replayed"))
+                    curation_refs.write_base(root, run_id, reviewed_sha)
             if upstream_sha is None:
                 sys.stdout.write(f"Rebased locally onto: {reviewed_sha}\n")
             else:
@@ -1081,33 +995,19 @@ def _rebase_command(words: Sequence[str]) -> int:
         raise KbError(f"{WHO}: {error}") from error
 
 
-def _validate_keeps(
-    keeps: set[str], outgoing: tuple[str, ...], batches: dict[str, str], tip: str
-) -> None:
-    for kept_commit in sorted(keeps):
-        if kept_commit not in outgoing:
-            raise KbError(f"{WHO}: --keep commit {kept_commit} is outside {tip}..HEAD")
-        if kept_commit in batches.values():
-            raise KbError(
-                f"{WHO}: --keep commit {kept_commit} is a batch commit and is already selected"
-            )
-
-
 def _check_review_rebase(
     root: Path,
     batch: curation.Batch,
     tip: str,
-    keep_words: Sequence[str],
     result: subprocess.CompletedProcess[str],
 ) -> None:
     if result.returncode != 0:
         detail = result.stderr.rstrip("\n") or result.stdout.rstrip("\n")
         if _rebase_in_progress(root):
-            options = "".join(f" --keep {shlex.quote(commit)}" for commit in keep_words)
             raise KbError(
                 f"{WHO}: rebase onto {tip} stopped; resolve files, run "
                 f"git add PATH... and git rebase --continue, then rerun: "
-                f"kb curate rebase {batch.id} {tip}{options}" + (f"\n{detail}" if detail else "")
+                f"kb curate rebase {batch.id} {tip}" + (f"\n{detail}" if detail else "")
             )
         raise KbError(
             f"{WHO}: git rebase onto {tip} failed; no rebase started"
@@ -1128,38 +1028,6 @@ def _fetch_rebase_upstream(root: Path) -> remote.RemoteStatus | None:
         raise KbError(f"{WHO}: cannot rebase batch: {error}")
     assert remote_status is not None
     return remote_status
-
-
-def _reviewed_rebase_args(root: Path, reviewed_sha: str, upstream: str | None) -> tuple[str, ...]:
-    """Exclude the previous upstream history from the commits to replay."""
-    if upstream is not None and not _is_ancestor(root, reviewed_sha, "HEAD"):
-        common = git.run(root, "merge-base", upstream, "HEAD", optional_locks=False)
-        if common.returncode == 0:
-            return "--onto", reviewed_sha, upstream
-    return (reviewed_sha,)
-
-
-def _record_review_refs(
-    root: Path,
-    run_ids: Sequence[str],
-    reviewed_sha: str,
-    upstream: str | None,
-    *,
-    keep_tip: str | None,
-) -> None:
-    """Record the reviewed base and the fetched upstream for each checked batch."""
-    for run_id in run_ids:
-        if upstream is None:
-            curation_refs.delete(root, run_id)
-        else:
-            curation_refs.write(
-                root,
-                run_id,
-                base=reviewed_sha,
-                upstream=upstream,
-                reviewed=reviewed_sha if keep_tip is not None else None,
-                keep=keep_tip,
-            )
 
 
 def _rebase_in_progress(root: Path) -> bool:
@@ -1246,11 +1114,15 @@ def _finish(
     if no_origin_refusal:
         raise KbError(f"{WHO}: no origin remote; use --no-push to commit locally")
     manifest = f"{BATCHES}/{batch.id}.json"
+    target = batch_path(root, batch.id)
     if batch.pages and all(change.path == manifest for change in changes):
-        batch_path(root, batch.id).unlink()
+        target.unlink()
         curation_refs.delete(root, batch.id)
         sys.stdout.write(f"Closed batch {batch.id} with nothing to publish.\n")
         return 0
+    # An open batch can still have a legacy manifest if no member needed updating.
+    if target.read_text(encoding="utf-8") != curation.render_batch(batch):
+        _replace_manifest(git_directory, target, batch)
     commit = commit_set(
         root,
         git_directory,
@@ -1289,7 +1161,6 @@ def _publication_preflight(
             _check_publication(root, batch, changes, batch_commit, None)
         return None, None, (batch.id,)
 
-    previous_tracking = _tracking_commit(root)
     remote_status, error = remote.fetch_status(root)
     if error is not None:
         _check_publication(root, batch, changes, batch_commit, None)
@@ -1305,12 +1176,6 @@ def _publication_preflight(
     if batch_commit is not None and remote_status.ahead == 0:
         # No local batch commit will be pushed.
         return remote_status, None, run_ids
-
-    history = _upstream_history(root, remote_status, previous_tracking, run_ids, unpublished)
-    if history.rewritten and _unapproved_commits(
-        root, batch.id, upstream_sha, history, unpublished
-    ):
-        raise KbError(_rewrite_refusal(root, batch.id, remote_status, history, unpublished))
 
     errors = []
     for run_id in run_ids:
@@ -1330,170 +1195,6 @@ def _publication_preflight(
     return remote_status, None, run_ids
 
 
-@dataclass(frozen=True)
-class UpstreamHistory:
-    recorded: str | None = None
-    rewritten: bool = False
-    outgoing: tuple[str, ...] = ()
-    formerly_published: frozenset[str] = frozenset()
-
-
-def _upstream_history(
-    root: Path,
-    status: remote.RemoteStatus,
-    previous_tracking: str | None,
-    run_ids: Sequence[str],
-    unpublished: dict[str, str],
-) -> UpstreamHistory:
-    """Detect a tracking tip lost since a batch started, even if HEAD was rebased."""
-    upstream = status.upstream_commit
-    assert upstream is not None
-    recorded = [
-        tip
-        for run_id in run_ids
-        if (tip := curation_refs.read(root, run_id, "upstream")) is not None
-    ]
-    reflog = _tracking_reflog(root, status.branch)
-    tips = set(recorded)
-    for run_id in run_ids:
-        tips.update(_tracking_since_start(root, run_id, reflog))
-        rewrite = curation_refs.read(root, run_id, "rewrite")
-        if rewrite is not None:
-            tips.add(rewrite)
-            tips.update(
-                _git_output(
-                    root,
-                    "reflog",
-                    "show",
-                    "--format=%H",
-                    curation_refs.refname(run_id, "rewrite"),
-                    message="cannot inspect retained tracking history",
-                ).splitlines()
-            )
-    if previous_tracking is not None and not _is_ancestor(root, previous_tracking, upstream):
-        if previous_tracking not in tips:
-            # Preserve the pre-fetch tip when Git's reflog cannot supply it on retry.
-            for run_id in run_ids:
-                curation_refs.write(root, run_id, rewrite=previous_tracking)
-        tips.add(previous_tracking)
-
-    former = [tip for tip in sorted(tips) if not _is_ancestor(root, tip, upstream)]
-    rewritten = bool(former) or any(
-        curation_refs.read(root, run_id, "keep") is not None for run_id in run_ids
-    )
-    if (
-        not rewritten
-        and status.ahead
-        and (not recorded or not reflog or _tracking_reflog_disabled(root))
-    ):
-        parent = _below_batch(root, next(iter(unpublished.values()), None))
-        rewritten = not _is_ancestor(root, parent, upstream)
-    return UpstreamHistory(
-        recorded=recorded[0] if recorded else None,
-        rewritten=rewritten,
-        outgoing=curate_rewrite.outgoing(root, upstream) if rewritten else (),
-        formerly_published=_formerly_published_batches(root, unpublished, former),
-    )
-
-
-def _formerly_published_batches(
-    root: Path, unpublished: dict[str, str], former_tips: Sequence[str]
-) -> frozenset[str]:
-    if not unpublished or not former_tips:
-        return frozenset()
-    prefix = git_paths.repository_prefix(root, WHO)
-    return frozenset(
-        run_id
-        for run_id in unpublished
-        if any(
-            git.run(
-                root,
-                "cat-file",
-                "-e",
-                f"{tip}:{prefix}{BATCHES}/{run_id}.json",
-                optional_locks=False,
-            ).returncode
-            == 0
-            for tip in former_tips
-        )
-    )
-
-
-def _tracking_reflog(root: Path, branch: str) -> list[tuple[str, int]]:
-    entries = _git_output(
-        root,
-        "reflog",
-        "show",
-        "--date=unix",
-        "--format=%H%x09%gD",
-        f"refs/remotes/origin/{branch}",
-        message="cannot inspect tracking history",
-    )
-    return [
-        (line.split("\t", 1)[0], int(line.rsplit("@{", 1)[1][:-1])) for line in entries.splitlines()
-    ]
-
-
-def _tracking_since_start(root: Path, run_id: str, reflog: list[tuple[str, int]]) -> set[str]:
-    cursor = curation_refs.read_data(root, run_id, "tracking")
-    if cursor is None:
-        # Older batches have only their manifest time and the recorded upstream.
-        started = int(datetime.fromisoformat(_read_batch(root, run_id).created).timestamp())
-        return {tip for tip, timestamp in reflog if timestamp >= started}
-    epoch, previous_count = map(int, cursor.split())
-    matching = [tip for tip, timestamp in reflog if timestamp == epoch]
-    recent_count = max(0, len(matching) - previous_count)
-    return {tip for tip, timestamp in reflog if timestamp > epoch} | set(matching[:recent_count])
-
-
-def _tracking_reflog_disabled(root: Path) -> bool:
-    configured = git.run(
-        root, "config", "--type=bool-or-str", "--get", "core.logAllRefUpdates", optional_locks=False
-    )
-    return configured.stdout.strip() == "false"
-
-
-def _below_batch(root: Path, earliest_commit: str | None) -> str:
-    """Use the earliest unpublished batch parent, or HEAD before the batch commit."""
-    return (
-        curate_conflicts.commit_parent(root, earliest_commit)
-        if earliest_commit is not None
-        else head_commit(root)
-    )
-
-
-def _unapproved_commits(
-    root: Path, run_id: str, tip: str, history: UpstreamHistory, unpublished: dict[str, str]
-) -> tuple[str, ...]:
-    allowed = {
-        commit_id
-        for batch_id, commit_id in unpublished.items()
-        if batch_id not in history.formerly_published
-    } | curate_rewrite.kept(root, run_id, tip)
-    return tuple(commit for commit in history.outgoing if commit not in allowed)
-
-
-def _rewrite_refusal(
-    root: Path,
-    run_id: str,
-    status: remote.RemoteStatus,
-    history: UpstreamHistory,
-    unpublished: dict[str, str],
-) -> str:
-    tip = status.upstream_commit
-    assert tip is not None
-    commits = _unapproved_commits(root, run_id, tip, history, unpublished)
-    lines = [
-        f"{WHO}: upstream history for origin/{status.branch} was rewritten; "
-        f"checked commit {tip} cannot be reconciled automatically.",
-    ]
-    if commits:
-        lines.append("Review these outgoing commits with git show COMMIT:")
-        lines.extend(curate_rewrite.describe(root, commits))
-    lines.append(f"Run: kb curate rebase {run_id} {tip} [--keep COMMIT ...]")
-    return "\n".join(lines)
-
-
 def _committed_page_changes(root: Path, commit: str) -> tuple[publish.Change, ...]:
     return curate_conflicts.page_changes(root, curate_conflicts.commit_parent(root, commit), commit)
 
@@ -1507,26 +1208,21 @@ def _check_publication(
 ) -> None:
     base = _finish_base(root, batch)
     upstream = status.upstream_commit if status is not None else None
-    try:
-        curate_conflicts.refuse_overlaps(
-            root,
-            base,
-            changes,
-            run_id=batch.id,
-            batch_commit=commit,
-            upstream_sha=upstream,
-            upstream_name=f"origin/{status.branch}" if status is not None else None,
-            creation_base=batch.base_commit,
-        )
-    except curate_conflicts.OverlapError:
-        if upstream is not None:
-            curation_refs.write(root, batch.id, base=base, upstream=upstream)
-        raise
+    curate_conflicts.refuse_overlaps(
+        root,
+        base,
+        changes,
+        run_id=batch.id,
+        batch_commit=commit,
+        upstream_sha=upstream,
+        upstream_name=f"origin/{status.branch}" if status is not None else None,
+        creation_base=batch.base_commit,
+    )
 
 
 def _finish_base(root: Path, batch: curation.Batch) -> str | None:
     """Use the batch ref when HEAD contains it, or fall back to the creation commit."""
-    reviewed_base = curation_refs.read(root, batch.id, "base")
+    reviewed_base = curation_refs.read_base(root, batch.id)
     if reviewed_base is not None and _is_ancestor(root, reviewed_base, "HEAD"):
         return reviewed_base
     return batch.base_commit
@@ -1696,45 +1392,12 @@ def _publish(
         sys.stdout.write(f"Already published: {commit}\n")
         return 0
 
-    kept_count = 0
-    if remote_status.behind and remote_status.upstream_commit is not None:
-        upstream = remote_status.upstream_commit
-        approved = set().union(*(curate_rewrite.kept(root, run_id, upstream) for run_id in run_ids))
-        if approved:
-            kept_count = len(approved.intersection(curate_rewrite.outgoing(root, upstream)))
-
     def record_rebase(upstream: str) -> None:
-        kept_tip = None
-        if kept_count:
-            # A reviewed replay puts the kept commits first and retains empty picks.
-            kept_tip = curate_rewrite.outgoing(root, upstream)[kept_count - 1]
         for run_id in run_ids:
-            curation_refs.write(
-                root,
-                run_id,
-                base=upstream,
-                upstream=upstream,
-                reviewed=upstream if kept_tip is not None else None,
-                keep=kept_tip,
-            )
+            curation_refs.write_base(root, run_id, upstream)
 
     result = remote.integrate(
-        root,
-        remote_status,
-        push=True,
-        after_rebase=record_rebase,
-        require_unchanged=True,
-        rebase_options=(
-            (
-                "--merge",
-                "--no-rebase-merges",
-                "--no-update-refs",
-                "--reapply-cherry-picks",
-                "--empty=keep",
-            )
-            if kept_count
-            else ()
-        ),
+        root, remote_status, push=True, after_rebase=record_rebase, require_unchanged=True
     )
     if result.pulled:
         commit = _git_output(
@@ -3090,7 +2753,7 @@ def _ref_batch_id(name: str) -> str | None:
         curation.validate_run_id(parts[3])
     except curation.StateError:
         return None
-    if parts[4] not in curation_refs.KINDS:
+    if parts[4] != "base":
         return None
     return parts[3]
 

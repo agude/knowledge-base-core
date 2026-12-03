@@ -477,14 +477,12 @@ def test_hand_edit_recovery_matches_readme_flow() -> None:
         "reconcile the page in the worktree",
         "kb curate rebase RUN SHA",
         "run `git rebase --continue`",
-        "`git show COMMIT`",
-        "kb curate rebase RUN SHA [--keep COMMIT ...]",
-        "the previous tip",
+        "to record the reviewed base, then",
     ):
         assert phrase in skill
         assert phrase in readme
 
-    assert "stop and ask the user" in skill
+    assert "If history on origin was rewritten, stop and ask the user." in skill
 
 
 def test_every_session_instruction_sets_the_curation_guard() -> None:

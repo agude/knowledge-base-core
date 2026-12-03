@@ -859,11 +859,9 @@ schema version 4. Versions 2, 3, and 4 remain readable. Versions 5 and 6 were
 never released and are refused. Version 1 manifests are refused; finish them
 with kb 0.4.2 or earlier before upgrading.
 
-Each clone keeps local review state in `refs/kb/curate/RUN/base` and
-`refs/kb/curate/RUN/upstream`. Every start mode records the batch's
-`base_commit` in `base` and records the tracking commit in `upstream` when
-the tracking ref exists. Git updates both refs together when both commits
-are available. The manifest stays portable across clones.
+Each clone keeps the batch base in `refs/kb/curate/RUN/base`. Start records the
+manifest's `base_commit` there. A reviewed rebase updates the ref without
+changing the manifest.
 
 The RUN below came from an isolated fixture repository. A real run prints its
 own RUN; use that value for every later command.
@@ -985,9 +983,8 @@ deletion or rename on either side also blocks when a changed page on the other
 side links to the removed path. Finish lists each overlapping page, the full
 local review SHA or upstream commit SHA, the commit subject, and a `git diff`
 command. For an open batch, a local overlap names `HEAD`; for a committed batch,
-it names the batch commit's parent. A missing `base_commit` or unrelated
-history stops the check. A rewrite also requires the commit review described
-below. Non-overlapping changes still rebase and publish after these checks.
+it names the batch commit's parent. A missing `base_commit` stops the check.
+Non-overlapping changes still rebase and publish after these checks.
 
 If `finish` reports an overlap, review every listed change against the exact
 commit it names:
@@ -1006,39 +1003,13 @@ kb curate rebase RUN SHA
 
 `kb curate rebase RUN SHA` fetches origin and checks for new overlapping
 changes after `SHA`. It uses the validation and message from `finish --no-push`
-to commit an open batch. With ordinary upstream history, rebase preserves
-unpushed local commits.
+to commit an open batch, then rebases onto `SHA` with Git.
 
-Finish and rebase detect a rewrite when the fetched tip lacks a commit held
-by the tracking ref since the batch started. Both commands check the tracking
-reflog, the tip before the fetch, and batch refs. If neither the reflog nor
-the refs can establish the history, commits below the batch that the fetched
-tip lacks trigger the same check.
-
-After a rewrite, finish lists the outgoing commits it cannot publish. The
-list includes commits below or above the batch. Review the exact upstream
-SHA that finish prints and inspect each listed commit with `git show COMMIT`.
-Repeat `--keep COMMIT` for each commit that is your own work.
-
-```sh
-kb curate rebase RUN SHA [--keep COMMIT ...]
-```
-
-Rebase starts at `SHA`, replays the selected commits in their original order,
-then replays the unpublished batch commits in their original order. It drops
-every other outgoing commit, prints the previous tip, and gives a
-`git cherry-pick` command for each dropped commit. The previous tip remains
-in the HEAD reflog. Finish accepts only batch commits and the exact commit
-IDs recorded by the reviewed replay. Use `--keep` only after a detected
-rewrite. A plain Git rebase can bring back dropped upstream commits.
-
-If Git stops with conflicts during a reviewed rebase, resolve them in the
-affected files. Stage the files and run `git rebase --continue`. Rerun the
-same `kb curate rebase` command with the same `--keep` arguments to record
-the reviewed SHA and new commit IDs. Then run `kb curate finish RUN`. An aborted
-rebase leaves the previous review in effect. A rejected push leaves the
-rebased commits and review refs in place for the next finish. Publication
-releases the refs. Without origin, rebase also releases the refs.
+If Git stops with conflicts, resolve them in the affected files. Stage the
+files and run `git rebase --continue`. Rerun the same `kb curate rebase RUN SHA`
+command to record the reviewed base, then run `kb curate finish RUN`. A
+rejected push leaves the rebased commits and base ref in place for the next
+finish. Publication releases the base ref.
 
 `--no-push` checks local commits but does not fetch. With origin configured, it
 leaves the batch committed locally; finish checks upstream changes when it is
@@ -1088,6 +1059,22 @@ configured`. A repeated finish after publication prints `Already published`.
 
 `kb curate status` reports the publication state from local refs: unpublished,
 committed locally, or published as the commit that holds the manifest.
+
+#### Rewriting origin's history
+
+kb does not detect rewrites of origin's history. Before rewriting origin,
+publish or abandon every open batch on every host. Record the commit IDs
+for any unpublished local work you need to reapply.
+
+After rewriting, run these commands in each clone before its next `kb sync`.
+Otherwise the sync timer can push the old commits back to origin.
+
+```sh
+git fetch
+git reset --hard origin/main
+```
+
+Reapply unpublished local work with `git cherry-pick`.
 
 #### `kb curate triage`
 

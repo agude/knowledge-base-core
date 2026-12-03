@@ -320,19 +320,18 @@ def test_doctor_reports_a_curation_ref_without_a_manifest(remote_git_kb: Kb) -> 
     kb = remote_git_kb
     env = configured(kb)
     run = "20261026T120000-deadbeef"
-    run_git(kb.content, "update-ref", f"refs/kb/curate/{run}/upstream", "HEAD")
+    run_git(kb.content, "update-ref", f"refs/kb/curate/{run}/base", "HEAD")
 
     checked, lines = doctor(kb, env)
 
     assert checked == 0
     assert any(
-        f"WARN curation: orphaned curation ref refs/kb/curate/{run}/upstream" in line
-        for line in lines
+        f"WARN curation: orphaned curation ref refs/kb/curate/{run}/base" in line for line in lines
     )
     assert any(
         f"kb curate abandon {run}" in line
         for line in lines
-        if f"orphaned curation ref refs/kb/curate/{run}/upstream" in line
+        if f"orphaned curation ref refs/kb/curate/{run}/base" in line
     )
 
 
@@ -387,7 +386,6 @@ def test_doctor_names_refs_left_after_a_plain_push_and_finish_clears_them(
     assert checked == 0
     ref_warning = next(line for line in lines if f"batch {run} has curation refs" in line)
     assert f"refs/kb/curate/{run}/base" in ref_warning
-    assert f"refs/kb/curate/{run}/upstream" in ref_warning
     assert f"kb curate finish {run}" in ref_warning
 
     finished = kb("curate", "finish", run)

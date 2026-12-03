@@ -93,13 +93,10 @@ def refuse_overlaps(
                 merge_base = git.run(
                     root, "merge-base", base_commit, upstream_sha, optional_locks=False
                 )
-                if merge_base.returncode != 0:
-                    raise KbError(
-                        f"curate: base_commit {base_commit} has no common history with "
-                        f"{upstream_name or upstream_sha}; the upstream history was rewritten; "
-                        f"recover with: kb curate rebase {run_id} {upstream_sha}"
-                    )
-                remote_base = merge_base.stdout.strip()
+                if merge_base.returncode == 0:
+                    remote_base = merge_base.stdout.strip()
+                elif merge_base.returncode != 1:
+                    raise KbError(f"curate: cannot find merge base: {merge_base.stderr.strip()}")
             remote_ranges = _ranges(root, remote_base, upstream_sha, batch_commit, side="after")
             remote_changes = [
                 change for revision in remote_ranges for change in _changes(root, *revision)
@@ -168,7 +165,6 @@ def unpublished_batches(
         root,
         "log",
         "--reverse",
-        "--topo-order",
         "--diff-filter=A",
         "--format=%H",
         f"{upstream_sha}..HEAD" if upstream_sha is not None else "HEAD",
@@ -209,10 +205,7 @@ def unpublished_batches(
                 curation.validate_run_id(manifest.stem)
             except curation.StateError:
                 continue
-            if (
-                upstream_sha is not None
-                or curation_refs.read(root, manifest.stem, "base") is not None
-            ):
+            if upstream_sha is not None or curation_refs.read_base(root, manifest.stem) is not None:
                 batches[manifest.stem] = commit
     return batches
 
