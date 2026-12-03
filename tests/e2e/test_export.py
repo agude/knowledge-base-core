@@ -385,24 +385,6 @@ def test_force_preserves_unexpected_missing_and_changed_paths(tmp_path: Path, kb
     assert not (output / "disputed.md").exists()
 
 
-def test_force_refuses_an_old_marker_and_names_manual_removal(tmp_path: Path, kb: Kb) -> None:
-    _, bare, archive = make_export_repository(tmp_path)
-    output = tmp_path / "site"
-    output.mkdir()
-    marker = output / ".kb-export"
-    marker.write_text("kb export tree\n", encoding="utf-8")
-    notes = output / "manual-notes.txt"
-    notes.write_text("My notes.", encoding="utf-8")
-
-    refused = kb("export", str(output), "--git-dir", str(bare), "--root", str(archive), "--force")
-
-    assert refused.returncode == 1
-    assert "has no inventory" in refused.stderr
-    assert f"Remove {output} by hand once" in refused.stderr
-    assert notes.read_text(encoding="utf-8") == "My notes."
-    assert marker.read_text(encoding="utf-8") == "kb export tree\n"
-
-
 def test_nonempty_output_without_force_is_refused_without_writing(tmp_path: Path, kb: Kb) -> None:
     _, bare, archive = make_export_repository(tmp_path)
     output = tmp_path / "occupied"

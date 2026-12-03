@@ -855,9 +855,8 @@ fails. The message names the failing step and says `no batch created`. Use
 `Not synchronized: local batch`. The manifest records `synchronized` and
 `base_commit`, the HEAD the batch started from. New observation manifests use
 schema version 3 and record each member's `shown_bytes`. Page manifests use
-schema version 4. Versions 2, 3, and 4 remain readable. Versions 5 and 6 were
-never released and are refused. Version 1 manifests are refused; finish them
-with kb 0.4.2 or earlier before upgrading.
+schema version 4. Only versions 2, 3, and 4 are readable. Finish version 1
+batches with kb 0.4.2 or earlier before upgrading.
 
 Each clone keeps the batch base in `refs/kb/curate/RUN/base`. Start records the
 manifest's `base_commit` there. A reviewed rebase updates the ref without
@@ -1247,8 +1246,7 @@ inventory to `DIR/.kb-export`, including the SHA-256 hash of each file.
 `--force` replaces a non-empty `DIR` only when its contents match the
 inventory. It preserves the modes of files and directories at matching paths.
 New paths use the default modes. The command reports up to ten unexpected,
-missing, or changed paths. For an export with an older marker that lacks an
-inventory, remove `DIR` by hand once before exporting again.
+missing, or changed paths.
 The command refuses a `DIR` that is itself a symlink. Export refuses `DIR`
 when it equals home or is an ancestor of home, including `/`; a `DIR` inside
 home is allowed. It refuses `DIR` when it equals, is inside, or contains

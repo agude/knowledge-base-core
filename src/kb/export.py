@@ -20,7 +20,6 @@ AREAS = ("knowledge", "sources")
 RECENT_LIMIT = 100
 _LOG_FORMAT = "%x1e%H%x00%cs%x00%s%x00"
 EXPORT_MARKER = ".kb-export"
-LEGACY_EXPORT_MARKER = "kb export tree\n"
 _MARKDOWN_SPECIAL = frozenset("\\`*_[]#|~!")
 
 
@@ -234,12 +233,7 @@ def _read_inventory(output: Path) -> dict[str, str | None]:
     try:
         if marker.is_symlink() or not marker.is_file():
             raise invalid
-        text = marker.read_text(encoding="utf-8")
-        if text == LEGACY_EXPORT_MARKER:
-            raise KbError(
-                f"kb export: old export marker has no inventory. Remove {output} by hand once."
-            )
-        inventory = json.loads(text)
+        inventory = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise invalid from error
     if (

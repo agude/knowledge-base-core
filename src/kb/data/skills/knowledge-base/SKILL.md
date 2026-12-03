@@ -103,4 +103,4 @@ must already be committed.
 - `kb resolve QUESTION --answer TEXT --destination ARTICLE#N` — answer and resolve a question.
 - `kb resolve QUESTION --answer TEXT --obsolete` — resolve a question that no longer applies.
 - `kb resolve QUESTION --applied TEXT` — record an applied proposal.
-- `kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA] [--force]` — build a publishable Markdown tree. `--force` requires the directory to match the previous export's inventory. Remove a directory with an older marker by hand once before exporting again.
+- `kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA] [--force]` — build a publishable Markdown tree. `--force` requires the directory to match the previous export's inventory.

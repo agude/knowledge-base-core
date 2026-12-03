@@ -171,14 +171,10 @@ def test_manifest_loader_rejects_duplicate_keys_non_json_constants_and_wrong_roo
         curation.load_batch(text)
 
 
-def test_manifest_loader_rejects_unknown_fields_and_unsupported_schema() -> None:
+def test_manifest_loader_rejects_unknown_fields() -> None:
     value = json.loads(curation.render_batch(make_batch(pending())))
     value["unexpected"] = 1
     with pytest.raises(curation.StateError, match="unknown unexpected"):
-        curation.load_batch(json.dumps(value))
-    value.pop("unexpected")
-    value["schema_version"] = max(curation.SUPPORTED_VERSIONS) + 1
-    with pytest.raises(curation.StateError, match="unsupported"):
         curation.load_batch(json.dumps(value))
 
 
@@ -285,16 +281,12 @@ def test_replace_member_is_immutable_and_requires_membership() -> None:
         curation.replace_member(batch, pending("other.md"))
 
 
-def test_a_version_one_manifest_is_refused() -> None:
-    value = json.loads(curation.render_batch(make_batch(pending())))
-    legacy = {
-        key: value[key]
-        for key in ("schema_version", "id", "created", "max_bytes", "selected_bytes", "members")
-    }
-    legacy["schema_version"] = 1
-
-    with pytest.raises(curation.StateError, match=r"^unsupported batch schema version: 1$"):
-        curation.load_batch(json.dumps(legacy))
+@pytest.mark.parametrize("version", [1, 5, 6])
+def test_manifest_loader_refuses_unsupported_schema_versions(version: int) -> None:
+    with pytest.raises(
+        curation.StateError, match=rf"^unsupported batch schema version: {version}$"
+    ):
+        curation.load_batch(json.dumps({"schema_version": version}))
 
 
 def test_synchronized_manifest_round_trips_its_base_commit() -> None:
@@ -379,12 +371,3 @@ def test_budgets_count_shown_bytes() -> None:
         replace(batch, members=(curation.Member("transcript.md", HASH, 1000),))
     with pytest.raises(curation.StateError, match="have no shown_bytes"):
         replace(batch, schema_version=2)
-
-
-@pytest.mark.parametrize("version", [5, 6])
-def test_unreleased_manifest_versions_are_not_supported(version: int) -> None:
-    value = json.loads(curation.render_batch(make_batch(pending())))
-    value["schema_version"] = version
-
-    with pytest.raises(curation.StateError, match=f"unsupported batch schema version: {version}"):
-        curation.load_batch(json.dumps(value))
