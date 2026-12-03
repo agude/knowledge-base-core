@@ -1,7 +1,5 @@
 """End-to-end tests for `kb export` against isolated fixture repositories."""
 
-import hashlib
-import json
 import os
 import shutil
 import stat
@@ -184,15 +182,7 @@ def test_export_builds_bare_repo_history_and_preserves_relative_tree(
     result = kb("export", str(output), "--git-dir", str(bare), "--root", str(archive))
 
     assert result.returncode == 0, result.stderr
-    inventory = json.loads((output / ".kb-export").read_text(encoding="utf-8"))
-    assert list(inventory) == sorted(inventory)
-    assert inventory == {
-        path.relative_to(output).as_posix(): (
-            None if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
-        )
-        for path in output.rglob("*")
-        if path != output / ".kb-export"
-    }
+    assert not (output / ".kb-export").exists()
     assert (output / "knowledge/area/page.md").is_file()
     assert (output / "sources/guide.md").is_file()
     assert (output / "index.md").is_file()
@@ -269,123 +259,23 @@ def test_export_recent_history_stops_at_selected_commit(tmp_path: Path, kb: Kb) 
     assert "Remove obsolete page" not in recent
 
 
-def test_export_is_repeatable_and_force_removes_only_exported_files(tmp_path: Path, kb: Kb) -> None:
+def test_export_accepts_an_empty_output_directory(tmp_path: Path, kb: Kb) -> None:
     _, bare, archive = make_export_repository(tmp_path)
     output = tmp_path / "site"
-    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
+    output.mkdir()
+    default_mode = stat.S_IMODE(output.stat().st_mode)
+    if os.name == "posix":
+        output.chmod(default_mode ^ stat.S_IWUSR)
 
-    first = kb("export", *args)
-    assert first.returncode == 0, first.stderr
-    original = {
-        path.relative_to(output).as_posix(): path.read_bytes()
-        for path in sorted(output.rglob("*"))
-        if path.is_file()
-    }
-    second = kb("export", *args, "--force")
+    result = kb("export", str(output), "--git-dir", str(bare), "--root", str(archive))
 
-    assert second.returncode == 0, second.stderr
-    current = {
-        path.relative_to(output).as_posix(): path.read_bytes()
-        for path in sorted(output.rglob("*"))
-        if path.is_file()
-    }
-    assert current == original
-    asset = "knowledge/area/diagram.bin"
-    (archive / asset).unlink()
-    updated = kb("export", *args, "--force")
-    assert updated.returncode == 0, updated.stderr
-    assert not (output / asset).exists()
+    assert result.returncode == 0, result.stderr
+    assert (output / "index.md").is_file()
+    if os.name == "posix":
+        assert stat.S_IMODE(output.stat().st_mode) == default_mode
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
-def test_force_preserves_existing_modes_and_uses_defaults_for_new_paths(
-    tmp_path: Path, kb: Kb
-) -> None:
-    _, bare, archive = make_export_repository(tmp_path)
-    output = tmp_path / "site"
-    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
-    first = kb("export", *args)
-    assert first.returncode == 0, first.stderr
-    output.chmod(0o750)
-    area = output / "knowledge" / "area"
-    area.chmod(0o700)
-    page = area / "page.md"
-    page.chmod(0o600)
-    new_area = archive / "knowledge" / "new-area"
-    new_area.mkdir()
-    (new_area / "new.md").write_text("# New page\n", encoding="utf-8")
-
-    previous_umask = os.umask(0o022)
-    try:
-        replaced = kb("export", *args, "--force")
-    finally:
-        os.umask(previous_umask)
-
-    assert replaced.returncode == 0, replaced.stderr
-    assert stat.S_IMODE(output.stat().st_mode) == 0o750
-    assert stat.S_IMODE(area.stat().st_mode) == 0o700
-    assert stat.S_IMODE(page.stat().st_mode) == 0o600
-    exported_area = output / "knowledge" / "new-area"
-    assert stat.S_IMODE(exported_area.stat().st_mode) == 0o755
-    assert stat.S_IMODE((exported_area / "new.md").stat().st_mode) == 0o644
-
-
-@pytest.mark.skipif(
-    os.name != "posix" or os.geteuid() == 0, reason="requires unprivileged POSIX permissions"
-)
-def test_force_reports_backup_that_cannot_be_removed(tmp_path: Path, kb: Kb) -> None:
-    _, bare, archive = make_export_repository(tmp_path)
-    output = tmp_path / "site"
-    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
-    first = kb("export", *args)
-    assert first.returncode == 0, first.stderr
-    (output / "knowledge" / "area").chmod(0o555)
-
-    try:
-        replaced = kb("export", *args, "--force")
-        (backup,) = tmp_path.glob("kb-export-previous-*")
-        assert replaced.returncode == 0, replaced.stderr
-        assert f"cannot remove previous export at {backup}" in replaced.stderr
-        assert "Permission denied" in replaced.stderr
-        assert (output / "knowledge" / "area" / "page.md").is_file()
-    finally:
-        for tree in (output, *tmp_path.glob("kb-export-previous-*")):
-            area = tree / "knowledge" / "area"
-            if area.is_dir():
-                area.chmod(0o755)
-
-
-def test_force_preserves_unexpected_missing_and_changed_paths(tmp_path: Path, kb: Kb) -> None:
-    _, bare, archive = make_export_repository(tmp_path)
-    output = tmp_path / "site"
-    args = (str(output), "--git-dir", str(bare), "--root", str(archive))
-    first = kb("export", *args)
-    assert first.returncode == 0, first.stderr
-    marker = (output / ".kb-export").read_bytes()
-    (output / "manual-notes.txt").write_text("My notes.", encoding="utf-8")
-    (output / "empty-directory").mkdir()
-    (output / "index.md").write_text("My index.", encoding="utf-8")
-    (output / "disputed.md").unlink()
-    for index in range(10):
-        (output / f"zz-{index}.txt").touch()
-
-    refused = kb("export", *args, "--force")
-
-    assert refused.returncode == 1
-    assert refused.stderr.splitlines()[1:] == [
-        "  missing: disputed.md",
-        "  unexpected: empty-directory",
-        "  changed: index.md",
-        "  unexpected: manual-notes.txt",
-        *(f"  unexpected: zz-{index}.txt" for index in range(6)),
-    ]
-    assert (output / ".kb-export").read_bytes() == marker
-    assert (output / "manual-notes.txt").read_text(encoding="utf-8") == "My notes."
-    assert (output / "index.md").read_text(encoding="utf-8") == "My index."
-    assert not (output / "disputed.md").exists()
-
-
-def test_nonempty_output_without_force_is_refused_without_writing(tmp_path: Path, kb: Kb) -> None:
+def test_nonempty_output_is_refused_without_writing(tmp_path: Path, kb: Kb) -> None:
     _, bare, archive = make_export_repository(tmp_path)
     output = tmp_path / "occupied"
     output.mkdir()
@@ -404,6 +294,7 @@ def test_nonempty_output_without_force_is_refused_without_writing(tmp_path: Path
     assert result.returncode == 1
     assert "not empty" in result.stderr
     assert list(output.iterdir()) == [sentinel]
+    assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
 def test_export_allows_a_destination_inside_home(tmp_path: Path, kb: Kb) -> None:
@@ -422,29 +313,17 @@ def test_export_allows_a_destination_inside_home(tmp_path: Path, kb: Kb) -> None
     )
 
     assert result.returncode == 0, result.stderr
-    assert (output / ".kb-export").is_file()
+    assert (output / "index.md").is_file()
 
 
-def test_force_refuses_an_unmarked_directory_without_deleting_files(tmp_path: Path, kb: Kb) -> None:
-    _, bare, archive = make_export_repository(tmp_path)
-    output = tmp_path / "victim"
-    output.mkdir()
-    sentinel = output / "keep.txt"
-    sentinel.write_text("keep", encoding="utf-8")
+def test_export_rejects_the_removed_force_option(tmp_path: Path, kb: Kb) -> None:
+    output = tmp_path / "site"
 
-    result = kb(
-        "export",
-        str(output),
-        "--root",
-        str(archive),
-        "--git-dir",
-        str(bare),
-        "--force",
-    )
+    result = kb("export", str(output), "--force")
 
     assert result.returncode == 1
-    assert "without a valid .kb-export marker" in result.stderr
-    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert "Unknown option: --force" in result.stderr
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("configured_by", ["environment", "config"], ids=["KB_CONTENT", "config"])
@@ -471,7 +350,6 @@ def test_explicit_root_still_protects_the_configured_content_root(
         str(archive),
         "--git-dir",
         str(bare),
-        "--force",
         env=environment,
     )
 
@@ -577,9 +455,8 @@ def test_export_command_help_and_usage(kb: Kb) -> None:
     help_result = kb("export", "--help")
     usage_result = kb("export")
 
-    assert (
-        "Usage: kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]"
-        in help_result.stdout
+    assert help_result.stdout.splitlines()[0] == (
+        "Usage: kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA]"
     )
     assert usage_result.returncode == 1
     assert "Usage: kb export DIR" in usage_result.stderr

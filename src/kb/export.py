@@ -1,14 +1,11 @@
 """Build a deterministic, publishable Markdown tree from the curated content areas."""
 
-import hashlib
-import json
 import os
 import posixpath
 import re
-import shutil
-import stat
 import sys
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -19,7 +16,6 @@ from kb.errors import KbError
 AREAS = ("knowledge", "sources")
 RECENT_LIMIT = 100
 _LOG_FORMAT = "%x1e%H%x00%cs%x00%s%x00"
-EXPORT_MARKER = ".kb-export"
 _MARKDOWN_SPECIAL = frozenset("\\`*_[]#|~!")
 
 
@@ -56,7 +52,6 @@ def build(
     root: Path,
     git_directory: Path | None,
     *,
-    force: bool,
     protected_roots: tuple[Path, ...] = (),
     commit_id: str | None = None,
 ) -> None:
@@ -80,7 +75,7 @@ def build(
         (common_git_directory, *protected_roots),
     )
     try:
-        _validate_existing_output(output, force)
+        _require_empty_destination(output)
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="kb-export-", dir=output.parent) as temporary:
             staging = Path(temporary) / "tree"
@@ -104,10 +99,11 @@ def build(
             )
             _write_text(staging / "recent.md", _recent_page(changes, documents))
             _write_text(staging / "disputed.md", _disputed_page(conflicts, documents))
-            _write_text(
-                staging / EXPORT_MARKER, json.dumps(_inventory(staging), sort_keys=True) + "\n"
-            )
-            _replace_output(staging, output, force=force)
+            # Windows rename requires the destination to be absent.
+            if sys.platform == "win32":
+                with suppress(FileNotFoundError):
+                    output.rmdir()
+            staging.rename(output)
             for path, reason in sorted(set(skipped_paths)):
                 sys.stderr.write(f"kb export: skipped symlink: {path} ({reason})\n")
     except KbError:
@@ -195,83 +191,13 @@ def _overlaps(left: Path, right: Path) -> bool:
     return left == right or left.is_relative_to(right) or right.is_relative_to(left)
 
 
-def _validate_existing_output(output: Path, force: bool) -> None:
-    """Require an unchanged export before replacing a non-empty directory."""
-    if output.is_symlink():
-        raise KbError(f"kb export: output directory must not be a symlink: {output}")
+def _require_empty_destination(output: Path) -> None:
     if not output.exists():
         return
     if not output.is_dir():
         raise KbError(f"kb export: output path is not a directory: {output}")
-    if not any(output.iterdir()):
-        return
-    if not force:
-        raise KbError(f"kb export: output directory is not empty: {output} (use --force)")
-    expected = _read_inventory(output)
-    actual = _inventory(output)
-    differences = []
-    for path in sorted(expected.keys() | actual.keys()):
-        if path not in expected:
-            differences.append(f"unexpected: {path}")
-        elif path not in actual:
-            differences.append(f"missing: {path}")
-        elif actual[path] != expected[path]:
-            differences.append(f"changed: {path}")
-    if differences:
-        details = "\n".join(f"  {item}" for item in differences[:10])
-        raise KbError(
-            f"kb export: refusing --force because the export changed: {output}\n{details}"
-        )
-
-
-def _read_inventory(output: Path) -> dict[str, str | None]:
-    marker = output / EXPORT_MARKER
-    invalid = KbError(
-        f"kb export: refusing --force for a non-empty directory without a valid "
-        f"{EXPORT_MARKER} marker: {output}"
-    )
-    try:
-        if marker.is_symlink() or not marker.is_file():
-            raise invalid
-        inventory = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise invalid from error
-    if (
-        not isinstance(inventory, dict)
-        or not inventory
-        or any(
-            path == EXPORT_MARKER
-            or (
-                digest is not None
-                and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest))
-            )
-            for path, digest in inventory.items()
-        )
-    ):
-        raise invalid
-    return dict(inventory)
-
-
-def _inventory(output: Path) -> dict[str, str | None]:
-    """Hash regular files and record directories, including empty ones."""
-    inventory: dict[str, str | None] = {}
-    directories = [output]
-    while directories:
-        for path in directories.pop().iterdir():
-            relative = path.relative_to(output).as_posix()
-            if relative == EXPORT_MARKER:
-                continue
-            mode = path.lstat().st_mode
-            if stat.S_ISDIR(mode):
-                inventory[relative] = None
-                directories.append(path)
-            elif stat.S_ISREG(mode):
-                with path.open("rb") as file:
-                    inventory[relative] = hashlib.file_digest(file, "sha256").hexdigest()
-            else:
-                # A symlink or special file can never match an exported entry.
-                inventory[relative] = ""
-    return inventory
+    if any(output.iterdir()):
+        raise KbError(f"kb export: output directory is not empty: {output}")
 
 
 def _copy_content(
@@ -769,44 +695,3 @@ def _write_text(path: Path, text: str) -> None:
     """Write deterministic UTF-8 Markdown with LF line endings."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text.replace("\r\n", "\n").replace("\r", "\n"), encoding="utf-8", newline="\n")
-
-
-def _replace_output(staging: Path, output: Path, *, force: bool) -> None:
-    """Replace the destination only after the entire export has been built."""
-    _validate_existing_output(output, force)
-    if not output.exists():
-        staging.rename(output)
-        return
-    backup = Path(tempfile.mkdtemp(prefix="kb-export-previous-", dir=output.parent))
-    backup.rmdir()
-    try:
-        output.rename(backup)
-        _validate_existing_output(backup, force)
-        _preserve_output_modes(staging, backup)
-        staging.rename(output)
-    except BaseException:
-        if backup.exists():
-            # Never delete what is now at DIR: it may be another process's directory.
-            if output.exists() or output.is_symlink():
-                sys.stderr.write(f"kb export: previous export kept at {backup}\n")
-            else:
-                backup.rename(output)
-        raise
-    try:
-        shutil.rmtree(backup)
-    except OSError as error:
-        sys.stderr.write(f"kb export: cannot remove previous export at {backup}: {error}\n")
-
-
-def _preserve_output_modes(staging: Path, backup: Path) -> None:
-    """Carry over modes for matching directories and files."""
-    # Traverse before applying directory modes, and chmod children before their parents.
-    for path in sorted(staging.rglob("*"), key=lambda path: len(path.parts), reverse=True):
-        previous = backup / path.relative_to(staging)
-        try:
-            mode = previous.lstat().st_mode
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        if stat.S_IFMT(mode) == stat.S_IFMT(path.lstat().st_mode):
-            path.chmod(stat.S_IMODE(mode))
-    staging.chmod(stat.S_IMODE(backup.stat().st_mode))

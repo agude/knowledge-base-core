@@ -389,7 +389,7 @@ def test_each_wiki_rule_has_one_skill_owner(owner: str, key_phrase: str) -> None
         ("knowledge-base", "kb resolve QUESTION --applied TEXT"),
         (
             "knowledge-base",
-            "kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA] [--force]",
+            "kb export DIR [--git-dir BARE] [--root CONTENT] [--commit FULL_SHA]",
         ),
         (
             "curate",

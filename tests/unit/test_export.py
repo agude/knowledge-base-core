@@ -1,6 +1,5 @@
 """Tests for the site export transformations and generated content."""
 
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -709,7 +708,7 @@ def test_export_protects_the_common_git_directory_of_a_linked_worktree(tmp_path:
     output = main / ".git" / "kbout"
 
     with pytest.raises(KbError, match="overlaps a protected directory"):
-        export.build(output, linked, None, force=False)
+        export.build(output, linked, None)
 
     assert not output.exists()
 
@@ -791,136 +790,30 @@ def test_protects_unsafe_destinations(
 
 
 @pytest.mark.parametrize(
-    ("marker", "force", "expected_error"),
+    ("destination_kind", "error"),
     [
-        (None, False, "not empty"),
-        (None, True, "without a valid"),
-        ("wrong", True, "without a valid"),
-        ("kb export tree\n", True, "without a valid"),
-        ("symlink", True, "without a valid"),
-        ("directory", True, "without a valid"),
-        ("inventory", False, "not empty"),
-        ("inventory", True, None),
-    ],
-    ids=[
-        "missing-without-force",
-        "missing-with-force",
-        "invalid-marker",
-        "old-marker-without-inventory",
-        "symlink-marker",
-        "directory-marker",
-        "valid-without-force",
-        "valid-with-force",
+        ("absent", None),
+        ("empty", None),
+        ("nonempty", "output directory is not empty"),
+        ("file", "output path is not a directory"),
     ],
 )
-def test_force_requires_the_export_marker(
-    tmp_path: Path, marker: str | None, force: bool, expected_error: str | None
+def test_require_empty_destination(
+    tmp_path: Path, destination_kind: str, error: str | None
 ) -> None:
-    output = tmp_path / "occupied"
-    output.mkdir()
-    (output / "keep.txt").write_text("keep", encoding="utf-8")
-    if marker == "symlink":
-        target = tmp_path / "marker-target"
-        target.write_text(json.dumps(export._inventory(output)), encoding="utf-8")
-        (output / export.EXPORT_MARKER).symlink_to(target)
-    elif marker == "directory":
-        (output / export.EXPORT_MARKER).mkdir()
-    elif marker == "inventory":
-        (output / export.EXPORT_MARKER).write_text(
-            json.dumps(export._inventory(output)), encoding="utf-8"
-        )
-    elif marker is not None:
-        (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
+    output = tmp_path / "site"
+    if destination_kind in {"empty", "nonempty"}:
+        output.mkdir()
+    if destination_kind == "nonempty":
+        (output / "keep.txt").touch()
+    if destination_kind == "file":
+        output.touch()
 
-    if expected_error is None:
-        export._validate_existing_output(output, force)
+    if error is None:
+        export._require_empty_destination(output)
     else:
-        with pytest.raises(KbError, match=expected_error):
-            export._validate_existing_output(output, force)
-    assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
-
-
-def test_replace_output_rechecks_the_moved_tree_and_restores_an_invalid_directory(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output = tmp_path / "site"
-    output.mkdir()
-    (output / "old.txt").write_text("old", encoding="utf-8")
-    marker = json.dumps(export._inventory(output))
-    (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
-    original = tmp_path / "original"
-    replacement = tmp_path / "replacement"
-    replacement.mkdir()
-    (replacement / "keep.txt").write_text("keep", encoding="utf-8")
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    (staging / "new.txt").write_text("new", encoding="utf-8")
-    validate = export._validate_existing_output
-
-    def replace_after_validation(path: Path, force: bool) -> None:
-        validate(path, force)
-        if path == output:
-            path.rename(original)
-            replacement.rename(path)
-
-    monkeypatch.setattr(export, "_validate_existing_output", replace_after_validation)
-
-    with pytest.raises(KbError, match="without a valid"):
-        export._replace_output(staging, output, force=True)
-
-    assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
-    assert (original / export.EXPORT_MARKER).read_text(encoding="utf-8") == marker
-    assert (staging / "new.txt").read_text(encoding="utf-8") == "new"
-
-
-@pytest.mark.parametrize("failure", ["interrupt", "recreated-output"])
-def test_replace_output_restores_the_old_tree_after_install_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    failure: str,
-) -> None:
-    output = tmp_path / "site"
-    output.mkdir()
-    (output / "old.txt").write_text("old", encoding="utf-8")
-    marker = json.dumps(export._inventory(output))
-    (output / export.EXPORT_MARKER).write_text(marker, encoding="utf-8")
-    temporary = tmp_path / "temporary"
-    staging = temporary / "tree"
-    staging.mkdir(parents=True)
-    (staging / "new.txt").write_text("new", encoding="utf-8")
-    rename = Path.rename
-
-    def fail_install(path: Path, destination: Path) -> Path:
-        if path == staging and destination == output:
-            backups = list(tmp_path.glob("kb-export-previous-*"))
-            assert len(backups) == 1
-            assert (backups[0] / "old.txt").read_text(encoding="utf-8") == "old"
-            assert not list(temporary.glob("previous"))
-            if failure == "recreated-output":
-                output.mkdir()
-                (output / "other.txt").write_text("other", encoding="utf-8")
-                raise OSError("destination appeared during replacement")
-            raise KeyboardInterrupt
-        return rename(path, destination)
-
-    monkeypatch.setattr(Path, "rename", fail_install)
-    error = OSError if failure == "recreated-output" else KeyboardInterrupt
-    with pytest.raises(error):
-        export._replace_output(staging, output, force=True)
-
-    assert (staging / "new.txt").read_text(encoding="utf-8") == "new"
-    if failure == "recreated-output":
-        # The directory that appeared at DIR is never deleted; the old export is kept aside.
-        assert (output / "other.txt").read_text(encoding="utf-8") == "other"
-        (backup,) = tmp_path.glob("kb-export-previous-*")
-        assert (backup / "old.txt").read_text(encoding="utf-8") == "old"
-        assert f"previous export kept at {backup}" in capsys.readouterr().err
-        return
-    assert (output / "old.txt").read_text(encoding="utf-8") == "old"
-    assert (output / export.EXPORT_MARKER).read_text(encoding="utf-8") == marker
-    assert not list(tmp_path.glob("kb-export-previous-*"))
+        with pytest.raises(KbError, match=error):
+            export._require_empty_destination(output)
 
 
 def test_recent_changes_group_merge_pages_and_bound_the_history(

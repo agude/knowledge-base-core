@@ -26,7 +26,7 @@ kb recall QUERY...    # find the curated sections that answer a query
 kb read LOCATOR...    # read by path, locator, front matter title, or alias
 kb map [PATH] [--depth 1|2|3]  # list the articles under PATH, with their sections
 kb links ARTICLE [--mentions]  # show links from and to an article
-kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]
+kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA]
 kb questions [--context PATH] [--kind gap|conflict|proposal] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
@@ -1202,7 +1202,7 @@ knowledge/infra/nas.md | NAS
 ### `kb export`
 
 ```sh
-kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA] [--force]
+kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA]
 ```
 
 `kb export` copies `knowledge/` and `sources/` into a publishable tree while
@@ -1241,12 +1241,8 @@ Without `--git-dir`, the content root must be a Git worktree. `--commit SHA`
 limits `recent.md` to history through the selected full commit ID; the default
 is the bare repository's `HEAD`.
 
-Output Markdown uses UTF-8 and LF line endings. Every export writes its
-inventory to `DIR/.kb-export`, including the SHA-256 hash of each file.
-`--force` replaces a non-empty `DIR` only when its contents match the
-inventory. It preserves the modes of files and directories at matching paths.
-New paths use the default modes. The command reports up to ten unexpected,
-missing, or changed paths.
+Output Markdown uses UTF-8 and LF line endings. Choose a `DIR` that does
+not exist or is an empty directory.
 The command refuses a `DIR` that is itself a symlink. Export refuses `DIR`
 when it equals home or is an ancestor of home, including `/`; a `DIR` inside
 home is allowed. It refuses `DIR` when it equals, is inside, or contains
