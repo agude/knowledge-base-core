@@ -2697,6 +2697,7 @@ def _clear_stranded_refs(root: Path, run_id: str) -> int:
     holders = git.run(
         root,
         "log",
+        "--exclude=refs/kb/curate/*",
         "--all",
         *stash_commits,
         *stash_parents,
@@ -2752,8 +2753,6 @@ def _ref_batch_id(name: str) -> str | None:
     try:
         curation.validate_run_id(parts[3])
     except curation.StateError:
-        return None
-    if parts[4] != "base":
         return None
     return parts[3]
 

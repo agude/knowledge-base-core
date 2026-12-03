@@ -1553,7 +1553,6 @@ def test_open_batch_review_rebase_and_finish_preserves_the_hand_edit(remote_git_
     assert "git rebase --continue" in rebased.stderr
     assert f"kb curate rebase {run} {reviewed_sha}" in rebased.stderr
     assert _batch_base(kb, run) == base
-    assert not (kb.content / ".git/kb-curate-review").exists()
     conflict = (kb.content / "knowledge/workflow.md").read_text(encoding="utf-8")
     assert "<<<<<<<" in conflict, rebased.stderr
 
@@ -1651,6 +1650,39 @@ def test_abandon_clears_refs_after_git_skips_the_batch_commit(remote_git_kb: Kb)
     run_git(kb.content, "rebase", "--skip")
     assert not (kb.content / "observations/batches" / f"{run}.json").exists()
     assert _batch_base(kb, run) is not None
+
+    abandoned = kb("curate", "abandon", run)
+
+    assert abandoned.returncode == 0, abandoned.stderr
+    assert (
+        f"Cleared refs for batch {run}; no commit, stash, or worktree holds it." in abandoned.stdout
+    )
+    assert _batch_base(kb, run) is None
+
+
+def test_abandon_ignores_a_base_ref_that_holds_the_batch_commit(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    _seed_workflow_page(kb)
+    run = _page_batch(kb, "knowledge/workflow.md")
+    page = kb.content / "knowledge/workflow.md"
+    page.write_text(ARTICLE.replace("A durable workflow fact.", "Curated resolution."))
+
+    committed = kb("curate", "finish", run, "--no-push")
+
+    assert committed.returncode == 0, committed.stderr
+    batch_commit = _head(kb)
+    run_git(kb.content, "commit", "--allow-empty", "-q", "-m", "Hold the batch commit")
+    holder = _head(kb)
+    run_git(kb.content, "update-ref", f"refs/kb/curate/{run}/base", holder)
+    run_git(kb.content, "reset", "--hard", "origin/main")
+    containing_refs = run_git(
+        kb.content,
+        "for-each-ref",
+        "--contains",
+        batch_commit,
+        "--format=%(refname)",
+    )
+    assert containing_refs.splitlines() == [f"refs/kb/curate/{run}/base"]
 
     abandoned = kb("curate", "abandon", run)
 

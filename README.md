@@ -1069,6 +1069,12 @@ for any unpublished local work you need to reapply.
 After rewriting, run these commands in each clone before its next `kb sync`.
 Otherwise the sync timer can push the old commits back to origin.
 
+Before the reset, commit or stash all staged and unstaged changes you need to
+keep, and record the IDs of unpublished commits you need to reapply.
+`git reset --hard` discards staged and unstaged changes. These commands assume
+the clone has `main` checked out because `kb sync` operates on the current
+branch. If another branch is checked out, substitute its name for `main`.
+
 ```sh
 git fetch
 git reset --hard origin/main
