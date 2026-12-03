@@ -227,13 +227,12 @@ and never overwrite it. If new evidence contradicts a hand edit, keep the
 hand edit and record a conflict question for the affected page and heading; see
 the `knowledge-base` skill.
 
-When a batch overlaps a hand edit, `kb curate finish` refuses and prints the
-commit SHA and a `git diff` command. Review the exact commit and page it names
-with `git diff BASE..SHA -- PAGE`. Keep the hand edit authoritative. For an
-open batch, reconcile the page in the worktree; if the batch is committed, make
-the reconciliation a normal commit on top of it. Then run the exact
-`kb curate rebase RUN SHA`
-command printed by `finish`.
+When a batch and a hand edit change the same page, `kb curate finish` refuses
+and prints the commit SHA and a `git diff` command. Review the exact commit and
+page it names with `git diff BASE..SHA -- PAGE`. Keep the hand edit
+authoritative. For an open batch, reconcile the page in the worktree. If the
+batch is committed, make the reconciliation a normal commit on top of it.
+Then run the exact `kb curate rebase RUN SHA` command printed by `finish`.
 
 If history on origin was rewritten, stop and ask the user.
 

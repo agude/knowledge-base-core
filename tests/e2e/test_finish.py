@@ -931,55 +931,43 @@ def test_both_sides_creating_the_same_page_refuses(remote_git_kb: Kb) -> None:
     assert (kb.content / "observations/batches" / f"{run}.json").is_file()
 
 
+@pytest.mark.parametrize("removal_side", ["batch", "upstream"])
 @pytest.mark.parametrize("operation", ["delete", "rename"])
-def test_upstream_removal_of_a_page_linked_from_a_batch_page_refuses(
-    remote_git_kb: Kb, operation: str
+def test_link_to_a_page_removed_on_the_other_side_allows_finish(
+    remote_git_kb: Kb, operation: str, removal_side: str
 ) -> None:
     kb = remote_git_kb
-    run = _settled_batch(kb)
-    source = kb.content / "knowledge/workflow.md"
-    source.write_text(ARTICLE + "\nSee [NAS](infra/nas.md).\n", encoding="utf-8")
+    source = "knowledge/workflow.md"
+    target = "knowledge/infra/nas.md"
+    renamed = "knowledge/infra/nas-new.md"
+    linked_article = ARTICLE + "\nSee [NAS](infra/nas.md).\n"
+    _seed_workflow_page(kb)
     writer = _clone(kb, "writer")
-    if operation == "delete":
-        run_git(writer, "rm", "--", "knowledge/infra/nas.md")
-        message = "Remove linked NAS page"
-        run_git(writer, "commit", "-q", "-m", message)
+
+    if removal_side == "batch":
+        run = _page_batch(kb, target)
+        if operation == "delete":
+            (kb.content / target).unlink()
+        else:
+            moved = kb("mv", target, renamed)
+            assert moved.returncode == 0, moved.stderr
+        _push_from(writer, source, linked_article)
     else:
-        run_git(writer, "mv", "knowledge/infra/nas.md", "knowledge/infra/nas-new.md")
-        message = "Rename linked NAS page"
-        run_git(writer, "commit", "-q", "-m", message)
-    run_git(writer, "push", "-q", "origin", "main")
+        run = _page_batch(kb, source)
+        (kb.content / source).write_text(linked_article, encoding="utf-8")
+        if operation == "delete":
+            run_git(writer, "rm", "--", target)
+        else:
+            run_git(writer, "mv", target, renamed)
+        run_git(writer, "commit", "-q", "-m", "Remove link target")
+        run_git(writer, "push", "-q", "origin", "main")
 
-    refused = kb("curate", "finish", run)
+    finished = kb("curate", "finish", run)
 
-    assert refused.returncode == 1
-    assert "knowledge/infra/nas.md (linked from knowledge/workflow.md)" in refused.stderr
-    assert message in refused.stderr
-    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
-
-
-@pytest.mark.parametrize("operation", ["delete", "rename"])
-def test_upstream_link_to_a_batch_removed_page_refuses(remote_git_kb: Kb, operation: str) -> None:
-    kb = remote_git_kb
-    run = _page_batch(kb, "knowledge/infra/nas.md")
-    if operation == "delete":
-        (kb.content / "knowledge/infra/nas.md").unlink()
-    else:
-        moved = kb("mv", "knowledge/infra/nas.md", "knowledge/infra/nas-new.md")
-        assert moved.returncode == 0, moved.stderr
-    writer = _clone(kb, "writer")
-    link_text = ARTICLE + "\nSee [NAS](infra/nas.md).\n"
-    (writer / "knowledge/workflow.md").write_text(link_text, encoding="utf-8")
-    run_git(writer, "add", "--", "knowledge/workflow.md")
-    run_git(writer, "commit", "-q", "-m", "Add link to removed NAS page")
-    run_git(writer, "push", "-q", "origin", "main")
-
-    refused = kb("curate", "finish", run)
-
-    assert refused.returncode == 1
-    assert "knowledge/infra/nas.md (linked from knowledge/workflow.md)" in refused.stderr
-    assert "Add link to removed NAS page" in refused.stderr
-    assert "-- knowledge/workflow.md" in refused.stderr
+    assert finished.returncode == 0, finished.stderr
+    assert "Published: origin/main" in finished.stdout
+    assert "See [NAS](infra/nas.md)." in _published_text(kb, source)
+    assert not (kb.content / target).exists()
 
 
 @pytest.mark.parametrize(

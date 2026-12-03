@@ -1,13 +1,12 @@
 """Detect curation pages that would be rebased over another change."""
 
-import posixpath
 import shlex
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
-from kb import curation, curation_refs, git, git_paths, links, model, publish
+from kb import curation, curation_refs, git, git_paths, publish
 from kb.errors import KbError
 
 
@@ -21,12 +20,10 @@ class Commit:
 
 @dataclass
 class Conflict:
-    """An upstream page that conflicts with a batch page or one of its links."""
+    """A batch page changed by a local or upstream commit."""
 
-    sources: set[str] = field(default_factory=set)
     local: bool = False
     remote: bool = False
-    remote_paths: set[str] = field(default_factory=set)
 
 
 class OverlapError(KbError):
@@ -105,15 +102,6 @@ def refuse_overlaps(
     conflicts: dict[str, Conflict] = defaultdict(Conflict)
     _add_direct_conflicts(conflicts, batch_changes, local_changes, local=True)
     _add_direct_conflicts(conflicts, batch_changes, remote_changes, local=False)
-    if remote_changes:
-        _add_link_conflicts(
-            root,
-            conflicts,
-            batch_changes,
-            remote_changes,
-            batch_revision=batch_commit,
-            remote_revision=upstream_sha,
-        )
     if conflicts:
         raise OverlapError(
             _format_conflicts(
@@ -357,76 +345,6 @@ def _add_direct_conflicts(
             conflict.remote = True
 
 
-def _add_link_conflicts(
-    root: Path,
-    conflicts: dict[str, Conflict],
-    batch_changes: Sequence[publish.Change],
-    upstream_changes: Sequence[publish.Change],
-    *,
-    batch_revision: str | None,
-    remote_revision: str | None,
-) -> None:
-    remote_removed = _removed_pages(upstream_changes)
-    if remote_removed:
-        for change in batch_changes:
-            if change.status == "D" or not publish.is_article(change.path):
-                continue
-            text = _article_text(root, change.path, batch_revision)
-            document = model.parse(change.path, text)
-            for target_path in linked_targets(document) & remote_removed:
-                conflict = conflicts[target_path]
-                conflict.remote = True
-                conflict.sources.add(change.path)
-
-    batch_removed = _removed_pages(batch_changes)
-    if batch_removed:
-        for change in upstream_changes:
-            if change.status == "D" or not publish.is_article(change.path):
-                continue
-            text = _article_text(root, change.path, remote_revision)
-            document = model.parse(change.path, text)
-            for target_path in linked_targets(document) & batch_removed:
-                conflict = conflicts[target_path]
-                conflict.remote = True
-                conflict.sources.add(change.path)
-                conflict.remote_paths.add(change.path)
-
-
-def _removed_pages(changes: Sequence[publish.Change]) -> set[str]:
-    return {
-        path
-        for change in changes
-        if change.status in {"D", "R"}
-        for path in (change.path, change.old_path if change.status == "R" else None)
-        if path is not None and publish.is_article(path)
-    }
-
-
-def linked_targets(document: model.Document) -> set[str]:
-    """Return normalized local Markdown link paths from one changed article."""
-    found: set[str] = set()
-    for reference in links.references(document):
-        target = reference.local_target(decode_percent_escapes=True)
-        if target is not None:
-            found.add(posixpath.normpath(target.path))
-    return found
-
-
-def _article_text(root: Path, path: str, revision: str | None) -> str:
-    if revision is None:
-        try:
-            return (root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as error:
-            raise KbError(f"curate: cannot read changed page {path}: {error}") from error
-    prefix = git_paths.repository_prefix(root, "curate")
-    repository_path = git_paths.to_repository_path(path, prefix)
-    result = git.run(root, "show", f"{revision}:{repository_path}", optional_locks=False)
-    if result.returncode != 0:
-        detail = result.stderr.rstrip("\n")
-        raise KbError(f"curate: cannot read changed page {path} from {revision}: {detail}")
-    return result.stdout
-
-
 def _format_conflicts(
     root: Path,
     conflicts: dict[str, Conflict],
@@ -450,10 +368,7 @@ def _format_conflicts(
     else:
         review_sha = head_sha
     for path, conflict in sorted(conflicts.items()):
-        sources = (
-            f" (linked from {', '.join(sorted(conflict.sources))})" if conflict.sources else ""
-        )
-        lines.append(f"  {path}{sources}")
+        lines.append(f"  {path}")
         path_argument = shlex.quote(path)
         if conflict.local:
             lines.append(f"    local HEAD: {head_sha}")
@@ -464,19 +379,14 @@ def _format_conflicts(
             local_end = local_ranges[-1][1] if local_ranges else head_sha
             lines.append(f"    see: git diff {base}..{local_end} -- {path_argument}")
         if conflict.remote and upstream_sha is not None:
-            changed_paths = sorted(conflict.remote_paths or {path})
-            for changed_path in changed_paths:
-                commits = _commits_for_path(root, remote_ranges, changed_path)
-                lines.extend(
-                    f"    {upstream_name or 'upstream'} @ {upstream_sha}: "
-                    f"{commit.short_id} {commit.subject}"
-                    for commit in commits
-                )
-                remote_base = remote_ranges[0][0] if remote_ranges else base
-                changed_argument = shlex.quote(changed_path)
-                lines.append(
-                    f"    see: git diff {remote_base}..{upstream_sha} -- {changed_argument}"
-                )
+            commits = _commits_for_path(root, remote_ranges, path)
+            lines.extend(
+                f"    {upstream_name or 'upstream'} @ {upstream_sha}: "
+                f"{commit.short_id} {commit.subject}"
+                for commit in commits
+            )
+            remote_base = remote_ranges[0][0] if remote_ranges else base
+            lines.append(f"    see: git diff {remote_base}..{upstream_sha} -- {path_argument}")
     lines.append(
         "Review these upstream edits, reconcile the batch pages, then run: "
         f"kb curate rebase {run_id} {review_sha}"

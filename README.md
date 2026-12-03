@@ -969,10 +969,9 @@ and commits once. Before the commit, it compares changed `knowledge/` pages
 with pages changed by local commits since the reviewed base and by commits from
 the fetched `origin/BRANCH`. The reviewed base is
 `refs/kb/curate/RUN/base` when it is an ancestor of HEAD. Otherwise finish
-uses the manifest's `base_commit`. Git rename detection checks both old and new paths. A
-deletion or rename on either side also blocks when a changed page on the other
-side links to the removed path. Finish lists each overlapping page, the full
-local review SHA or upstream commit SHA, the commit subject, and a `git diff`
+uses the manifest's `base_commit`. Git rename detection checks both old and
+new paths. Finish lists each overlapping page, the full local review SHA or
+upstream commit SHA, the commit subject, and a `git diff`
 command. For an open batch, a local overlap names `HEAD`; for a committed batch,
 it names the batch commit's parent. A missing `base_commit` stops the check.
 Non-overlapping changes still rebase and publish after these checks.
