@@ -10,6 +10,7 @@ def run(
     *words: str,
     optional_locks: bool = True,
     input_text: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run git with UTF-8 text input and output. Never raises for a nonzero exit.
 
@@ -17,7 +18,7 @@ def run(
     newlines are translated to "\\n", as text mode does on every platform.
     """
     result = _run(
-        root, words, optional_locks, None if input_text is None else input_text.encode("utf-8")
+        root, words, optional_locks, None if input_text is None else input_text.encode("utf-8"), env
     )
     return subprocess.CompletedProcess(
         result.args, result.returncode, _text(result.stdout), _text(result.stderr)
@@ -41,22 +42,33 @@ def run_bytes(
 
 
 def _run(
-    root: Path, words: tuple[str, ...], optional_locks: bool, input_bytes: bytes | None
+    root: Path,
+    words: tuple[str, ...],
+    optional_locks: bool,
+    input_bytes: bytes | None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """The one Git subprocess call. Tests replace run and run_bytes, never this."""
     return subprocess.run(
         ["git", *words],
         cwd=root,
-        env=_environment(optional_locks),
+        env=_environment(optional_locks, env),
         input=input_bytes,
         capture_output=True,
         check=False,
     )
 
 
-def _environment(optional_locks: bool) -> dict[str, str] | None:
+def _environment(
+    optional_locks: bool, overrides: dict[str, str] | None = None
+) -> dict[str, str] | None:
     """None inherits the environment; without optional locks, Git also gets GIT_OPTIONAL_LOCKS=0."""
-    return None if optional_locks else {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    if overrides is None and optional_locks:
+        return None
+    env = {**os.environ, **(overrides or {})}
+    if not optional_locks:
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+    return env
 
 
 def _text(data: bytes) -> str:

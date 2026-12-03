@@ -1823,6 +1823,6 @@ def test_rebase_requires_a_reviewed_sha(remote_git_kb: Kb) -> None:
     malformed = remote_git_kb("curate", "rebase", run, "HEAD")
 
     assert missing.returncode == 1
-    assert missing.stderr == "Usage: kb curate rebase RUN SHA\n"
+    assert missing.stderr == "Usage: kb curate rebase RUN SHA [--keep COMMIT ...]\n"
     assert malformed.returncode == 1
-    assert malformed.stderr == "Usage: kb curate rebase RUN SHA\n"
+    assert malformed.stderr == "Usage: kb curate rebase RUN SHA [--keep COMMIT ...]\n"

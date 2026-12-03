@@ -476,10 +476,15 @@ def test_hand_edit_recovery_matches_readme_flow() -> None:
         "Keep the hand edit authoritative.",
         "reconcile the page in the worktree",
         "kb curate rebase RUN SHA",
-        "Resolve the files, stage them, and run `git rebase --continue`",
+        "run `git rebase --continue`",
+        "`git show COMMIT`",
+        "kb curate rebase RUN SHA [--keep COMMIT ...]",
+        "the previous tip",
     ):
         assert phrase in skill
         assert phrase in readme
+
+    assert "stop and ask the user" in skill
 
 
 def test_every_session_instruction_sets_the_curation_guard() -> None:

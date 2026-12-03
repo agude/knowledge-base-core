@@ -168,6 +168,7 @@ def unpublished_batches(
         root,
         "log",
         "--reverse",
+        "--topo-order",
         "--diff-filter=A",
         "--format=%H",
         f"{upstream_sha}..HEAD" if upstream_sha is not None else "HEAD",

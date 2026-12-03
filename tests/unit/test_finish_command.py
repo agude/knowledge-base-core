@@ -976,7 +976,9 @@ def test_start_records_the_batch_base_and_upstream_together(
     run = match.group(1)
     base = git(root, "rev-parse", "HEAD").strip()
     upstream = base if start_args[0] == "--max-bytes" else upstream_before_start
-    assert _refs(root, run) == {"base": base, "upstream": upstream}
+    refs = _refs(root, run)
+    assert git(root, "cat-file", "-t", refs.pop("tracking")).strip() == "blob"
+    assert refs == {"base": base, "upstream": upstream}
     recorded = (root / ".git/transactions").read_text(encoding="utf-8")
     expected = [
         f"{'0' * len(base)} {commit} refs/kb/curate/{run}/{kind}"
@@ -1037,7 +1039,7 @@ def test_rewrite_recovery_keeps_unpushed_hand_commit_and_drops_rewritten_edit(
     )
     git(writer, "push", "-q", "origin", "main")
     git(root, "pull", "--ff-only")
-    _commit_page(root, "knowledge/hand.md", ARTICLE + "\nUnpushed hand edit.\n", "Hand edit")
+    hand = _commit_page(root, "knowledge/hand.md", ARTICLE + "\nUnpushed hand edit.\n", "Hand edit")
     code, output, error = _run(capsys, "start", "--pages", page)
     assert code == 0, error
     match = RUN_RE.search(output)
@@ -1055,16 +1057,24 @@ def test_rewrite_recovery_keeps_unpushed_hand_commit_and_drops_rewritten_edit(
     refused, _, error = _run(capsys, "finish", run)
     assert refused == 1
     assert f"kb curate rebase {run} {rewritten}" in error
-    code, _, error = _run(capsys, "rebase", run, rewritten)
+    replay = ("rebase", run, rewritten, "--keep", hand)
+    code, _, error = _run(capsys, *replay)
     if same_page:
         assert code == 1
         assert "git rebase --continue" in error
         content.write_text(ARTICLE.replace("A durable fact.", "A curated fact."))
         git(root, "add", "--", page)
         git(root, "-c", "core.editor=true", "rebase", "--continue")
-        code, _, error = _run(capsys, "rebase", run, rewritten)
+        code, _, error = _run(capsys, *replay)
     assert code == 0, error
-    assert _refs(root, run) == {"base": rewritten, "upstream": rewritten}
+    refs = _refs(root, run)
+    assert refs.pop("tracking")
+    assert refs == {
+        "base": rewritten,
+        "upstream": rewritten,
+        "reviewed": rewritten,
+        "keep": git(root, "rev-parse", "HEAD^").strip(),
+    }
     code, _, error = _run(capsys, "finish", run)
 
     assert code == 0, error
@@ -1140,6 +1150,7 @@ def test_push_rejection_keeps_checked_rebase_and_hook_commit(
     root = make_content()
     writer = _writer(root)
     run = _start_page(root, capsys, "knowledge/workflow.md")
+    tracking = _refs(root, run)["tracking"]
     code, _, error = _run(capsys, "finish", run, "--no-push")
     assert code == 0, error
     upstream = _commit_page(writer, "knowledge/upstream.md", ARTICLE, "Upstream hand edit")
@@ -1163,7 +1174,7 @@ def test_push_rejection_keeps_checked_rebase_and_hook_commit(
 
     assert code == 1
     assert "push origin/main failed" in error
-    assert _refs(root, run) == {"base": upstream, "upstream": upstream}
+    assert _refs(root, run) == {"base": upstream, "upstream": upstream, "tracking": tracking}
     assert (root / ".git/push-base").read_text().strip() == upstream
     git(root, "merge-base", "--is-ancestor", upstream, "HEAD")
     saved_head = git(root, "rev-parse", "HEAD").strip()
@@ -1278,6 +1289,7 @@ def test_conflicted_rewrite_records_review_when_rebase_command_retries(
     git(writer, "push", "-q", "origin", "main")
     git(root, "pull", "--ff-only")
     run = _start_page(root, capsys, page)
+    prior_refs = _refs(root, run)
     (root / page).write_text(ARTICLE.replace("A durable fact.", "Curated resolution."))
     git(writer, "push", "-q", "--force", "origin", f"{original}:refs/heads/main")
 
@@ -1288,7 +1300,10 @@ def test_conflicted_rewrite_records_review_when_rebase_command_retries(
     assert code == 1
     assert "git rebase --continue" in error
     assert f"kb curate rebase {run} {original}" in error
-    assert _refs(root, run) == {"base": mistaken, "upstream": mistaken}
+    stopped_refs = _refs(root, run)
+    assert stopped_refs.pop("pending")
+    assert stopped_refs == prior_refs
+    assert prior_refs["base"] == prior_refs["upstream"] == mistaken
     assert not (root / ".git/kb-curate-review").exists()
 
     if abort:
@@ -1297,7 +1312,9 @@ def test_conflicted_rewrite_records_review_when_rebase_command_retries(
         assert code == 1
         assert f"kb curate rebase {run} {original}" in error
         assert git(root, "rev-parse", "origin/main").strip() == original
-        assert _refs(root, run) == {"base": mistaken, "upstream": mistaken}
+        aborted_refs = _refs(root, run)
+        assert aborted_refs.pop("pending")
+        assert aborted_refs == prior_refs
         code, _, error = _run(capsys, "rebase", run, original)
         assert code == 1
         assert "git rebase --continue" in error
@@ -1308,7 +1325,13 @@ def test_conflicted_rewrite_records_review_when_rebase_command_retries(
     code, output, error = _run(capsys, "rebase", run, original)
     assert code == 0, error
     assert f"Batch base: {original}" in output
-    assert _refs(root, run) == {"base": original, "upstream": original}
+    assert _refs(root, run) == {
+        "base": original,
+        "upstream": original,
+        "tracking": prior_refs["tracking"],
+        "reviewed": original,
+        "keep": original,
+    }
     code, _, error = _run(capsys, "finish", run)
 
     assert code == 0, error
@@ -1324,6 +1347,7 @@ def test_push_refuses_a_rewind_after_the_upstream_check(
     writer = _writer(root)
     original = git(writer, "rev-parse", "HEAD").strip()
     run = _start_page(root, capsys, "knowledge/workflow.md")
+    tracking = _refs(root, run)["tracking"]
     upstream = _commit_page(writer, "knowledge/upstream.md", ARTICLE, "Upstream hand edit")
     git(writer, "push", "-q", "origin", "main")
     hook = root / ".git/hooks/post-rewrite"
@@ -1339,7 +1363,7 @@ def test_push_refuses_a_rewind_after_the_upstream_check(
     assert code == 1
     assert "push origin/main failed" in error
     assert git(writer, "ls-remote", "origin", "refs/heads/main").split()[0] == original
-    assert _refs(root, run) == {"base": upstream, "upstream": upstream}
+    assert _refs(root, run) == {"base": upstream, "upstream": upstream, "tracking": tracking}
     hook.unlink()
     code, _, error = _run(capsys, "finish", run)
     assert code == 1
