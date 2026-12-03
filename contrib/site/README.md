@@ -51,9 +51,9 @@ Quartz 5.3.1 locks the graph plugin to 1.0.10. That plugin hard-codes jsDelivr U
 
 ## Build behavior
 
-Quartz is pinned to tag `v5.3.1` and verified against its full commit ID. The builder archives only `knowledge/`, `sources/`, and `questions/open/` from the selected commit. It runs `kb lint --strict`, checks V5 source-record changes commit by commit, exports with `kb export --commit SHA`, then builds Quartz. Lint and V5 findings appear on the status page and do not block publication. A failed export or Quartz build leaves the last successful site live.
+Quartz is pinned to tag `v5.3.1` and verified against its full commit ID. The builder archives only `knowledge/`, `sources/`, and `questions/open/` from the selected commit. It runs `kb lint --strict`, exports with `kb export --commit SHA`, then builds Quartz. Lint findings appear on the status page and do not block publication. A failed export or Quartz build leaves the last successful site live.
 
-The status page shows its UTC build time and the commit being built. After a failed commit, the builder records that SHA in `.state/`, reports that it is skipping it until `HEAD` changes, and does not retry it on each poll. Restarting the builder clears that marker and retries the current commit once. After a force push, V5 checks from the merge base to the target commit. The output volume retains the current and previous successful builds.
+The status page shows its UTC build time and the commit being built. After a failed commit, the builder records that SHA in `.state/`, reports that it is skipping it until `HEAD` changes, and does not retry it on each poll. Restarting the builder clears that marker and retries the current commit once. The output volume retains the current and previous successful builds.
 
 To force a rebuild of the current commit, remove the last-built marker and restart the builder:
 
@@ -66,7 +66,7 @@ The Quartz configuration disables the network-dependent og-image and LaTeX plugi
 
 ## Test
 
-`test.sh` builds the wheel and images, creates temporary fixture repositories and an htpasswd file, then starts a uniquely named Compose project on a free localhost port. It checks the image's wheel and user guards, Compose's required variables, auth and nginx headers, the CSP and 404 route, local-only assets and one H1 per page, commit-specific export and V5 checks, empty status-write preservation, failure and restart behavior, TERM handling during Quartz, and cleanup of staging directories. It removes the test image and build output on exit.
+`test.sh` builds the wheel and images, creates temporary fixture repositories and an htpasswd file, then starts a uniquely named Compose project on a free localhost port. It checks the image's wheel and user guards, Compose's required variables, auth and nginx headers, the CSP and 404 route, local-only assets and one H1 per page, commit-specific export and strict lint, empty status-write preservation, failure and restart behavior, TERM handling during Quartz, and cleanup of staging directories. It removes the test image and build output on exit.
 
 Run it from any directory:
 

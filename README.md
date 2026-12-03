@@ -30,7 +30,6 @@ kb export DIR [--git-dir BARE] [--root CONTENT] [--commit SHA]
 kb questions [--context PATH] [--kind gap|conflict|proposal] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict] [--verbose]  # check articles before publication
-kb lint --records-since SHA --git-dir BARE [--until SHA]  # check V5 across a Git range
 kb lint --stale [N]           # list the oldest dates in Status and Open items
 kb new PATH --template NAME --title TITLE [--alias A]...
 kb edit {replace,append,insert,move,remove,supersede,meta,extract,merge} ...
@@ -389,7 +388,6 @@ The content hook checks the correction during that commit.
 ```sh
 kb lint [PATH...] [--strict] [--verbose]
 kb lint --stale [N]
-kb lint --records-since SHA --git-dir BARE [--until SHA]
 ```
 
 With no path, `kb lint` checks every Markdown article under `knowledge/`. A
@@ -493,14 +491,6 @@ use `PATH:LINE: error|warning: MESSAGE`. The totals line has the form
 an error or cannot read its input. Warnings alone exit 0. Deprecation warnings
 have a `deprecated:` prefix. With `--strict`, lint reports and counts them as
 errors. Usage errors print the usage line.
-
-`kb lint --records-since SHA --git-dir BARE [--until SHA]` checks V5
-source-record immutability in every commit after SHA through the selected end
-commit (`HEAD` by default). SHA must be a full commit ID and an ancestor of the
-end commit. It uses the same rule as publication validation: existing Markdown
-records may only gain a valid `superseded_by` field. Findings exit 1; invalid
-or unrelated range commits exit 2. This mode reads Git objects directly and
-does not need a checked-out content directory.
 
 #### `kb new` and `kb edit meta`
 

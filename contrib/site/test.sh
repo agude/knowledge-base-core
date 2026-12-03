@@ -350,7 +350,7 @@ compose logs --no-color builder | grep -F 'HEAD unchanged' >/dev/null \
 compose restart builder
 sleep 2
 restarted_commit="$(compose exec -T builder cat /output/.state/last-built-commit)"
-[[ "$restarted_commit" == "$first_commit" ]] || fail 'restart lost the V5 baseline'
+[[ "$restarted_commit" == "$first_commit" ]] || fail 'restart lost the last built commit'
 restarted_target="$(compose exec -T builder readlink /output/current)"
 [[ "$restarted_target" == "$first_target" ]] || fail 'restart rebuilt an unchanged HEAD'
 
@@ -362,10 +362,6 @@ grep -Fq 'another builder process holds the output lock' "$TEMP_DIR/second-build
     || fail 'second builder did not report the output lock'
 
 mkdir -p "$TEMP_DIR/fixture/knowledge"
-cat >>"$TEMP_DIR/fixture/sources/fixture.md" <<'EOF'
-
-This body change violates V5 and must not block publication.
-EOF
 cat >"$TEMP_DIR/fixture/knowledge/updated.md" <<'EOF'
 ---
 title: Updated Fixture Page
@@ -375,7 +371,7 @@ updated: 2026-12-02
 
 Published after the first build.
 EOF
-git -C "$TEMP_DIR/fixture" add knowledge/updated.md sources/fixture.md
+git -C "$TEMP_DIR/fixture" add knowledge/updated.md
 git -C "$TEMP_DIR/fixture" commit --quiet -m 'Add an updated fixture page'
 git -C "$TEMP_DIR/fixture" push --quiet origin main
 update_started="$(date +%s)"
@@ -388,10 +384,6 @@ compose exec -T builder test -d /output/builds/"$(basename "$first_target")" \
     || fail 'builder removed the build before the current one'
 curl --silent --show-error --user 'site:test-password' "$URL/status.html" \
     --output "$TEMP_DIR/status.html"
-grep -Fq 'V5 source-record check' "$TEMP_DIR/status.html" \
-    || fail 'status page omits the V5 check'
-grep -Fq 'existing source records allow only adding superseded_by' "$TEMP_DIR/status.html" \
-    || fail 'V5 findings were not written to the status page'
 grep -Fq 'deprecated: front matter ttl' "$TEMP_DIR/status.html" \
     || fail 'strict lint findings were not written to the status page'
 
@@ -455,10 +447,6 @@ else
 fi
 
 git -C "$TEMP_DIR/fixture" reset --hard --quiet "$first_commit"
-cat >>"$TEMP_DIR/fixture/sources/fixture.md" <<'EOF'
-
-This force-pushed body change violates V5.
-EOF
 cat >"$TEMP_DIR/fixture/knowledge/force-push.md" <<'EOF'
 ---
 title: Force Push Fixture
@@ -467,16 +455,9 @@ updated: 2026-12-02
 # Force Push Fixture
 EOF
 git -C "$TEMP_DIR/fixture" add --all
-git -C "$TEMP_DIR/fixture" commit --quiet -m 'Force-push a V5 record change'
+git -C "$TEMP_DIR/fixture" commit --quiet -m 'Add a fixture page on rewritten history'
 git -C "$TEMP_DIR/fixture" push --quiet --force origin main
 wait_for_page /knowledge/force-push 'Force Push Fixture'
-# shellcheck disable=SC2310
-compose logs --no-color builder | grep -F 'checking V5 from merge base' >/dev/null \
-    || fail 'force push did not run V5 from its merge base'
-curl --silent --show-error --user 'site:test-password' "$URL/status.html" \
-    --output "$TEMP_DIR/status.html"
-grep -Fq 'V5: existing source records allow only adding superseded_by' \
-    "$TEMP_DIR/status.html" || fail 'force-push V5 finding was not checked'
 
 rm -rf -- "$TEMP_DIR/fixture/questions/open"
 git -C "$TEMP_DIR/fixture" add --all

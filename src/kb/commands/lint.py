@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from kb import args, corpus, lint, names, publish
+from kb import args, corpus, lint, names
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
@@ -16,21 +16,14 @@ from kb.link_index import LinkIndex
 WHO = "lint"
 DEFAULT_PATH = "knowledge"
 SPEC = Spec(
-    usage=(
-        "lint [PATH...] [--strict] [--verbose]\n"
-        "       kb lint --stale [N]\n"
-        "       kb lint --records-since SHA --git-dir BARE [--until SHA]"
-    ),
+    usage="lint [PATH...] [--strict] [--verbose]\n       kb lint --stale [N]",
     summary=(
         "Check article structure and metadata. PATH is under knowledge/ (default: all of "
         "knowledge/). --strict treats deprecation warnings as errors and applies V8 to every "
         "page.\n"
         "Without PATH or --strict, warnings are summarized unless you pass --verbose.\n"
-        "--stale lists the oldest dates in Status and Open items (default: 20).\n"
-        "--records-since checks V5 source-record immutability after SHA through BARE's HEAD, "
-        "or --until SHA. SHA must be an ancestor of the range end."
+        "--stale lists the oldest dates in Status and Open items (default: 20)."
     ),
-    valued=frozenset({"--records-since", "--git-dir", "--until"}),
     switches=frozenset({"--strict", "--verbose", "--stale"}),
 )
 
@@ -41,35 +34,6 @@ def run(words: Sequence[str]) -> int:
     if parsed.help:
         sys.stdout.write(SPEC.help_text())
         return 0
-
-    if "--records-since" in parsed.values:
-        if (
-            parsed.words
-            or "--git-dir" not in parsed.values
-            or parsed.switches
-            or set(parsed.values) - {"--records-since", "--git-dir", "--until"}
-        ):
-            raise SPEC.usage_error()
-        try:
-            findings = publish.record_range_findings(
-                Path(parsed.values["--git-dir"]),
-                parsed.values["--records-since"],
-                parsed.values.get("--until"),
-            )
-        except KbError as error:
-            sys.stderr.write(f"{error}\n")
-            return 2
-        findings.sort(key=lambda finding: (finding.path, finding.line, finding.message))
-        sys.stdout.write("\n".join(str(finding) for finding in findings))
-        if findings:
-            sys.stdout.write("\n")
-        end = parsed.values.get("--until", "HEAD")
-        sys.stdout.write(
-            f"V5: {len(findings)} error(s) after {parsed.values['--records-since']} through {end}\n"
-        )
-        return 1 if findings else 0
-    if "--git-dir" in parsed.values or "--until" in parsed.values:
-        raise SPEC.usage_error()
 
     stale_limit = None
     paths_to_check = parsed.words

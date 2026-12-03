@@ -309,21 +309,16 @@ restore_current_link() {
 
 build_commit() {
     local commit="$1"
-    local previous_commit
-    local records_since=""
     local build_id
     local export_directory
     local archive_directory
     local final_directory
     local previous_target=""
     local lint_log
-    local records_log
     local archive_log
     local export_log
     local quartz_log
-    local append_status
     local lint_status=0
-    local records_status=0
     local export_status=0
     local quartz_status=0
 
@@ -339,7 +334,6 @@ build_commit() {
     export_directory="$temporary_directory/export"
     archive_directory="$temporary_directory/archive"
     lint_log="$temporary_directory/lint.txt"
-    records_log="$temporary_directory/records.txt"
     archive_log="$temporary_directory/archive.txt"
     export_log="$temporary_directory/export.txt"
     quartz_log="$temporary_directory/quartz.txt"
@@ -350,54 +344,7 @@ build_commit() {
     fi
 
 # shellcheck disable=SC2310
-    if ! previous_commit="$(last_built_commit)"; then
-        log 'cannot read the last-built commit'
-        return 1
-    fi
-# shellcheck disable=SC2310
-    if [[ -z "$previous_commit" ]]; then
-        if ! printf 'First successful build; no previous V5 baseline.\n' >"$records_log"; then
-            log 'cannot write first-build V5 status'
-            return 1
-        fi
-    elif bare_git merge-base --is-ancestor "$previous_commit" "$commit"; then
-        records_since="$previous_commit"
-    elif records_since="$(bare_git merge-base "$previous_commit" "$commit")"; then
-        log "HEAD was force-pushed; checking V5 from merge base $records_since through $commit"
-    else
-        if ! printf 'V5 could not run: previous commit %s and target commit %s have no merge base.\n' \
-            "$previous_commit" "$commit" >"$records_log"; then
-            log 'cannot write V5 status'
-            return 1
-        fi
-        records_status=2
-    fi
-    if [[ -n "$records_since" ]]; then
-        kb lint --records-since "$records_since" --until "$commit" --git-dir "$BARE_REPO" \
-            >"$records_log" 2>&1 &
-        step_pid=$!
-        if wait "$step_pid"; then
-            records_status=0
-        else
-            records_status=$?
-        fi
-        step_pid=""
-        if (( stopping != 0 )); then
-            return 1
-        fi
-        if (( records_status == 1 )); then
-            log "V5 reported findings for $records_since..$commit"
-        elif (( records_status != 0 )); then
-            log "V5 could not complete for $records_since..$commit (exit $records_status)"
-        fi
-    fi
-
-# shellcheck disable=SC2310
     if ! archive_head "$commit" "$archive_directory" "$archive_log"; then
-# shellcheck disable=SC2310
-        if ! append_report 'V5 source-record check' "$records_log"; then
-            log 'cannot append V5 results after archive failure'
-        fi
         publish_failed_status 'Export failed' "$archive_log" "$commit"
         remove_build_temporary
         return 1
@@ -423,16 +370,8 @@ build_commit() {
     if (( stopping != 0 )); then
         return 1
     fi
-    append_status=0
 # shellcheck disable=SC2310
     if ! append_report 'kb lint --strict (non-blocking during migration)' "$lint_log"; then
-        append_status=1
-    fi
-# shellcheck disable=SC2310
-    if ! append_report 'V5 source-record check (non-blocking)' "$records_log"; then
-        append_status=1
-    fi
-    if (( append_status != 0 )); then
         publish_failed_status 'Export failed' "$lint_log" "$commit"
         remove_build_temporary
         return 1

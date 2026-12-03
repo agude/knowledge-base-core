@@ -7,6 +7,14 @@ from pathlib import Path
 import pytest
 
 from kb import corpus, lint, model, question, snapshot
+from kb.commands import lint as lint_command
+from kb.errors import KbError
+
+
+@pytest.mark.parametrize("option", ["--records-since", "--until", "--git-dir"])
+def test_lint_rejects_removed_record_range_options(option: str) -> None:
+    with pytest.raises(KbError, match=rf"^Unknown option: {option}$"):
+        lint_command.run([option, "value"])
 
 
 def inspect(text: str) -> list[tuple[int, str, str]]:

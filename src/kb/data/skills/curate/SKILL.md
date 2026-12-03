@@ -85,7 +85,6 @@ reference is deleted.
 - `kb edit merge FROM INTO [--under HEADING]` — combine two pages.
 - `kb record add --title T --date YYYY-MM-DD --origin TEXT [--slug SLUG] [--file PATH | -]` — add a source record.
 - `kb record supersede OLD NEW` — mark one source record as replaced by another.
-- `kb lint --records-since FULL_SHA [--until FULL_SHA] --git-dir BARE` — check source-record immutability (V5) for each commit in the range; the range ends at the bare repository's HEAD by default.
 
 The `--pages` path must name an existing page. Start a page batch before
 creating a new page; `kb new` adds the new page to the batch. A page batch
