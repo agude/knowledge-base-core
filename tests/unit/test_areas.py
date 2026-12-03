@@ -103,34 +103,6 @@ def test_rejects_invalid_supplied_context_text(root: Path, value: str) -> None:
         resolver(root).storage_area(value, "kb gap")
 
 
-def test_internal_symlink_aliases_resolve_on_both_sides(root: Path) -> None:
-    alias = root / "knowledge" / "infra-alias"
-    alias.symlink_to(root / "knowledge" / "infra", target_is_directory=True)
-    path_resolver = resolver(root)
-    stored_context = path_resolver.canonical_area("knowledge/infra-alias")
-    requested_scope = path_resolver.canonical_area("knowledge/infra")
-    requested_alias = path_resolver.canonical_area("infra-alias")
-    assert stored_context == "knowledge/infra"
-    assert requested_scope == requested_alias == "knowledge/infra"
-    assert areas.overlaps(stored_context, requested_alias)
-
-
-def test_external_symlink_is_preserved_for_storage_but_never_matches(
-    root: Path, tmp_path: Path
-) -> None:
-    outside = tmp_path / "outside.md"
-    outside.write_text("Private target content.\n", encoding="utf-8")
-    link = root / "knowledge" / "external.md"
-    try:
-        link.symlink_to(outside)
-    except (NotImplementedError, OSError):
-        pytest.skip("symlinks are unavailable")
-
-    path_resolver = resolver(root)
-    assert path_resolver.storage_area("knowledge/external.md", "kb gap") == "knowledge/external.md"
-    assert path_resolver.canonical_area("knowledge/external.md") is None
-
-
 def test_direct_file_contexts_do_not_list_all_markdown_files(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

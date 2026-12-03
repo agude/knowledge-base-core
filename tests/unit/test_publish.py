@@ -251,35 +251,6 @@ def test_vanished_reference_scan_parses_only_git_grep_candidates(
     assert unrelated_blob not in blob_reads
 
 
-def test_vanished_reference_scan_finds_links_through_symlink_aliases(
-    tmp_path: Path,
-) -> None:
-    target = "sources/target.md"
-    root = repo(
-        tmp_path / "content",
-        {
-            "knowledge/referrer.md": (ARTICLE + "\nSee [source](../sources/alias.md).\n").encode(),
-            target: b"Source record.\n",
-        },
-    )
-    (root / "sources/alias.md").symlink_to("target.md")
-    git(root, "add", "--", "sources/alias.md")
-    git(root, "commit", "-qm", "Add source alias")
-    (root / target).unlink()
-    git(root, "add", "--all")
-    index = snapshot.read_index(root, lazy=True)
-    baseline = snapshot.read_head(root, "hook", lazy=True)
-
-    verdict = publish.validate(
-        root, [publish.Change("D", target)], content=index, baseline=baseline
-    )
-
-    assert any(
-        finding.path == "knowledge/referrer.md" and finding.target == target
-        for finding in verdict.blocking
-    )
-
-
 def test_validate_warns_about_legacy_sources_in_changed_articles(tmp_path: Path) -> None:
     text = ARTICLE.replace("\n---\n", "\nsources:\n  - sources/gone.txt\n---\n", 1)
     _write(tmp_path, "knowledge/a.md", text)
@@ -401,7 +372,7 @@ def test_validate_enforces_v5_for_source_only_publications(
 
 def test_validate_refuses_a_source_type_change(tmp_path: Path) -> None:
     relpath = "sources/record.md"
-    baseline = snapshot.GitFiles(tmp_path, {relpath: ("120000", b"record-target.md")})
+    baseline = snapshot.GitFiles(tmp_path, {relpath: ("160000", b"")})
     current = snapshot.GitFiles(
         tmp_path,
         {relpath: ("100644", b"---\ntitle: Record\n---\n\nBody.\n")},
@@ -422,7 +393,6 @@ def test_validate_refuses_a_source_type_change(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("current_mode", "blocked"),
     [
-        pytest.param("120000", True, id="symlink"),
         pytest.param("160000", True, id="gitlink"),
         pytest.param("100644", False, id="regular-file"),
         pytest.param("100755", False, id="executable-regular-file"),
@@ -444,38 +414,6 @@ def test_validate_checks_non_markdown_source_type_changes_are_regular_files(
     assert [finding.message for finding in verdict.blocking] == (
         ["V5: source entries must be regular files"] if blocked else []
     )
-
-
-@pytest.mark.parametrize(
-    ("change", "current_files", "message"),
-    [
-        pytest.param(
-            publish.Change("M", "sources/linked.md"),
-            {"sources/linked.md": ("120000", b"other-target.md")},
-            "V5: existing source records allow only adding superseded_by",
-            id="edit-symlink",
-        ),
-        pytest.param(
-            publish.Change("D", "sources/linked.md"),
-            {},
-            "V5: existing source records cannot be deleted",
-            id="delete-symlink",
-        ),
-    ],
-)
-def test_validate_refuses_changes_to_existing_nonregular_sources(
-    tmp_path: Path,
-    change: publish.Change,
-    current_files: dict[str, tuple[str, bytes]],
-    message: str,
-) -> None:
-    relpath = "sources/linked.md"
-    baseline = snapshot.GitFiles(tmp_path, {relpath: ("120000", b"record-target.md")})
-    current = snapshot.GitFiles(tmp_path, current_files)
-
-    verdict = publish.validate(tmp_path, [change], content=current, baseline=baseline)
-
-    assert [finding.message for finding in verdict.blocking] == [message]
 
 
 def test_the_commit_message_lists_every_outcome_and_change_once(tmp_path: Path) -> None:
@@ -622,23 +560,3 @@ def test_source_only_publication_checks_vanished_references_without_full_lint(
     assert verdict.warnings == verdict.preexisting == ()
     if blocked:
         assert verdict.blocking[0].target == path
-
-
-@pytest.mark.parametrize(("fragment", "blocked"), [("valid", True), ("preexisting", False)])
-def test_source_only_publication_compares_references_to_a_removed_alias(
-    tmp_path: Path, fragment: str, blocked: bool
-) -> None:
-    alias = "sources/alias.md"
-    files = {
-        "knowledge/a.md": ("100644", (ARTICLE + f"\n[Alias](../{alias}#{fragment})\n").encode()),
-        "sources/target.md": ("100644", b"## Valid\n"),
-    }
-    index = snapshot.GitFiles(tmp_path, files)
-    baseline = snapshot.GitFiles(tmp_path, {**files, alias: ("120000", b"target.md")})
-
-    verdict = publish.validate(
-        tmp_path, [publish.Change("D", alias)], content=index, baseline=baseline
-    )
-
-    references = [finding for finding in verdict.blocking if finding.reference is not None]
-    assert bool(references) is blocked

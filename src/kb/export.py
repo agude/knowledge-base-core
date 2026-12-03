@@ -80,9 +80,8 @@ def build(
         with tempfile.TemporaryDirectory(prefix="kb-export-", dir=output.parent) as temporary:
             staging = Path(temporary) / "tree"
             staging.mkdir()
-            skipped_paths: list[tuple[str, str]] = []
-            documents = _copy_content(content_root, staging, skipped_paths)
-            conflicts = _open_conflicts(content_root, skipped_paths)
+            documents = _copy_content(content_root, staging)
+            conflicts = _open_conflicts(content_root)
             for conflict in conflicts:
                 if conflict.malformed is not None:
                     sys.stderr.write(
@@ -104,8 +103,6 @@ def build(
                 with suppress(FileNotFoundError):
                     output.rmdir()
             staging.rename(output)
-            for path, reason in sorted(set(skipped_paths)):
-                sys.stderr.write(f"kb export: skipped symlink: {path} ({reason})\n")
     except KbError:
         raise
     except (OSError, RuntimeError, UnicodeError, ValueError) as error:
@@ -200,15 +197,13 @@ def _require_empty_destination(output: Path) -> None:
         raise KbError(f"kb export: output directory is not empty: {output}")
 
 
-def _copy_content(
-    root: Path, output: Path, skipped_paths: list[tuple[str, str]] | None = None
-) -> dict[str, model.Document]:
+def _copy_content(root: Path, output: Path) -> dict[str, model.Document]:
     """Copy both curated trees and render Markdown pages through the export transforms."""
     documents: dict[str, model.Document] = {}
     for area in AREAS:
         (output / area).mkdir(parents=True, exist_ok=True)
-        for relative, path in _content_files(root, area, skipped_paths):
-            data = _read_file(path, root, AREAS)
+        for relative, path in _content_files(root, area):
+            data = path.read_bytes()
             destination = output / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             if relative.endswith(".md"):
@@ -220,86 +215,18 @@ def _copy_content(
     return documents
 
 
-def _content_files(
-    root: Path,
-    area: str,
-    skipped_paths: list[tuple[str, str]] | None = None,
-    *,
-    target_areas: tuple[str, ...] = AREAS,
-) -> list[tuple[str, Path]]:
-    """List files whose symlink targets stay within the permitted content areas."""
+def _content_files(root: Path, area: str) -> list[tuple[str, Path]]:
+    """List regular files below an area without following symlinks."""
     start = root / area
-    if not start.is_dir() or start.is_symlink():
-        if start.is_symlink() and skipped_paths is not None:
-            skipped_paths.append(
-                (
-                    start.relative_to(root).as_posix(),
-                    _symlink_reason(start, root, target_areas),
-                )
-            )
+    if corpus.has_symlink(root, start):
         return []
     found: list[tuple[str, Path]] = []
-    for directory, subdirectories, filenames in os.walk(start, followlinks=False):
-        current = Path(directory)
-        kept_directories = []
-        for name in sorted(subdirectories):
-            path = current / name
-            if path.is_symlink():
-                if skipped_paths is not None:
-                    skipped_paths.append(
-                        (
-                            path.relative_to(root).as_posix(),
-                            _symlink_reason(path, root, target_areas),
-                        )
-                    )
-            else:
-                kept_directories.append(name)
-        subdirectories[:] = kept_directories
-        for name in sorted(filenames):
-            path = current / name
-            try:
-                resolved = path.resolve(strict=True)
-            except (OSError, RuntimeError):
-                if path.is_symlink() and skipped_paths is not None:
-                    skipped_paths.append((path.relative_to(root).as_posix(), "dangling"))
-                continue
-            if not resolved.is_file() or not _inside_areas(resolved, root, target_areas):
-                if path.is_symlink() and skipped_paths is not None:
-                    skipped_paths.append(
-                        (
-                            path.relative_to(root).as_posix(),
-                            _symlink_reason(path, root, target_areas),
-                        )
-                    )
-                continue
-            found.append((path.relative_to(root).as_posix(), resolved))
+    for directory, _, filenames in os.walk(start):
+        for name in filenames:
+            path = Path(directory, name)
+            if not path.is_symlink() and path.is_file():
+                found.append((path.relative_to(root).as_posix(), path))
     return sorted(found)
-
-
-def _inside_areas(path: Path, root: Path, areas: tuple[str, ...]) -> bool:
-    """Whether a resolved file is within one of the permitted content areas."""
-    return any(path.is_relative_to(root / area) for area in areas)
-
-
-def _symlink_reason(path: Path, root: Path, target_areas: tuple[str, ...]) -> str:
-    """Describe why a skipped symlink cannot be copied as an exported file."""
-    try:
-        resolved = path.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return "dangling"
-    if resolved.is_dir():
-        return "a directory"
-    return "outside the exported areas"
-
-
-def _read_file(path: Path, root: Path, allowed_areas: tuple[str, ...] | None = None) -> bytes:
-    """Read a file only after confirming that it remains inside the content root and areas."""
-    resolved = path.resolve(strict=True)
-    if not resolved.is_relative_to(root) or not resolved.is_file():
-        raise OSError(f"file target is outside the content root: {path}")
-    if allowed_areas is not None and not _inside_areas(resolved, root, allowed_areas):
-        raise OSError(f"file target is outside the permitted content areas: {path}")
-    return resolved.read_bytes()
 
 
 def _render_page(path: str, text: str) -> str:
@@ -333,18 +260,13 @@ def _plain_observation_footnotes(document: model.Document, text: str) -> str:
     return text
 
 
-def _open_conflicts(root: Path, skipped_paths: list[tuple[str, str]]) -> list[Conflict]:
+def _open_conflicts(root: Path) -> list[Conflict]:
     """Read open conflicts through the shared question index and front matter parser."""
-    files = _content_files(
-        root,
-        "questions/open",
-        skipped_paths,
-        target_areas=("questions/open",),
-    )
+    files = _content_files(root, "questions/open")
     paths = [path for path, _ in files]
     documents = corpus.Documents(root)
     for path, file in files:
-        text = corpus.decode_text(_read_file(file, root, ("questions/open",)))
+        text = corpus.decode_text(file.read_bytes())
         documents.parse(path, text)
 
     conflicts: list[Conflict] = []

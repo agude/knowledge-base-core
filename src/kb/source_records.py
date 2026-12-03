@@ -80,8 +80,7 @@ def link_resolves(document: model.Document, name: str, content: snapshot.Content
     target = record_link(document, name)
     if target is None or target == document.path:
         return False
-    entry = content.entry(target)
-    return entry is not None and entry[0] in snapshot.REGULAR_MODES
+    return content.is_file(target)
 
 
 def added_problems(path: str, raw: bytes, content: snapshot.Content) -> list[str]:

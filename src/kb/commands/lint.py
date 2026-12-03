@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from kb import args, corpus, lint, names
+from kb import args, corpus, lint, names, snapshot
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
@@ -49,7 +49,8 @@ def run(words: Sequence[str]) -> int:
 
     try:
         context = load(os.environ, sys.platform, Path.home())
-        paths = _article_paths(context.root, paths_to_check)
+        symlinks = snapshot.Worktree(context.root).symlinks() if stale_limit is None else set()
+        paths = _article_paths(context.root, paths_to_check, symlinks)
         question_scope = (
             frozenset(_scope_paths(context.root, paths_to_check)) if paths_to_check else None
         )
@@ -64,6 +65,7 @@ def run(words: Sequence[str]) -> int:
             for finding in lint.name_findings(names.scan(context.root, document_cache))
             if finding.path in document_cache
         ]
+        findings.extend(lint.symlink_findings(symlinks))
         if any(path.startswith("knowledge/") for path in document_cache):
             for path in dict.fromkeys(corpus.markdown_files(context.root, "knowledge")):
                 if path.startswith("knowledge/") and path not in document_cache:
@@ -122,7 +124,7 @@ def run(words: Sequence[str]) -> int:
     return 1 if errors else 0
 
 
-def _article_paths(root: Path, supplied_paths: Sequence[str]) -> list[str]:
+def _article_paths(root: Path, supplied_paths: Sequence[str], symlinks: set[str]) -> list[str]:
     """Resolve and deduplicate paths, rejecting anything outside knowledge/."""
     if not supplied_paths:
         return corpus.markdown_files(root, DEFAULT_PATH)
@@ -136,6 +138,8 @@ def _article_paths(root: Path, supplied_paths: Sequence[str]) -> list[str]:
                 raise SPEC.usage_error() from error
             raise
         if relpath is None:
+            if supplied_path in symlinks or f"knowledge/{supplied_path}" in symlinks:
+                continue
             raise KbError(f"{WHO}: no such path: {supplied_path}")
         if relpath != "knowledge" and not relpath.startswith("knowledge/"):
             raise SPEC.usage_error()

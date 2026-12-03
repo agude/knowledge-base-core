@@ -73,6 +73,13 @@ class Finding:
         return cls(path, line, "warning", f"deprecated: {message}", is_deprecation=True)
 
 
+def symlink_findings(paths: Iterable[str]) -> list[Finding]:
+    """Report one error per symlink in the published areas."""
+    return [
+        Finding(path, 1, "error", "symlinks are not allowed in content") for path in sorted(paths)
+    ]
+
+
 @dataclass(frozen=True, order=True)
 class StaleDate:
     """A dated fact and the most specific Status or Open items section that contains it."""

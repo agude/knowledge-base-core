@@ -814,10 +814,8 @@ def test_requested_destinations_canonicalizes_aliases_and_checks_containment(
 
     outside = tmp_path / "outside.md"
     outside.write_text("---\ntitle: Outside\n---\n# Outside\n", encoding="utf-8", newline="")
-    escaped = root / "knowledge" / "escaped.md"
-    escaped.symlink_to(outside)
     with pytest.raises(KbError, match="outside the content repository"):
-        curate._requested_destinations(root, ["knowledge/escaped.md"], "incorporated", None)
+        curate._requested_destinations(root, [str(outside)], "incorporated", None)
 
 
 def test_complete_rejects_missing_member_changed_input_and_preexisting_archive(

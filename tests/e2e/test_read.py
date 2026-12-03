@@ -365,16 +365,6 @@ def test_locators_before_a_failure_are_printed_and_later_ones_are_not(kb: Kb) ->
     assert "has no section 9" in result.stderr
 
 
-def test_symlink_outside_the_content_root_is_refused(kb: Kb) -> None:
-    outside = kb.content.parent / "outside.md"
-    outside.write_text("# Outside\n\nNot part of the repository.\n", encoding="utf-8")
-    (kb.content / "knowledge" / "leak.md").symlink_to(outside)
-    result = kb("read", "knowledge/leak.md")
-    assert result.returncode == 1
-    assert result.stdout == ""
-    assert result.stderr == "kb read: knowledge/leak.md resolves outside the content repository\n"
-
-
 def test_relative_path_outside_the_content_root_is_refused(kb: Kb) -> None:
     (kb.content.parent / "outside.md").write_text("# Outside\n", encoding="utf-8")
     result = kb("read", "../outside.md")

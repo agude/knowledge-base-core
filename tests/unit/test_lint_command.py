@@ -15,6 +15,37 @@ from kb.model import Document
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "content"
 
 
+@pytest.mark.parametrize(
+    ("relative", "target"),
+    [
+        ("knowledge/alias.md", "../page.md"),
+        ("sources/.gitkeep", "missing"),
+        ("questions/open", "../notes"),
+    ],
+)
+def test_lint_reports_symlinks_in_published_areas(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    relative: str,
+    target: str,
+) -> None:
+    (tmp_path / "page.md").touch()
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    path = tmp_path / relative
+    path.parent.mkdir()
+    path.symlink_to(target, target_is_directory=relative == "questions/open")
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+
+    assert cli.main(["lint"]) == 1
+    output = capsys.readouterr().out
+    assert output == (
+        f"{relative}:1: error: symlinks are not allowed in content\n"
+        "Lint: 1 error, 0 warnings in 0 file(s)\n"
+    )
+
+
 def test_cli_strict_promotes_only_deprecation_warnings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

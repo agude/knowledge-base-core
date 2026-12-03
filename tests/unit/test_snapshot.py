@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import lint, model, snapshot
+from kb import snapshot
 from kb.errors import KbError
 
 from .test_hook import ARTICLE, git, repo
@@ -71,83 +71,6 @@ def test_candidate_search_uses_content_relative_paths_and_encoded_basenames(
 
     assert indexed.matching_markdown({target}) == ["knowledge/referrer.md"]
     assert baseline.matching_markdown({target}) == ["knowledge/referrer.md"]
-
-
-@pytest.mark.parametrize("link", [b"real.md", b"../sources/real.md"])
-def test_index_follows_internal_links_without_reading_worktree_targets(
-    tmp_path: Path, link: bytes
-) -> None:
-    files = {
-        "knowledge/alias.md": ("120000", link),
-        "knowledge/real.md": ("100644", ARTICLE.encode()),
-        "sources/real.md": ("100644", ARTICLE.encode()),
-    }
-    content = snapshot.GitFiles(tmp_path, files)
-
-    assert content.read_bytes("knowledge/alias.md") == ARTICLE.encode()
-    assert content.is_file("knowledge/alias.md")
-
-
-def test_index_rebases_absolute_internal_links(tmp_path: Path) -> None:
-    content = snapshot.GitFiles(
-        tmp_path,
-        {
-            "knowledge/alias.md": ("120000", str(tmp_path / "sources/real.md").encode()),
-            "sources/real.md": ("100644", b"target"),
-        },
-    )
-
-    assert content.resolve("knowledge/alias.md") == "sources/real.md"
-    assert content.read_bytes("knowledge/alias.md") == b"target"
-
-
-@pytest.mark.parametrize("link", [b"../../external.md", b"/outside.md", b"alias.md"])
-def test_index_refuses_escaping_and_cyclic_links(tmp_path: Path, link: bytes) -> None:
-    content = snapshot.GitFiles(tmp_path, {"knowledge/alias.md": ("120000", link)})
-
-    with pytest.raises(ValueError):
-        content.read_bytes("knowledge/alias.md")
-
-
-def test_index_refuses_a_missing_link_target(tmp_path: Path) -> None:
-    content = snapshot.GitFiles(tmp_path, {"knowledge/alias.md": ("120000", b"missing.md")})
-
-    assert not content.is_file("knowledge/alias.md")
-    with pytest.raises(FileNotFoundError):
-        content.read_bytes("knowledge/alias.md")
-
-
-@pytest.mark.parametrize("indexed", [False, True])
-@pytest.mark.parametrize("sibling_has_anchor", [False, True])
-def test_article_link_references_use_the_link_directory(
-    tmp_path: Path, indexed: bool, sibling_has_anchor: bool
-) -> None:
-    article = ARTICLE + "\nSee [sibling](sibling.md#unique-anchor).\n"
-    root = repo(
-        tmp_path / "repo",
-        {
-            "sources/real.md": article.encode(),
-            "sources/sibling.md": (
-                ARTICLE if sibling_has_anchor else ARTICLE + "\n## Unique anchor\n"
-            ).encode(),
-            "knowledge/sibling.md": (
-                ARTICLE + "\n## Unique anchor\n" if sibling_has_anchor else ARTICLE
-            ).encode(),
-        },
-    )
-    (root / "knowledge/alias.md").symlink_to("../sources/real.md")
-    git(root, "add", "--", "knowledge/alias.md")
-    content = snapshot.read_index(root) if indexed else snapshot.Worktree(root)
-    document = model.parse("knowledge/alias.md", article)
-
-    findings = lint.reference_findings(root, document, {}, content=content)
-
-    if sibling_has_anchor:
-        assert findings == []
-    else:
-        assert len(findings) == 1
-        assert findings[0].target == "knowledge/sibling.md"
-        assert "missing local Markdown link anchor" in findings[0].message
 
 
 def test_unmerged_entries_are_not_a_valid_publication_snapshot(tmp_path: Path) -> None:

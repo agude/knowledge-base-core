@@ -46,8 +46,6 @@ class PathResolver:
             return path if is_area_path(path) else None
         if "/" not in normalized and self._area_basename_matches(normalized):
             return None
-        if _has_external_candidate(self.content, normalized):
-            return None
         literal = _literal_area(normalized)
         return literal if is_area_path(literal) else None
 
@@ -77,14 +75,10 @@ class PathResolver:
     def _resolve_context_path(self, normalized: str) -> str | None:
         """Resolve a direct file without listing the repository's Markdown files."""
         for candidate in (normalized, f"knowledge/{normalized}"):
-            try:
-                resolved = self.content.resolve(candidate)
-            except (ValueError, RuntimeError):
-                continue
-            if resolved in AREAS or self.content.is_file(resolved):
-                return resolved
-            if self._has_markdown_files(resolved):
-                return resolved
+            if candidate in AREAS or self.content.is_file(candidate):
+                return candidate
+            if self._has_markdown_files(candidate):
+                return candidate
         if "/" not in normalized:
             matches = [
                 path
@@ -100,15 +94,9 @@ class PathResolver:
         area = self.canonical_area(value)
         if area is None:
             return False
-        try:
-            resolved = self.content.resolve(area)
-        except (ValueError, RuntimeError):
-            return False
-        if not is_area_path(resolved):
-            return False
-        if resolved in AREAS or self.content.is_file(resolved):
+        if area in AREAS or self.content.is_file(area):
             return True
-        return self._has_markdown_files(resolved)
+        return self._has_markdown_files(area)
 
     def nearest_area(self, value: str | None) -> str | None:
         """Find the nearest indexed parent area for a missing context."""
@@ -180,31 +168,17 @@ class PathResolver:
         return found
 
     def _resolve_file_candidate(self, candidate: str, allowed_areas: Sequence[str]) -> str | None:
-        try:
-            resolved = self.content.resolve(candidate)
-        except (ValueError, RuntimeError):
-            return None
         if (
-            any(_under(resolved, area) for area in allowed_areas)
-            and resolved.endswith(".md")
-            and self.content.is_file(resolved)
+            any(_under(candidate, area) for area in allowed_areas)
+            and candidate.endswith(".md")
+            and self.content.is_file(candidate)
         ):
-            return resolved
+            return candidate
         if "observations/archived" in allowed_areas:
             fallback = footnotes.resolve_observation_path(self.content, candidate)
             if fallback is not None and fallback.startswith("observations/pending/"):
                 return candidate
         return None
-
-
-def _has_external_candidate(content: ContentPaths, normalized: str) -> bool:
-    """Whether either direct or knowledge-relative form escapes through a symlink."""
-    for candidate in (normalized, f"knowledge/{normalized}"):
-        try:
-            content.resolve(candidate)
-        except (ValueError, RuntimeError):
-            return True
-    return False
 
 
 def _under(path: str, area: str) -> bool:

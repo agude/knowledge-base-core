@@ -26,6 +26,7 @@ class Content(Protocol):
     def is_file(self, path: str) -> bool: ...
     def read_bytes(self, path: str) -> bytes: ...
     def entry(self, path: str) -> tuple[str, bytes] | None: ...
+    def symlinks(self) -> set[str]: ...
 
 
 @dataclass(frozen=True)
@@ -39,8 +40,6 @@ class Worktree:
 
     def matching_markdown(self, targets: Collection[str]) -> list[str]:
         needles = _search_needles(targets)
-        aliases = _symlink_aliases(self.root, targets)
-        needles = tuple(sorted(set(needles) | set(_search_needles(aliases))))
         return [
             path
             for path in self.markdown_files(".")
@@ -48,13 +47,14 @@ class Worktree:
         ]
 
     def resolve(self, path: str) -> str:
-        return (self.root / path).resolve().relative_to(self.root).as_posix()
+        return corpus.relative_path(self.root, path)
 
     def is_file(self, path: str) -> bool:
-        return (self.root / self.resolve(path)).is_file()
+        target = self.root / self.resolve(path)
+        return not corpus.has_symlink(self.root, target) and target.is_file()
 
     def read_bytes(self, path: str) -> bytes:
-        return (self.root / self.resolve(path)).read_bytes()
+        return corpus.read_bytes(self.root, path)
 
     def entry(self, path: str) -> tuple[str, bytes] | None:
         """Read the mode and bytes without following links."""
@@ -70,6 +70,20 @@ class Worktree:
         if not stat.S_ISREG(mode):
             return ("120000" if stat.S_ISLNK(mode) else "nonregular"), b""
         return ("100755" if mode & stat.S_IXUSR else "100644"), target.read_bytes()
+
+    def symlinks(self) -> set[str]:
+        paths: set[str] = set()
+        for area in corpus.PUBLISHED_AREAS:
+            start = self.root / area
+            if start.is_symlink():
+                paths.add(area)
+            else:
+                paths.update(
+                    path.relative_to(self.root).as_posix()
+                    for path in start.rglob("*")
+                    if path.is_symlink()
+                )
+        return paths
 
 
 @dataclass(frozen=True)
@@ -93,29 +107,22 @@ class GitFiles:
             for path in self.files
             if (not prefix or path.startswith(prefix))
             and path.endswith(".md")
-            and self.files[path][0] != "160000"
+            and self.files[path][0] in REGULAR_MODES
             and not any(part.startswith(".") for part in PurePosixPath(path).parts)
         )
 
     def matching_markdown(self, targets: Collection[str]) -> list[str]:
         """Find Markdown files that may refer to one of the target basenames."""
-        aliases = {
-            path
-            for path, (mode, _) in self.files.items()
-            if mode == "120000" and _resolves_to(self, path, targets)
-        }
-        search_targets = set(targets) | aliases
+        needles = _search_needles(targets)
         if not self.indexed and self.treeish is None:
             return [
                 path
                 for path in self.markdown_files(".")
-                if any(
-                    needle in self.read_bytes(path) for needle in _search_needles(search_targets)
-                )
+                if any(needle in self.read_bytes(path) for needle in needles)
             ]
 
         matches: set[str] = set()
-        for needle in _search_needles(search_targets):
+        for needle in needles:
             command = [
                 "grep",
                 "--text",
@@ -150,37 +157,14 @@ class GitFiles:
         return sorted(matches & markdown)
 
     def resolve(self, path: str) -> str:
-        pending = list(PurePosixPath(path).parts)
-        resolved: list[str] = []
-        followed = 0
-        while pending:
-            part = pending.pop(0)
-            if part == "..":
-                if not resolved:
-                    raise ValueError("path resolves outside the content repository")
-                resolved.pop()
-                continue
-            if part in ("", "."):
-                continue
-            if part == "/":
-                raise ValueError("path resolves outside the content repository")
-            resolved.append(part)
-            entry = self.files.get("/".join(resolved))
-            if entry is None or entry[0] != "120000":
-                continue
-            followed += 1
-            if followed > 40:
-                raise ValueError("article symlink cycle")
-            target = Path(self._blob("/".join(resolved), entry[1]).decode("utf-8")).as_posix()
-            resolved.pop()
-            if Path(target).is_absolute():
-                try:
-                    target = Path(target).relative_to(self.root).as_posix()
-                except ValueError:
-                    raise ValueError("path resolves outside the content repository") from None
-                resolved = []
-            pending = list(PurePosixPath(target).parts) + pending
-        return "/".join(resolved)
+        return corpus.relative_path(self.root, path)
+
+    def symlinks(self) -> set[str]:
+        return {
+            path
+            for path, (mode, _) in self.files.items()
+            if mode == "120000" and path.split("/", 1)[0] in corpus.PUBLISHED_AREAS
+        }
 
     def entry(self, path: str) -> tuple[str, bytes] | None:
         entry = self.files.get(path)
@@ -194,10 +178,10 @@ class GitFiles:
 
     def read_bytes(self, path: str) -> bytes:
         resolved = self.resolve(path)
-        entry = self.entry(resolved)
-        if entry is None:
+        entry = self.files.get(resolved)
+        if entry is None or entry[0] not in REGULAR_MODES:
             raise FileNotFoundError(path)
-        return entry[1]
+        return self._blob(resolved, entry[1])
 
     def _blob(self, path: str, contents: bytes) -> bytes:
         object_id = self.object_ids.get(path)
@@ -423,24 +407,3 @@ def _search_needles(targets: Collection[str]) -> tuple[bytes, ...]:
         needles.add(basename.encode("utf-8"))
         needles.add(quote(basename, safe="").encode("ascii"))
     return tuple(sorted(needles))
-
-
-def _resolves_to(content: GitFiles, path: str, targets: Collection[str]) -> bool:
-    try:
-        return content.resolve(path) in targets
-    except ValueError:
-        return False
-
-
-def _symlink_aliases(root: Path, targets: Collection[str]) -> set[str]:
-    aliases: set[str] = set()
-    for path in root.rglob("*"):
-        if not path.is_symlink():
-            continue
-        try:
-            resolved = path.resolve().relative_to(root).as_posix()
-        except (OSError, ValueError):
-            continue
-        if resolved in targets:
-            aliases.add(path.relative_to(root).as_posix())
-    return aliases

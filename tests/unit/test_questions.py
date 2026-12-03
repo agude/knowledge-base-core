@@ -288,23 +288,6 @@ def test_run_help_default_listing_and_usage_errors(
         questions.run(["stray"])
 
 
-def test_run_context_filter_outside_link_returns_empty_listing(
-    context: Context,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    outside = context.root.parent / "outside.md"
-    outside.write_text("Private target.\n", encoding="utf-8")
-    link = context.root / "knowledge" / "external.md"
-    try:
-        link.symlink_to(outside)
-    except (NotImplementedError, OSError):
-        pytest.skip("symlinks are unavailable")
-    monkeypatch.setattr(questions, "load", lambda *args: context)
-    assert questions.run(["--context", "knowledge/external.md"]) == 0
-    assert capsys.readouterr().out == "No questions match.\n"
-
-
 @pytest.mark.parametrize("message", ["questions: already prefixed", "config failure"])
 def test_run_prefixes_only_unprefixed_read_errors(
     context: Context,

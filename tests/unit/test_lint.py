@@ -199,36 +199,6 @@ def test_question_validation_lists_only_each_context_subtree_for_many_questions(
     ]
 
 
-def test_conflict_claim_symlink_must_resolve_within_sources(tmp_path: Path) -> None:
-    root = tmp_path / "content"
-    question_path = "questions/open/conflict.md"
-    files = {
-        "knowledge/home.md": (
-            "100644",
-            b"# Home\n\n## Detail\n\nCurrent.\n",
-        ),
-        "knowledge/evidence.md": (
-            "100644",
-            b"# Evidence\n\n## Detail\n\nOutside the source area.\n",
-        ),
-        "sources": ("120000", b"knowledge"),
-        question_path: (
-            "100644",
-            _conflict_text(
-                "knowledge/home.md#detail",
-                ("sources/evidence.md#detail", "Alex, 2026-10-20"),
-            ).encode(),
-        ),
-    }
-    content = snapshot.GitFiles(root, files)
-
-    findings = lint.question_findings(root, content=content, paths=(question_path,))
-
-    assert any(
-        "conflict claim source resolves outside sources/" in item.message for item in findings
-    )
-
-
 @pytest.mark.parametrize(
     "field",
     [pytest.param("kind: note", id="unknown"), pytest.param("kind:\n  - gap", id="list")],

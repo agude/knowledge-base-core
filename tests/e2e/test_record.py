@@ -225,40 +225,6 @@ def test_record_scans_supplied_text_before_writing(git_kb: Kb) -> None:
     assert not (git_kb.content / "sources/2026-10-27-research.md").exists()
 
 
-@pytest.mark.parametrize("publish_with", ["hook", "finish"])
-@pytest.mark.parametrize("renamed", [False, True])
-def test_publication_rejects_nonregular_added_and_renamed_sources(
-    git_kb: Kb, publish_with: str, renamed: bool
-) -> None:
-    sources = git_kb.content / "sources"
-    destination = sources / "alias.md"
-    if renamed:
-        original = sources / ".gitkeep"
-        original.symlink_to("../knowledge/infra/backups.md")
-        git_kb.git("add", "--", "sources/.gitkeep")
-        git_kb.git("commit", "-qm", "Seed a legacy symlink")
-    if publish_with == "finish":
-        _start(git_kb)
-    if renamed:
-        original.rename(destination)
-    else:
-        destination.symlink_to("../knowledge/infra/backups.md")
-    head = git_kb.git("rev-parse", "HEAD")
-
-    if publish_with == "finish":
-        result = git_kb("curate", "finish", "--no-push")
-        assert git_kb.git("diff", "--cached", "--name-only") == ""
-    else:
-        _install_hook(git_kb)
-        git_kb.git("add", "--all", "--", "sources")
-        result = _commit(git_kb, "Add a nonregular source")
-
-    assert result.returncode == 1
-    assert "new source entries must be regular files" in result.stderr
-    assert git_kb.git("rev-parse", "HEAD") == head
-    assert destination.is_symlink()
-
-
 @pytest.mark.parametrize("fragment", ["", "#top", "#1"])
 def test_read_reports_record_date_origin_and_replacement(git_kb: Kb, fragment: str) -> None:
     path = "sources/marked.md"

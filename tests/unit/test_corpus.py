@@ -47,13 +47,6 @@ def test_markdown_files_of_a_single_file_or_missing_path(root: Path) -> None:
     assert corpus.markdown_files(root, "plain.txt") == []
 
 
-def test_markdown_files_leave_out_links_that_resolve_outside(root: Path) -> None:
-    outside = root.parent / "outside.md"
-    outside.write_text("# Outside\n", encoding="utf-8")
-    (root / "knowledge" / "leak.md").symlink_to(outside)
-    assert "knowledge/leak.md" not in corpus.markdown_files(root, "knowledge")
-
-
 def test_resolve_path_accepts_content_relative_and_knowledge_relative_paths(root: Path) -> None:
     assert corpus.resolve_path(root, "knowledge/infra/nas.md", "kb read") == (
         "knowledge/infra/nas.md"
@@ -87,14 +80,6 @@ def test_resolve_path_refuses_a_relative_path_outside_the_repository(root: Path)
     (root.parent / "outside.md").write_text("# Outside\n", encoding="utf-8")
     with pytest.raises(KbError, match=r"^kb read: \.\./outside\.md resolves outside"):
         corpus.resolve_path(root, "../outside.md", "kb read")
-
-
-def test_resolve_path_refuses_a_symlink_outside_the_repository(root: Path) -> None:
-    outside = root.parent / "outside.md"
-    outside.write_text("# Outside\n", encoding="utf-8")
-    (root / "knowledge" / "leak.md").symlink_to(outside)
-    with pytest.raises(KbError, match=r"^kb read: knowledge/leak\.md resolves outside"):
-        corpus.resolve_path(root, "knowledge/leak.md", "kb read")
 
 
 def test_resolve_path_refuses_an_absolute_path_outside_the_repository(root: Path) -> None:

@@ -138,7 +138,8 @@ printed locator for completion.
 
 Run `kb lint PAGE...` on every changed page after editing and before
 `kb curate finish`. Also run lint after `mv`, `rm`, `extract`, or
-`merge`.
+`merge`. Lint reports symlinks in `knowledge/`, `sources/`, and `questions/`
+as errors. The Git hook rejects staged symlinks in those directories.
 
 ## Curate observations
 

@@ -78,6 +78,28 @@ def test_a_commit_without_knowledge_changes_passes_silently(git_kb: Kb) -> None:
     assert result.stderr == ""
 
 
+def test_hook_rejects_staged_symlinks_before_stamping(git_kb: Kb) -> None:
+    _install_hook(git_kb)
+    target = _write(git_kb, "knowledge/real.md", ARTICLE)
+    paths = ("knowledge/alias.md", "sources/.gitkeep", "questions/open/alias.md")
+    for relative in paths:
+        path = git_kb.content / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+    git_kb.git("add", "--", "knowledge/real.md", *paths)
+    before = git_kb.git("write-tree")
+    (git_kb.content / paths[0]).unlink()
+
+    result = _commit(git_kb, "Add three symlinks and an article")
+
+    assert result.returncode == 1
+    for relative in paths:
+        assert f"hook: {relative}:1: error: symlinks are not allowed in content" in result.stderr
+    assert result.stderr.count(": error:") == len(paths)
+    assert git_kb.git("write-tree") == before
+    assert target.read_bytes() == ARTICLE.encode()
+
+
 def test_v5_rejects_a_hand_commit_that_edits_an_existing_record_body(git_kb: Kb) -> None:
     _install_hook(git_kb)
     relpath = "sources/vendor-guide.md"

@@ -63,7 +63,8 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
     if not publish.needs_validation(changes, indexed_paths):
         return 0
     content = snapshot.read_index(root, lazy=not articles)
-    unstaged = _unstaged_articles(root, articles, content)
+    symlinks = content.symlinks()
+    unstaged = _unstaged_articles(root, [path for path in articles if path not in symlinks])
     if unstaged:
         for relpath in unstaged:
             _say(f"{relpath} has unstaged changes; stage or discard the unstaged changes")
@@ -132,10 +133,8 @@ def _staged_changes(root: Path) -> list[publish.Change]:
     ]
 
 
-def _unstaged_articles(
-    root: Path, articles: Sequence[str], content: snapshot.GitFiles
-) -> list[str]:
-    """Refuse unstaged article or link-target changes before any stamping."""
+def _unstaged_articles(root: Path, articles: Sequence[str]) -> list[str]:
+    """Refuse unstaged article changes before any stamping."""
     if not articles:
         return []
     result = git.run(root, "diff", "--name-only", "-z", "--no-ext-diff")
@@ -145,17 +144,7 @@ def _unstaged_articles(
         git_paths.to_content_path(path, prefix) for path in result.stdout.split("\0") if path
     }
     for relpath in articles:
-        try:
-            target = content.resolve(relpath)
-        except ValueError:
-            # Validation reports an escaping or cyclic indexed link without reading its target.
-            continue
-        worktree_path = root / relpath
-        if (
-            worktree_path.resolve() != root / target
-            or not worktree_path.is_file()
-            or target in differing
-        ):
+        if corpus.has_symlink(root, root / relpath) or not (root / relpath).is_file():
             differing.add(relpath)
     return [relpath for relpath in articles if relpath in differing]
 

@@ -24,8 +24,8 @@ matching ignores case and repeated whitespace; an existing path takes
 precedence. If there is no exact name match, `kb read` lists up to five
 similar names.
 
-`kb read` and `kb recall` show cited footnote definitions and dates on facts
-in the displayed text. An open conflict appears as `Disputed: TITLE` under
+`kb read` and `kb recall` skip symlinks. They show cited footnote definitions
+and dates on facts in the displayed text. An open conflict appears as `Disputed: TITLE` under
 its target. Keep the current best value on the page; the question holds the
 competing claims.
 

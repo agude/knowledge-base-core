@@ -96,15 +96,5 @@ def test_depth_must_be_one_two_or_three(content: Path, depth: str) -> None:
         map_command.run(["--depth", depth])
 
 
-def test_a_path_that_resolves_outside_the_repository_is_refused(
-    content: Path, tmp_path: Path
-) -> None:
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (content / "linked").symlink_to(outside)
-    with pytest.raises(KbError, match=r"resolves outside the content repository"):
-        map_command.run(["linked"])
-
-
 def test_corpus_listing_is_used_for_depth_one(content: Path) -> None:
     assert corpus.markdown_files(content, "knowledge/infra")[0] == "knowledge/infra/backups.md"

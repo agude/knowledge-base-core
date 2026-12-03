@@ -130,7 +130,6 @@ def test_render_writes_required_fields_and_keeps_the_body() -> None:
     [
         pytest.param("sources/new.md", "100644", True, True, id="first-field"),
         pytest.param("sources/new.md", "100755", True, True, id="executable-target"),
-        pytest.param("sources/new.md", "120000", True, False, id="symlink-target"),
         pytest.param("sources/new.md", "100644", False, False, id="missing"),
         pytest.param("sources/old.md", "100644", True, False, id="self"),
         pytest.param("https://example.com/sources/new.md", "100644", True, False, id="url"),
@@ -165,14 +164,10 @@ def test_v5_checks_the_literal_replacement_in_the_index(
 @pytest.mark.parametrize(
     ("status", "path", "old_path", "mode", "blocked"),
     [
-        ("A", "sources/new.md", None, "120000", True),
-        ("R", "sources/new.md", "misc/alias", "120000", True),
-        ("C", "sources/new.md", "misc/alias", "120000", True),
         ("A", "sources/new.md", None, "160000", True),
         ("A", "sources/new.md", None, "100644", False),
         ("R", "sources/new.md", "misc/regular", "100755", False),
         ("A", "sources/.gitkeep", None, "100644", False),
-        ("A", "sources/.gitkeep", None, "120000", True),
         ("D", "sources/.gitkeep", None, "100644", False),
         ("R", "misc/keep", "sources/.gitkeep", "100644", False),
         ("M", "sources/.gitkeep", None, "100644", False),

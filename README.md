@@ -395,6 +395,8 @@ path can name one article or a directory under `knowledge/`; paths outside
 that directory are refused. The command reports errors for missing or invalid
 front matter, H1 and code-fence problems, missing local Markdown-link targets, and
 unresolved fragments. It warns when the front-matter title differs from the H1.
+It reports symlinks anywhere under `knowledge/`, `sources/`, or `questions/`
+as errors, even with a path argument. Content readers skip symlinks.
 It also warns when an H2 is longer than 50 lines, repeats
 another H2, or contains a date. It also warns if `## Related` precedes
 another H2 or the article exceeds 300 lines or 15 H2 sections.
@@ -1136,9 +1138,8 @@ three-line script that calls this command by its absolute path. See
   open questions that cite that path, including archived observation locators
   that relied on a pending copy. Moving a question to its resolved path does
   not trigger a content search.
-- New source entries must be regular files. A type change to a symlink is
-  rejected for any `sources/` path, including non-Markdown entries such as
-  `.gitkeep`. New Markdown records under `sources/` need closed front matter
+- New source entries must be regular files. New Markdown records under
+  `sources/` need closed front matter
   with `title`, `date`, `origin`, and `synced`. Use YYYY-MM-DD for both dates.
   A `supersedes` or `superseded_by` value must name another regular Markdown
   record in the staged snapshot. A new record cannot name the same record in
@@ -1165,13 +1166,8 @@ three-line script that calls this command by its absolute path. See
 - A commit made through a temporary index, as `git commit -- PATH` does, is
   validated but not stamped. The hook reports each article that keeps its older
   value.
-- Article symlinks must resolve inside the content root in the selected snapshot.
-  Relative Markdown links use the article link's directory as their base, even
-  when its target is in another directory. Internal links retain their link text.
-  Stamping writes the target only when Git reports no unstaged target changes.
-  When the target is also in the
-  staged article set, its stamp is staged; otherwise the target's stamp remains
-  an unstaged worktree change. Staging a link never stages unrelated target edits.
+- The hook rejects staged symlinks in `knowledge/`, `sources/`, and `questions/`
+  before stamping.
 - The hook takes no writer lock. Commands that already hold the lock can commit
   through it without waiting.
 
@@ -1202,10 +1198,7 @@ deprecated `ttl`, `verified`, `sources`, `conflict`, `kind`, `private`, and
 Observation locators in footnotes become plain text. Local links to content
 outside the exported tree become their visible label; links between exported
 pages and links to source records remain links. Non-Markdown files are copied
-byte-for-byte. File symlinks are dereferenced only when their resolved target
-is inside `knowledge/` or `sources/`. Other file symlinks, symlinked
-directories, and dangling symlinks are skipped and listed on stderr with the
-reason: outside the exported areas, a directory, or dangling.
+byte-for-byte. Export skips symlinks.
 
 The root `index.md` links to area indexes. Each directory containing pages gets
 an index; when a real `index.md` already exists, the generated index uses
@@ -1393,8 +1386,7 @@ identity compatibility.
 Writers and sync recovery validate fixed content directories before scanning
 or changing them. A symlink in a directory component, whether it points inside
 or outside the content root, is refused. Recovery leaves individual symlink
-entries inside `observations/pending` untouched. This rule applies to fixed
-writable paths; readable article symlinks follow their own rules.
+entries inside `observations/pending` untouched.
 
 Options:
 

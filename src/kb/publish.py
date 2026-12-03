@@ -15,7 +15,6 @@ from kb.link_index import LinkIndex
 
 ARTICLES = "knowledge"
 SOURCES = "sources"
-PUBLISHED_ROOTS = (f"{ARTICLES}/", f"{SOURCES}/", "questions/")
 
 
 @dataclass(frozen=True)
@@ -66,7 +65,7 @@ def is_article(path: str) -> bool:
 
 def is_published(path: str) -> bool:
     """Whether a changed path belongs to the publication set by its directory."""
-    return path.startswith(PUBLISHED_ROOTS)
+    return path.split("/", 1)[0] in corpus.PUBLISHED_AREAS
 
 
 def parse_name_status(output: str) -> list[Change]:
@@ -129,7 +128,7 @@ def needs_validation(
         if not path.startswith("observations/pending/")
         or path.replace("observations/pending/", "observations/archived/", 1) not in indexed_paths
     )
-    return bool(unresolved) or _touches(changes, (f"{ARTICLES}/", f"{SOURCES}/", "questions/"))
+    return bool(unresolved) or any(is_published(change.path) for change in changes)
 
 
 def _touches(changes: Sequence[Change], prefixes: tuple[str, ...]) -> bool:
@@ -179,6 +178,9 @@ def validate(
 ) -> Verdict:
     """Check records, vanished targets, and article lint for changes under knowledge/."""
     content = snapshot.Worktree(root) if content is None else content
+    symlinks = content.symlinks().intersection(change.path for change in changes)
+    if symlinks:
+        return Verdict(tuple(lint.symlink_findings(symlinks)), (), ())
     source_errors = v5_findings(changes, content, baseline)
     vanished = vanished_paths(changes)
     resolved = frozenset(
@@ -260,13 +262,12 @@ def _article_verdict(
     page_names: list[names.PageName] = []
     for relpath in sorted(set(content.markdown_files()) | set(changed_articles(changes))):
         try:
-            canonical = content.resolve(relpath)
-            raw = content.read_bytes(canonical)
+            raw = content.read_bytes(relpath)
         except (ValueError, OSError) as error:
             findings.append(lint.Finding(relpath, 1, "error", f"cannot read article: {error}"))
             continue
         documents[relpath] = model.parse(relpath, corpus.decode_text(raw))
-        if canonical == relpath and is_article(relpath):
+        if is_article(relpath):
             page_names.extend(names.declared(documents[relpath]))
         if relpath in changed:
             try:
@@ -354,7 +355,7 @@ def _existing_source_problem(
     if baseline is None:
         return "cannot verify a source record without HEAD"
     previous = baseline.entry(path)
-    if previous is None:
+    if previous is None or previous[0] == "120000":
         return None
     if status == "D":
         return "existing source records cannot be deleted"
@@ -391,18 +392,12 @@ def _vanished_findings(
     ]
     if baseline is None or not findings:
         return tuple(findings)
-    previous_targets = set(vanished)
-    for path in vanished:
-        try:
-            previous_targets.add(baseline.resolve(path))
-        except ValueError:
-            continue
-    previous_documents = _read_documents(baseline, baseline.matching_markdown(previous_targets))
+    previous_documents = _read_documents(baseline, baseline.matching_markdown(vanished))
     previous = _invalid_references(
         root,
         baseline,
         previous_documents,
-        targets=frozenset(previous_targets),
+        targets=vanished,
         include_questions=False,
     )
     return classify(findings, frozenset(), vanished, previously_invalid=previous).blocking

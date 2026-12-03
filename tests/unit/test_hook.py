@@ -2,9 +2,7 @@
 
 import os
 import shutil
-import stat
 import subprocess
-import sys
 from datetime import date
 from pathlib import Path
 
@@ -137,12 +135,12 @@ def test_adding_a_question_validates_its_context_in_the_staged_snapshot(
     assert capsys.readouterr().err == ""
 
 
-def test_adding_a_question_reads_only_its_question_and_context_symlink_blobs(
+def test_adding_a_question_reads_only_its_question_blob(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     question_path = "questions/open/question.md"
     question_text = (
-        "---\ntitle: Question\ncontext: knowledge/alias.md\n---\n\nThe question context is valid.\n"
+        "---\ntitle: Question\ncontext: knowledge/a.md\n---\n\nThe question context is valid.\n"
     )
     root = repo(
         tmp_path / "content",
@@ -152,10 +150,6 @@ def test_adding_a_question_reads_only_its_question_and_context_symlink_blobs(
             "questions/open/existing.md": question_text.replace("Question", "Existing").encode(),
         },
     )
-    alias = root / "knowledge/alias.md"
-    alias.symlink_to("unrelated.md")
-    git(root, "add", "knowledge/alias.md")
-    git(root, "commit", "-q", "-m", "Add the context symlink")
     stage_text(root, question_path, question_text)
     original_index = snapshot.read_index
     original_head = snapshot.read_head
@@ -172,7 +166,7 @@ def test_adding_a_question_reads_only_its_question_and_context_symlink_blobs(
 
     def guarded_blob(content: snapshot.GitFiles, path: str, contents: bytes) -> bytes:
         blob_paths.append(path)
-        assert path in {question_path, "knowledge/alias.md"}
+        assert path in {question_path}
         return original_blob(content, path, contents)
 
     def forbidden_reference_pass(*args: object, **kwargs: object) -> list[lint.Finding]:
@@ -184,7 +178,7 @@ def test_adding_a_question_reads_only_its_question_and_context_symlink_blobs(
     monkeypatch.setattr(lint, "reference_findings", forbidden_reference_pass)
 
     assert hook.pre_commit(root, NOW) == 0
-    assert set(blob_paths) == {question_path, "knowledge/alias.md"}
+    assert set(blob_paths) == {question_path}
 
 
 def test_resolving_a_question_does_not_search_the_content(
@@ -396,24 +390,6 @@ def test_partial_detection_reads_the_supplied_environment(
     assert hook._is_partial(root, {"GIT_INDEX_FILE": str(root / ".git" / "next-index-1.lock")})
 
 
-def test_a_symbolic_link_article_keeps_its_link_and_the_target_mode(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = repo(tmp_path / "content", {"knowledge/real.md": ARTICLE.encode()})
-    target = root / "knowledge/real.md"
-    target.chmod(0o640)
-    link = root / "knowledge/alias.md"
-    link.symlink_to("real.md")
-    git(root, "add", "--", "knowledge/alias.md")
-
-    assert hook.pre_commit(root, NOW) == 0
-
-    assert link.is_symlink()
-    if sys.platform != "win32":  # Windows has no POSIX file modes
-        assert stat.S_IMODE(target.stat().st_mode) == 0o640
-    assert f"updated: {TODAY}" in target.read_text(encoding="utf-8")
-
-
 def test_non_ascii_names_byte_order_marks_and_crlf_survive_stamping(
     tmp_path: Path,
 ) -> None:
@@ -562,61 +538,6 @@ def test_references_must_resolve_in_the_index(
     assert target.read_text(encoding="utf-8") == target_text + "\n## 2. Only in worktree\n"
 
 
-def test_external_article_symlinks_are_refused_without_writing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = repo(tmp_path / "content", {"knowledge/a.md": ARTICLE.encode()})
-    outside = tmp_path / "external.md"
-    outside.write_text(ARTICLE, encoding="utf-8")
-    link = root / "knowledge/alias.md"
-    link.symlink_to(outside)
-    git(root, "add", "--", "knowledge/alias.md")
-    before = git(root, "write-tree")
-
-    assert hook.pre_commit(root, NOW) == 1
-
-    assert "outside" in capsys.readouterr().err
-    assert outside.read_text(encoding="utf-8") == ARTICLE
-    assert link.is_symlink()
-    assert git(root, "write-tree") == before
-
-
-def test_internal_link_with_unstaged_target_is_refused(tmp_path: Path) -> None:
-    root = repo(tmp_path / "content", {"knowledge/real.md": ARTICLE.encode()})
-    link = root / "knowledge/alias.md"
-    link.symlink_to("real.md")
-    git(root, "add", "--", "knowledge/alias.md")
-    target = root / "knowledge/real.md"
-    edited = ARTICLE.replace("Nightly.", "Unstaged edit.")
-    target.write_text(edited, encoding="utf-8")
-    before = git(root, "write-tree")
-
-    assert hook.pre_commit(root, NOW) == 1
-
-    assert target.read_text(encoding="utf-8") == edited
-    assert git(root, "write-tree") == before
-    assert link.is_symlink()
-
-
-def test_an_internal_link_stamps_only_the_worktree_target_outside_the_change_set(
-    tmp_path: Path,
-) -> None:
-    root = repo(tmp_path / "content", {"knowledge/real.md": ARTICLE.encode()})
-    link = root / "knowledge/alias.md"
-    link.symlink_to("real.md")
-    git(root, "add", "--", "knowledge/alias.md")
-
-    assert hook.pre_commit(root, NOW) == 0
-
-    assert git(root, "show", ":knowledge/real.md") == ARTICLE
-    assert git(root, "show", ":knowledge/alias.md") == "real.md"
-    assert git(root, "diff", "--cached", "--name-only") == "knowledge/alias.md\n"
-    assert git(root, "diff", "--name-only") == "knowledge/real.md\n"
-    assert (root / "knowledge/real.md").read_text(encoding="utf-8") == ARTICLE.replace(
-        "updated: 2026-10-20", f"updated: {TODAY}"
-    )
-
-
 @pytest.mark.parametrize("target_state", ["head", "staged"])
 def test_references_to_indexed_targets_pass(tmp_path: Path, target_state: str) -> None:
     target_text = ARTICLE.replace("Backups", "Target")
@@ -631,24 +552,6 @@ def test_references_to_indexed_targets_pass(tmp_path: Path, target_state: str) -
     stage_text(root, "knowledge/a.md", ARTICLE + f"\nSee [target](target.md#{fragment}).\n")
 
     assert hook.pre_commit(root, NOW) == 0
-
-
-def test_internal_link_and_its_staged_target_are_both_preserved(tmp_path: Path) -> None:
-    root = repo(tmp_path / "content", {"knowledge/real.md": ARTICLE.encode()})
-    link = root / "knowledge/alias.md"
-    link.symlink_to("real.md")
-    stage_text(root, "knowledge/real.md", ARTICLE.replace("Nightly.", "Weekly."))
-    git(root, "add", "--", "knowledge/alias.md")
-
-    assert hook.pre_commit(root, NOW) == 0
-
-    assert link.is_symlink()
-    assert git(root, "show", ":knowledge/alias.md") == "real.md"
-    expected = ARTICLE.replace("Nightly.", "Weekly.").replace(
-        "updated: 2026-10-20", f"updated: {TODAY}"
-    )
-    assert git(root, "show", ":knowledge/real.md") == expected
-    assert git(root, "diff", "--name-only") == ""
 
 
 def test_stamping_preserves_worktree_crlf_when_git_normalizes_the_index(tmp_path: Path) -> None:

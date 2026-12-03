@@ -16,6 +16,7 @@ from kb import (
     model,
     observation,
     secrets,
+    snapshot,
     source_records,
 )
 from kb.args import Spec
@@ -213,8 +214,7 @@ def _resolve_source(root: Path, word: str) -> str:
         raise KbError(f"{WHO}: expected a record path under sources/: {word}")
     if not source_records.is_link_path(relpath):
         raise KbError(f"{WHO}: expected a record path under sources/: {word}")
-    target = articles.page_path(root, relpath, WHO, SOURCE_ROOT)
-    if not target.is_file():
+    if not snapshot.Worktree(root).is_file(relpath):
         raise KbError(f"{WHO}: no such source record: {relpath}")
     return relpath
 

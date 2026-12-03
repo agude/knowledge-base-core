@@ -358,23 +358,14 @@ def test_explicit_root_still_protects_the_configured_content_root(
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
-def test_export_lists_skipped_symlinks_on_stderr(tmp_path: Path, kb: Kb) -> None:
+def test_export_skips_a_symlink_to_an_exported_page(tmp_path: Path, kb: Kb) -> None:
     _, bare, archive = make_export_repository(tmp_path)
-    observations = archive / "observations" / "archived"
-    observations.mkdir(parents=True)
-    target = observations / "secret.md"
-    target.write_text("Secret observation.\n", encoding="utf-8")
-    knowledge_area = archive / "knowledge" / "area"
-    (knowledge_area / "assets").mkdir()
-    (knowledge_area / "secret.md").symlink_to(target)
-    (knowledge_area / "linked-directory").symlink_to(
-        knowledge_area / "assets", target_is_directory=True
-    )
-    (knowledge_area / "dangling.md").symlink_to(knowledge_area / "missing.md")
+    (archive / "knowledge/area/alias.md").symlink_to("page.md")
+    output = tmp_path / "site"
 
     result = kb(
         "export",
-        str(tmp_path / "site"),
+        str(output),
         "--root",
         str(archive),
         "--git-dir",
@@ -382,12 +373,9 @@ def test_export_lists_skipped_symlinks_on_stderr(tmp_path: Path, kb: Kb) -> None
     )
 
     assert result.returncode == 0, result.stderr
-    assert "skipped symlink: knowledge/area/secret.md (outside the exported areas)" in result.stderr
-    assert "skipped symlink: knowledge/area/linked-directory (a directory)" in result.stderr
-    assert "skipped symlink: knowledge/area/dangling.md (dangling)" in result.stderr
-    assert not (tmp_path / "site/knowledge/area/secret.md").exists()
-    assert not (tmp_path / "site/knowledge/area/linked-directory").exists()
-    assert not (tmp_path / "site/knowledge/area/dangling.md").exists()
+    assert result.stderr == ""
+    assert (output / "knowledge/area/page.md").is_file()
+    assert not (output / "knowledge/area/alias.md").exists()
 
 
 def test_malformed_conflict_is_listed_without_stopping_export(tmp_path: Path, kb: Kb) -> None:
