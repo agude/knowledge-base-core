@@ -470,17 +470,8 @@ def _write_conflict_notices(
         document = documents.get(locator.path)
         if document is None:
             continue
-        if locator.fragment in (None, "top", "title"):
-            first_body_line = document.body_start
-            while (
-                first_body_line < len(document.lines)
-                and not document.lines[first_body_line].strip()
-            ):
-                first_body_line += 1
-            if first_body_line in document.h1_positions:
-                insertion_line = first_body_line + 1
-            else:
-                insertion_line = document.body_start
+        if locator.fragment is None or locators.is_legacy_page_target(document, locator.fragment):
+            insertion_line = locators.page_notice_line(document)
         else:
             anchor = locators.heading_anchor(document, locator.fragment)
             if anchor is None:
@@ -571,12 +562,14 @@ def _disputed_page(conflicts: list[Conflict], documents: dict[str, model.Documen
 
 
 def _target_resolves(locator: locators.Locator, documents: dict[str, model.Document]) -> bool:
-    """Whether a conflict target still names an exported heading."""
+    """Whether a conflict target still names an exported page or heading."""
     document = documents.get(locator.path)
     if document is None:
         return False
-    return locator.fragment in (None, "top", "title") or (
-        locators.heading_anchor(document, locator.fragment) is not None
+    return (
+        locator.fragment is None
+        or locators.is_legacy_page_target(document, locator.fragment)
+        or locators.heading_anchor(document, locator.fragment) is not None
     )
 
 
@@ -584,10 +577,8 @@ def _resolved_fragment(
     locator: locators.Locator, documents: dict[str, model.Document]
 ) -> str | None:
     """Return a canonical heading anchor for a resolved target, or no fragment for the page top."""
-    if locator.fragment in (None, "top", "title"):
-        return None
     document = documents.get(locator.path)
-    if document is None:
+    if document is None or locator.fragment is None:
         return None
     return locators.heading_anchor(document, locator.fragment)
 
@@ -814,15 +805,14 @@ def _replace_output(staging: Path, output: Path, *, force: bool) -> None:
 
 
 def _preserve_output_modes(staging: Path, backup: Path) -> None:
-    """Carry over permissions on the output root and regular files being replaced."""
-    for path in staging.rglob("*"):
-        if not path.is_file():
-            continue
+    """Carry over modes for matching directories and files."""
+    # Traverse before applying directory modes, and chmod children before their parents.
+    for path in sorted(staging.rglob("*"), key=lambda path: len(path.parts), reverse=True):
         previous = backup / path.relative_to(staging)
         try:
             mode = previous.lstat().st_mode
         except (FileNotFoundError, NotADirectoryError):
             continue
-        if stat.S_ISREG(mode):
+        if stat.S_IFMT(mode) == stat.S_IFMT(path.lstat().st_mode):
             path.chmod(stat.S_IMODE(mode))
     staging.chmod(stat.S_IMODE(backup.stat().st_mode))

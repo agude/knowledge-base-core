@@ -210,7 +210,7 @@ def test_extract_with_slugless_title_retargets_links_and_conflict_to_new_page(gi
     assert "[Section](team/details.md).[^section]" in index
     assert "[^section]: [Section](team/details.md)." in index
     question = (kb.content / QUESTION).read_text(encoding="utf-8")
-    assert f'target: "{DESTINATION}#title"' in question
+    assert f'target: "{DESTINATION}"' in question
     assert f"[Section](../../{DESTINATION})." in question
 
 
@@ -290,6 +290,12 @@ def test_merge_nests_sections_preserves_colliding_notes_and_commits_question_con
         '"source": "observations/archived/20260615T083000-9a8b7c6d.md"}\n',
     )
     question.write_text(question_text)
+    lead_question = "questions/open/lead-conflict.md"
+    _write(
+        kb,
+        lead_question,
+        question_text.replace(f'{SOURCE}#summary"', f'{SOURCE}"'),
+    )
     base = _start(kb, SOURCE, DESTINATION)
 
     _ok(kb, "edit", "merge", SOURCE, DESTINATION, "--under", "Summary")
@@ -309,6 +315,9 @@ def test_merge_nests_sections_preserves_colliding_notes_and_commits_question_con
     assert "[Page](team/details.md#operations) [Top](team/details.md#operations)" in index
     assert f'context: "{DESTINATION}"' in question.read_text()
     assert f'target: "{DESTINATION}#summary-1"' in question.read_text()
+    assert f'target: "{DESTINATION}#operations"' in (kb.content / lead_question).read_text(
+        encoding="utf-8"
+    )
     assert kb.git("rev-parse", "HEAD") == base
     assert "0 errors" in _ok(kb, "lint", DESTINATION, INDEX)
     _ok(kb, "curate", "finish")

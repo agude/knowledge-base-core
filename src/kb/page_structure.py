@@ -50,11 +50,12 @@ class Restructure:
     merged_lead: int | None = None
 
     def question_target_map(self) -> dict[str, dict[str, str]]:
-        """Map moved heading slugs to their new content-relative question targets."""
+        """Map moved page and heading targets to their new content-relative locators."""
         result: dict[str, dict[str, str]] = {}
         for old_path, fragments in self._retargeted_headings.items():
             for old_fragment, destination in fragments.items():
                 if old_fragment is None:
+                    result.setdefault(old_path, {})[""] = str(destination)
                     continue
                 fragment = destination.fragment
                 if fragment is None:
@@ -62,10 +63,10 @@ class Restructure:
                     document = model.parse(destination.path, layout.text())
                     if not document.h1_positions:
                         continue
-                    fragment = locators.heading_anchors(document).get(
-                        document.h1_positions[0], "title"
-                    )
-                result.setdefault(old_path, {})[old_fragment] = f"{destination.path}#{fragment}"
+                    fragment = locators.heading_anchors(document).get(document.h1_positions[0])
+                result.setdefault(old_path, {})[old_fragment] = str(
+                    locators.Locator(destination.path, fragment)
+                )
         return result
 
     def rewrite_question(

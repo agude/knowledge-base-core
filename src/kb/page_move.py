@@ -45,8 +45,16 @@ def rewrite_page(
     text = article.text
     if title is not None and (not moving or title != document.title):
         text, note = edit_title(text, document, title, keep_alias=moving)
-    heading_map = _changed_heading_anchors(document, model.parse(new, text))
-    if not moving and not heading_map:
+    revised = model.parse(new, text)
+    heading_map = _changed_heading_anchors(document, revised)
+    page_target_fragments = frozenset(
+        fragment
+        for fragment in locators.LEGACY_PAGE_TARGETS
+        if text != article.text
+        and locators.is_legacy_page_target(document, fragment)
+        and not locators.is_legacy_page_target(revised, fragment)
+    )
+    if not moving and not heading_map and not page_target_fragments:
         return articles.write(root, git_directory, article, text, who), note
 
     original = articles.page_path(root, old, who)
@@ -82,6 +90,7 @@ def rewrite_page(
             rewrite_links=True,
             rewrite_context=moving,
             heading_target_mappings=heading_map,
+            page_target_fragments=page_target_fragments,
         ),
     )
     return True, note
@@ -276,6 +285,7 @@ def question_edits(
     rewrite_context: bool = True,
     target_mappings: Mapping[str, Mapping[str, str]] | None = None,
     heading_target_mappings: Mapping[str, str | None] | None = None,
+    page_target_fragments: frozenset[str] = frozenset(),
     rewrite_body: Callable[[snapshot.Worktree, model.Document, str], str] | None = None,
 ) -> list[Edit]:
     """Update matching contexts, conflict targets, and Markdown body links."""
@@ -310,9 +320,9 @@ def question_edits(
                     fragment_key, fragments.get(locators.lower_heading(fragment_key))
                 )
             elif target_path == old:
-                new_fragment = heading_map.get(locators.lower_heading(fragment or ""), fragment)
-                if fragment is not None and new_fragment is None:
-                    new_fragment = "title"
+                new_fragment = None
+                if fragment is not None and fragment not in page_target_fragments:
+                    new_fragment = heading_map.get(locators.lower_heading(fragment), fragment)
                 if new != old or new_fragment != fragment:
                     mapped = str(locators.Locator(new, new_fragment))
             if mapped is not None and mapped != target_value:

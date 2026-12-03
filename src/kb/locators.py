@@ -20,6 +20,7 @@ from kb.model import Document, Section
 from kb.model import heading as parse_heading
 
 NUMBERED = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+LEGACY_PAGE_TARGETS = ("title", "top")
 
 _NON_SLUG = re.compile(r"[^A-Za-z0-9 _-]")
 _WHITESPACE = re.compile(r"[ \t\f\v]+")
@@ -109,11 +110,26 @@ def cited_disputed_lines(
 ) -> list[str]:
     """Render a line range with its cited notes and dispute notices under headings."""
     notices = _dispute_notices(document, disputes, indent=False)
+    page_notices: tuple[str, ...] = ()
+    page_line = None
+    if (start, end) == (document.body_start, document.top_end):
+        titles = list(disputes.get(document.path, ()))
+        for fragment in LEGACY_PAGE_TARGETS:
+            legacy_titles = disputes.get(f"{document.path}#{fragment}", ())
+            if legacy_titles and is_legacy_page_target(document, fragment):
+                titles.extend(legacy_titles)
+        if titles:
+            page_notices = tuple(f"Disputed: {title}" for title in titles)
+            page_line = page_notice_line(document)
 
     def render_line(source_line: int, line: str) -> tuple[str, ...]:
-        return (line, *notices.get(source_line, ()))
+        heading_notices = notices.get(source_line, ())
+        if source_line + 1 == page_line:
+            return (line, *heading_notices, *page_notices)
+        return (line, *heading_notices)
 
-    return list(document.cited_lines(None, start=start, end=end, line_renderer=render_line))
+    lines = list(document.cited_lines(None, start=start, end=end, line_renderer=render_line))
+    return [*page_notices, *lines] if page_line == start else lines
 
 
 def annotate_disputes(
@@ -157,6 +173,21 @@ def heading_anchor(document: Document, fragment: str) -> str | None:
     if selection is None or selection.section is None:
         return None
     return anchors.get(selection.section.start)
+
+
+def is_legacy_page_target(document: Document, fragment: str) -> bool:
+    """Recognize old page conflict fragments when no heading owns that slug."""
+    return fragment in LEGACY_PAGE_TARGETS and fragment not in heading_anchors(document).values()
+
+
+def page_notice_line(document: Document) -> int:
+    """The insertion point after a leading H1 or at the start of the body."""
+    for line in range(document.body_start, len(document.lines)):
+        if document.lines[line].strip():
+            if line in document.h1_positions:
+                return line + 1
+            break
+    return document.body_start
 
 
 def heading_anchors(document: Document) -> dict[int, str]:

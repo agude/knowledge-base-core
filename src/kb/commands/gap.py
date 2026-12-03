@@ -33,7 +33,7 @@ OPEN_QUESTIONS = "questions/open"
 SPEC = Spec(
     usage=(
         "gap --title TITLE --body TEXT --context PATH "
-        "[--kind gap|conflict] [--target ARTICLE#SLUG --claim TEXT=SOURCE ...]"
+        "[--kind gap|conflict] [--target ARTICLE[#SLUG] --claim TEXT=SOURCE ...]"
     ),
     summary=(
         "Record one attributed question in questions/open/ and commit it. Context paths must "

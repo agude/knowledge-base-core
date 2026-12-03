@@ -21,7 +21,7 @@ from . import git_fakes
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "content"
 USAGE = (
     "Usage: kb gap --title TITLE --body TEXT --context PATH "
-    "[--kind gap|conflict] [--target ARTICLE#SLUG --claim TEXT=SOURCE ...]\n"
+    "[--kind gap|conflict] [--target ARTICLE[#SLUG] --claim TEXT=SOURCE ...]\n"
 )
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -404,6 +404,13 @@ def test_conflict_claims_split_at_the_last_equals_and_numbered_targets_store_slu
 @pytest.mark.parametrize(
     ("target", "first_claim", "expected_target", "expected_source"),
     [
+        pytest.param(
+            "infra/nas.md",
+            "First=sources/vendor-guide.md#1",
+            "knowledge/infra/nas.md",
+            "sources/vendor-guide.md#1",
+            id="page-title-target",
+        ),
         pytest.param(
             "infra/nas.md#restart-order",
             "First=sources/vendor-guide.md#1",

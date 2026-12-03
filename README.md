@@ -42,7 +42,7 @@ kb resolve QUESTION [--applied TEXT | --answer TEXT --obsolete | --obsolete]  # 
 kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
 kb gap --title TITLE --body TEXT --context PATH \
-  [--kind conflict --target ARTICLE#SLUG --claim TEXT=SOURCE ...]
+  [--kind conflict --target ARTICLE[#SLUG] --claim TEXT=SOURCE ...]
 kb propose --title TITLE --target PATH --body TEXT
 kb sync [--status | --no-push | --dry-run]  # harvest transcripts and sync content
 kb --help             # every command
@@ -102,10 +102,9 @@ section matches, because the evidence list already holds the sessions.
 `--no-sessions` omits the block. Curated sections are the same with or without
 it.
 
-Open conflict questions target a heading slug in a knowledge article. `kb read`
-and `kb recall` show `Disputed: TITLE` beneath each targeted heading while the
-question remains open. Keep the article's current best value in its prose; the
-marker identifies the section with competing claims.
+Open conflict questions target a page title or heading in a knowledge article.
+`kb read` and `kb recall` show `Disputed: TITLE` with the targeted text while
+the question remains open. Keep the article's current best value in its prose.
 
 `--in PATH` scopes curated files and observations by their content paths. If
 the scope is under `knowledge/` or `sources/`, questions are selected by
@@ -227,13 +226,14 @@ Markdown file. The `knowledge/` and `sources/` area roots are valid even when
 empty. Paths use `/` separators, and the writer rejects blank, absolute or
 drive-letter, traversal, fragmented, or control-character contexts.
 
-Use `--kind conflict` with `--target ARTICLE#SLUG` and at least two repeated
-`--claim TEXT=SOURCE` options to record competing claims. A target can use a
-heading slug or a numbered section locator such as `#1.1`; `kb gap` stores the
-resolved heading slug. The target must be in the staged snapshot and name a
-heading in a Markdown article under `knowledge/`. Claim sources can name a
-Markdown record under `sources/`, an archived observation path, or `Alex,
-YYYY-MM-DD`. An archived path also resolves through a matching pending
+Use `--kind conflict` with `--target ARTICLE[#SLUG]` and at least two
+`--claim TEXT=SOURCE` options to record competing claims. Use the article path
+alone for a page-title conflict, for example `knowledge/infra/backups.md`.
+Append a heading slug or a numbered section locator such as `#1.1` for a
+heading conflict. `kb gap` stores the resolved heading slug. The target must
+name a Markdown article under `knowledge/` in the staged snapshot. Claim
+sources can name a Markdown record under `sources/`, an archived observation
+path, or `Alex, YYYY-MM-DD`. An archived path also resolves through a matching pending
 observation. Optional fragments must resolve within source records and
 observations. Target and claim source paths normalize `.` and `..` within their
 area; a path that climbs above its area is refused with a field-specific error.
@@ -1233,9 +1233,10 @@ The root `index.md` links to area indexes. Each directory containing pages gets
 an index; when a real `index.md` already exists, the generated index uses
 `index.generated.md`, with a numbered suffix if that name is taken. Open
 conflicts get warning callouts after resolvable target headings and are all
-listed in `disputed.md`, including conflicts with stale targets. A page-only
-target, `#top`, or `#title` places its callout at the page top: after the H1
-when the H1 is the first nonblank body line, and at the body start otherwise.
+listed in `disputed.md`, including conflicts with stale targets. A bare article
+path places the callout after a leading H1 or at the start of the body. Legacy
+`#top` and `#title` targets also use that placement when no heading owns the
+slug.
 Malformed conflict questions, including those with unclosed front matter, are
 listed in `disputed.md` with their parse errors, reported on stderr, and do
 not stop the export. Gap questions are omitted.
@@ -1255,9 +1256,10 @@ is the bare repository's `HEAD`.
 Output Markdown uses UTF-8 and LF line endings. Every export writes its
 inventory to `DIR/.kb-export`, including the SHA-256 hash of each file.
 `--force` replaces a non-empty `DIR` only when its contents match the
-inventory. The command reports up to ten unexpected, missing, or changed
-paths. For an export with an older marker that lacks an inventory, remove
-`DIR` by hand once before exporting again.
+inventory. It preserves the modes of files and directories at matching paths.
+New paths use the default modes. The command reports up to ten unexpected,
+missing, or changed paths. For an export with an older marker that lacks an
+inventory, remove `DIR` by hand once before exporting again.
 The command refuses a `DIR` that is itself a symlink. Export refuses `DIR`
 when it equals home or is an ancestor of home, including `/`; a `DIR` inside
 home is allowed. It refuses `DIR` when it equals, is inside, or contains

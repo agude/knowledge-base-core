@@ -292,7 +292,7 @@ def test_proposal_lint_refuses_targets_in_content_areas(tmp_path: Path) -> None:
     [
         pytest.param("knowledge/missing.md#status", id="missing-article"),
         pytest.param("sources/evidence.md#evidence", id="wrong-area"),
-        pytest.param("knowledge/home/x.md", id="missing-fragment"),
+        pytest.param("knowledge/home/x.md#", id="empty-fragment"),
     ],
 )
 def test_conflict_target_paths_and_fragments_must_resolve(tmp_path: Path, target: str) -> None:

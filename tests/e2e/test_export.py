@@ -298,15 +298,22 @@ def test_export_is_repeatable_and_force_removes_only_exported_files(tmp_path: Pa
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
-def test_force_preserves_output_root_and_existing_file_modes(tmp_path: Path, kb: Kb) -> None:
+def test_force_preserves_existing_modes_and_uses_defaults_for_new_paths(
+    tmp_path: Path, kb: Kb
+) -> None:
     _, bare, archive = make_export_repository(tmp_path)
     output = tmp_path / "site"
     args = (str(output), "--git-dir", str(bare), "--root", str(archive))
     first = kb("export", *args)
     assert first.returncode == 0, first.stderr
-    output.chmod(0o700)
-    index = output / "index.md"
-    index.chmod(0o600)
+    output.chmod(0o750)
+    area = output / "knowledge" / "area"
+    area.chmod(0o700)
+    page = area / "page.md"
+    page.chmod(0o600)
+    new_area = archive / "knowledge" / "new-area"
+    new_area.mkdir()
+    (new_area / "new.md").write_text("# New page\n", encoding="utf-8")
 
     previous_umask = os.umask(0o022)
     try:
@@ -315,8 +322,12 @@ def test_force_preserves_output_root_and_existing_file_modes(tmp_path: Path, kb:
         os.umask(previous_umask)
 
     assert replaced.returncode == 0, replaced.stderr
-    assert stat.S_IMODE(output.stat().st_mode) == 0o700
-    assert stat.S_IMODE(index.stat().st_mode) == 0o600
+    assert stat.S_IMODE(output.stat().st_mode) == 0o750
+    assert stat.S_IMODE(area.stat().st_mode) == 0o700
+    assert stat.S_IMODE(page.stat().st_mode) == 0o600
+    exported_area = output / "knowledge" / "new-area"
+    assert stat.S_IMODE(exported_area.stat().st_mode) == 0o755
+    assert stat.S_IMODE((exported_area / "new.md").stat().st_mode) == 0o644
 
 
 @pytest.mark.skipif(

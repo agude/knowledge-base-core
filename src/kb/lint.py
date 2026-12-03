@@ -334,9 +334,11 @@ def _conflict_target_findings(
         ]
     assert result.document is not None
     locator = locators.parse_locator(value)
-    if locator.fragment == "title" and result.document.title is not None:
+    if locator.fragment is None or locators.is_legacy_page_target(
+        result.document, locator.fragment
+    ):
         return []
-    if locators.heading_anchor(result.document, locator.fragment or "") == locator.fragment:
+    if locators.heading_anchor(result.document, locator.fragment) == locator.fragment:
         return []
     return [
         Finding(
@@ -443,9 +445,9 @@ def _question_target_document(
     """Read an existing knowledge article named by a conflict target."""
     locator = locators.parse_locator(value)
     path = locator.path
-    if not path.startswith("knowledge/") or not path.endswith(".md") or locator.fragment is None:
+    if not path.startswith("knowledge/") or not path.endswith(".md"):
         return QuestionReference(
-            None, path or None, "must name a knowledge article with a heading slug"
+            None, path or None, "must name a Markdown article under knowledge/"
         )
     try:
         resolved = content.resolve(path)
