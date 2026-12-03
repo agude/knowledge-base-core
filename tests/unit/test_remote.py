@@ -145,7 +145,8 @@ def test_rebase_conflict_is_aborted_and_keeps_the_local_commit(
     result = _synchronize(local, push=True)
     checked = git(origin, "rev-parse", "refs/heads/main").strip()
     assert result == remote.Result(
-        errors=(f"sync: rebase onto {checked} failed; local commits kept",)
+        errors=(f"sync: rebase onto {checked} failed; local commits kept",),
+        rebase_aborted=True,
     )
     assert local_head(local) == kept
     assert not (local / ".git" / "rebase-merge").exists()
@@ -170,7 +171,7 @@ def test_failed_rebase_with_successful_abort_does_not_continue_integration(
 
     result = remote.integrate(local, remote.RemoteStatus("main", ahead=1, behind=1), push=True)
 
-    assert result == remote.Result(errors=(CONFLICT,))
+    assert result == remote.Result(errors=(CONFLICT,), rebase_aborted=True)
     assert calls == [
         ("-c", "rebase.autoStash=false", "rebase", "origin/main"),
         ("-c", "rebase.autoStash=false", "rebase", "--abort"),

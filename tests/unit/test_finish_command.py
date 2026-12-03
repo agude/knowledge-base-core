@@ -640,8 +640,11 @@ def test_publication_reports_each_remote_failure_and_keeps_the_commit(
     run = _settled(root, capsys)
     outcomes = [
         (
-            remote.Result(errors=("sync: rebase onto origin/main failed; local commits kept",)),
-            f"Resolve the conflict, then run: kb curate finish {run}",
+            remote.Result(
+                errors=("sync: rebase onto origin/main failed; local commits kept",),
+                rebase_aborted=True,
+            ),
+            f"Resolve the conflict by hand, then run: kb curate finish {run}",
         ),
         (
             remote.Result(errors=("sync: push origin/main failed: refused",)),
@@ -724,10 +727,12 @@ def test_usage_wait_and_wrapped_failures_are_reported(
 
     assert (
         _run(capsys, "curate", "finish", run, run)[2]
-        == "Usage: kb curate finish [RUN] [--no-push]\n"
+        == "Usage: kb curate finish [RUN] [--no-push | --reviewed SHA]\n"
     )
     code, out, _ = _run(capsys, "curate", "finish", "--help")
-    assert code == 0 and out.startswith("Usage: kb curate finish [RUN] [--no-push]\n")
+    assert code == 0 and out.startswith(
+        "Usage: kb curate finish [RUN] [--no-push | --reviewed SHA]\n"
+    )
     monkeypatch.setenv("KB_LOCK_WAIT", "soon")
     assert _run(capsys, "curate", "finish", run)[2].startswith("Usage: kb curate finish")
     monkeypatch.delenv("KB_LOCK_WAIT")
@@ -1007,8 +1012,8 @@ def _commit_page(root: Path, path: str, body: str, subject: str) -> str:
 
 @pytest.mark.parametrize(
     ("command", "commit_second"),
-    [("finish", False), ("finish", True), ("rebase", False)],
-    ids=["finish-open", "finish-committed", "rebase"],
+    [("finish", False), ("finish", True), ("reviewed", False)],
+    ids=["finish-open", "finish-committed", "finish-reviewed"],
 )
 def test_publication_checks_only_the_named_batch(
     make_content: Callable[..., Path],
@@ -1032,12 +1037,8 @@ def test_publication_checks_only_the_named_batch(
     _commit_page(writer, first_page, hand_edit, "Edit first page title")
     git(writer, "push", "-q", "origin", "main")
 
-    if command == "rebase":
-        code, output, error = _run(capsys, "rebase", second, base)
-        assert code == 0, error
-        assert f"Batch base: {base}" in output
-        assert _refs(root, second) == {"base": base}
-    code, output, error = _run(capsys, "finish", second)
+    options = ("--reviewed", base) if command == "reviewed" else ()
+    code, output, error = _run(capsys, "finish", second, *options)
 
     assert code == 0, error
     assert "Published: origin/main" in output
@@ -1050,24 +1051,23 @@ def test_publication_checks_only_the_named_batch(
 
 
 @pytest.mark.parametrize("hook_commit", [False, True], ids=["plain", "hook-commit"])
-def test_push_rejection_keeps_checked_rebase_and_hook_commit(
+def test_reviewed_push_rejection_keeps_rebased_commits_without_recording_review(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],
     hook_commit: bool,
 ) -> None:
     root = make_content()
     writer = _writer(root)
+    base = git(root, "rev-parse", "HEAD").strip()
     run = _start_page(root, capsys, "knowledge/workflow.md")
     code, _, error = _run(capsys, "finish", run, "--no-push")
     assert code == 0, error
-    upstream = _commit_page(writer, "knowledge/upstream.md", ARTICLE, "Upstream hand edit")
+    hand_edit = ARTICLE.replace("title: Workflow", "title: Workflow notes")
+    upstream = _commit_page(writer, "knowledge/workflow.md", hand_edit, "Upstream hand edit")
     git(writer, "push", "-q", "origin", "main")
     hooks = root / ".git/hooks"
     reject = hooks / "pre-push"
-    reject.write_text(
-        '#!/bin/sh\ngit rev-parse "refs/kb/curate/' + run + '/base" > .git/push-base\nexit 1\n',
-        encoding="utf-8",
-    )
+    reject.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     reject.chmod(0o755)
     if hook_commit:
         hook = hooks / "post-rewrite"
@@ -1077,38 +1077,74 @@ def test_push_rejection_keeps_checked_rebase_and_hook_commit(
         )
         hook.chmod(0o755)
 
-    code, _, error = _run(capsys, "finish", run)
+    code, _, error = _run(capsys, "finish", run, "--reviewed", upstream)
 
     assert code == 1
     assert "push origin/main failed" in error
-    assert _refs(root, run) == {"base": upstream}
-    assert (root / ".git/push-base").read_text().strip() == upstream
+    assert f"kb curate finish {run} --reviewed {upstream}" in error
+    assert _refs(root, run) == {"base": base}
+    manifest = root / "observations/batches" / f"{run}.json"
+    assert curation.load_batch(manifest.read_text(encoding="utf-8")).base_commit == base
+    code, _, error = _run(capsys, "finish", run)
+    assert code == 1
+    assert "overlap" in error
     git(root, "merge-base", "--is-ancestor", upstream, "HEAD")
     saved_head = git(root, "rev-parse", "HEAD").strip()
     if hook_commit:
         assert git(root, "log", "-1", "--format=%s").strip() == "Hook commit"
     reject.unlink()
 
-    code, _, error = _run(capsys, "finish", run)
+    code, _, error = _run(capsys, "finish", run, "--reviewed", upstream)
 
     assert code == 0, error
     assert git(root, "rev-parse", "origin/main").strip() == saved_head
     assert _refs(root, run) == {}
 
 
-def test_rebase_without_origin_releases_review_refs(
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("missing-value", "Option --reviewed requires an argument"),
+        ("not-a-sha", "Usage: kb curate finish"),
+        ("no-push", "Usage: kb curate finish"),
+        ("no-origin", "--reviewed requires a fetched origin branch"),
+        ("fetch-failed", "cannot verify --reviewed"),
+        ("local-commit", "is not an ancestor of"),
+        ("unknown-commit", "is not an ancestor of"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else None,
+)
+def test_reviewed_finish_refuses_unverifiable_shas(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],
+    case: str,
+    expected: str,
 ) -> None:
-    root = make_content(origin=False)
-    run = _start_page(root, capsys, "knowledge/workflow.md")
+    root = make_content(origin=case != "no-origin")
     base = git(root, "rev-parse", "HEAD").strip()
-    assert _refs(root, run) == {"base": base}
+    if case == "local-commit":
+        git(root, "commit", "-q", "--allow-empty", "-m", "Local only")
+    elif case == "fetch-failed":
+        git(root, "remote", "set-url", "origin", str(root.parent / "missing.git"))
+    run = _start_page(root, capsys, "knowledge/workflow.md")
+    head = git(root, "rev-parse", "HEAD").strip()
+    options = {
+        "missing-value": (),
+        "not-a-sha": ("HEAD",),
+        "no-push": (base, "--no-push"),
+        "local-commit": (head,),
+        "unknown-commit": ("0" * 40,),
+    }.get(case, (base,))
 
-    code, _, error = _run(capsys, "rebase", run, base)
+    code, _, error = _run(capsys, "finish", run, "--reviewed", *options)
 
-    assert code == 0, error
-    assert _refs(root, run) == {}
-    code, output, error = _run(capsys, "finish", run)
-    assert code == 0, error
-    assert "Already published" in output
+    assert code == 1
+    assert expected in error
+    assert git(root, "rev-parse", "HEAD").strip() == head
+
+
+def test_curate_rebase_command_was_removed(capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, error = _run(capsys, "rebase")
+    assert code == 1
+    assert error.startswith("Usage: kb curate {")
+    assert "rebase" not in error

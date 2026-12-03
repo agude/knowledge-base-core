@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from kb import curate_conflicts, publish
-from kb.errors import KbError
 
 
 @pytest.mark.parametrize(
@@ -100,23 +99,3 @@ def test_empty_batch_pages_return_before_git_diffs(monkeypatch: pytest.MonkeyPat
     )
 
     curate_conflicts.refuse_overlaps(Path("unused"), None, (), run_id="20261028T120000-a1b2c3d4")
-
-
-def test_local_overlap_recovery_command_names_the_current_head(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    base = "b" * 40
-    head = "a" * 40
-    monkeypatch.setattr(curate_conflicts, "_require_commit", lambda *_args: None)
-    monkeypatch.setattr(curate_conflicts, "git_output", lambda *_args, **_kwargs: head)
-    monkeypatch.setattr(curate_conflicts, "is_ancestor", lambda *_args: False)
-
-    with pytest.raises(KbError) as raised:
-        curate_conflicts.refuse_overlaps(
-            Path("unused"),
-            base,
-            (publish.Change("M", "knowledge/page.md"),),
-            run_id="20261028T120000-a1b2c3d4",
-        )
-
-    assert f"kb curate rebase 20261028T120000-a1b2c3d4 {head}" in str(raised.value)

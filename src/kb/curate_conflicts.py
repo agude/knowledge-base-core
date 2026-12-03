@@ -36,44 +36,24 @@ def refuse_overlaps(
     upstream_sha: str | None = None,
     upstream_name: str | None = None,
     check_local: bool = True,
-    creation_base: str | None = None,
 ) -> None:
     """Raise with changed pages and commits when a rebase would cross a batch page."""
     batch_pages = _page_paths(batch_changes)
     if not batch_pages:
         return
     if base_commit is None:
-        reviewed = (
-            upstream_sha
-            or git_output(root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD").strip()
-        )
         raise KbError(
-            f"curate: batch has no base_commit; cannot check for overlapping changes; "
-            f"review the batch pages, then recover with: kb curate rebase {run_id} {reviewed}"
+            "curate: batch has no base_commit; cannot check for overlapping changes. "
+            + _review_hint(run_id, upstream_sha)
         )
     _require_commit(root, base_commit)
     head = git_output(root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD").strip()
-    if check_local and not is_ancestor(root, base_commit, head):
-        raise KbError(
-            f"curate: base_commit {base_commit} is not an ancestor of HEAD; "
-            f"cannot check local changes; recover with: kb curate rebase {run_id} {head}"
-        )
 
+    # Compare trees even if a prior rebase replayed the commit that started the batch.
     local_ranges = (
         _ranges(root, base_commit, head, batch_commit, side="before") if check_local else []
     )
     local_changes = [change for revision in local_ranges for change in _changes(root, *revision)]
-    if (
-        local_changes
-        and creation_base is not None
-        and creation_base != base_commit
-        and git.commit_exists(root, creation_base)
-    ):
-        # Rebasing also replays local commits that were already in the batch's starting tree.
-        since_creation = _page_paths(_changes(root, creation_base, local_ranges[-1][1]))
-        local_changes = [
-            change for change in local_changes if _page_paths((change,)) & since_creation
-        ]
     remote_changes: list[publish.Change] = []
     remote_ranges: list[tuple[str, str]] = []
     if upstream_sha is not None:
@@ -108,8 +88,7 @@ def refuse_overlaps(
                 remote_ranges,
                 run_id,
                 head,
-                batch_commit,
-                upstream_sha if remote_changes else None,
+                upstream_sha,
                 upstream_name,
             )
         )
@@ -140,11 +119,6 @@ def _ranges(
             raise KbError(f"curate: batch commit {batch_commit} is not an ancestor of HEAD")
         if is_ancestor(root, parent, base):
             return []
-        if not is_ancestor(root, base, parent):
-            raise KbError(
-                f"curate: base_commit {base} is not an ancestor of the batch commit parent; "
-                "cannot check local changes"
-            )
         return [(base, parent)]
 
     if is_ancestor(root, batch_commit, endpoint):
@@ -275,7 +249,6 @@ def _format_conflicts(
     remote_ranges: Sequence[tuple[str, str]],
     run_id: str,
     head_sha: str,
-    batch_commit: str | None,
     upstream_sha: str | None,
     upstream_name: str | None,
 ) -> str:
@@ -283,12 +256,6 @@ def _format_conflicts(
     if upstream_sha is not None:
         label = upstream_name or "upstream"
         lines.append(f"  checked {label}: {upstream_sha}")
-    if any(conflict.remote for conflict in conflicts.values()):
-        review_sha = upstream_sha or head_sha
-    elif batch_commit is not None:
-        review_sha = commit_parent(root, batch_commit)
-    else:
-        review_sha = head_sha
     for path, conflict in sorted(conflicts.items()):
         lines.append(f"  {path}")
         path_argument = shlex.quote(path)
@@ -309,11 +276,17 @@ def _format_conflicts(
             )
             remote_base = remote_ranges[0][0] if remote_ranges else base
             lines.append(f"    see: git diff {remote_base}..{upstream_sha} -- {path_argument}")
-    lines.append(
-        "Review these upstream edits, reconcile the batch pages, then run: "
-        f"kb curate rebase {run_id} {review_sha}"
-    )
+    lines.append(_review_hint(run_id, upstream_sha))
     return "\n".join(lines)
+
+
+def _review_hint(run_id: str, upstream_sha: str | None) -> str:
+    if upstream_sha is None:
+        return "Review the batch pages and reconcile the local edits before finishing."
+    return (
+        "Review the edits and reconcile the batch pages, then run: "
+        f"kb curate finish {run_id} --reviewed {upstream_sha}"
+    )
 
 
 def _commits_for_path(root: Path, revisions: Sequence[tuple[str, str]], path: str) -> list[Commit]:

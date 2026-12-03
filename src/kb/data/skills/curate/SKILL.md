@@ -228,19 +228,23 @@ hand edit and record a conflict question for the affected page and heading; see
 the `knowledge-base` skill.
 
 When a batch and a hand edit change the same page, `kb curate finish` refuses
-and prints the commit SHA and a `git diff` command. Review the exact commit and
-page it names with `git diff BASE..SHA -- PAGE`. Keep the hand edit
-authoritative. For an open batch, reconcile the page in the worktree. If the
-batch is committed, make the reconciliation a normal commit on top of it.
-Then run the exact `kb curate rebase RUN SHA` command printed by `finish`.
+and prints `git diff` commands. Review the pages and commits it names with
+`git diff BASE..SHA -- PAGE`. Keep the hand edit authoritative. For an open
+batch, reconcile the page in the worktree. For a committed batch, make the
+reconciliation a normal commit on top of it. When finish fetched upstream,
+run the exact
+`kb curate finish RUN --reviewed SHA` command printed by `finish`. Use the
+full SHA of the reviewed upstream commit. Finish fetches again, checks for
+overlaps only in upstream changes after that SHA, and rebases onto the fetched
+tip before pushing. The fetched tip must contain the reviewed commit.
 
 If history on origin was rewritten, stop and ask the user.
 
-If Git stops during the rebase, resolve the conflicts, stage the files, and
-run `git rebase --continue`. Rerun the same `kb curate rebase RUN SHA` command
-to record the reviewed base, then finish the batch. Resolving conflict
-markers during a stopped rebase is the only time to edit article files by
-hand.
+If Git stops on a conflict, finish aborts the rebase and keeps the local
+commits. To resolve it by hand, run `git rebase TIP` with the fetched tip
+named in the failure, resolve the conflicts, stage the files, and run
+`git rebase --continue`. Then rerun `kb curate finish RUN --reviewed SHA`.
+Reuse the flag if a push fails after the rebase.
 
 If `git rebase --skip` dropped a batch commit, `kb curate abandon RUN` clears
 the batch's refs. It refuses while a rebase is in progress or while any

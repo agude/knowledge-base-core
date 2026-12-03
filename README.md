@@ -38,7 +38,7 @@ kb mv OLD NEW [--title NEW_TITLE]
 kb rm PATH
 kb resolve QUESTION [--answer TEXT --destination LOCATOR | --answer TEXT --obsolete]
 kb resolve QUESTION [--applied TEXT | --answer TEXT --obsolete | --obsolete]  # for proposals
-kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,rebase,triage} ...
+kb curate {start,status,next,complete,amend,defer,drop,abandon,finish,triage} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
 kb gap --title TITLE --body TEXT --context PATH \
   [--kind conflict --target ARTICLE[#SLUG] --claim TEXT=SOURCE ...]
@@ -769,8 +769,7 @@ kb curate complete RUN FILENAME --disposition ephemeral --reason TEXT
 kb curate defer RUN FILENAME --reason TEXT
 kb curate drop RUN FILENAME --reason TEXT
 kb curate abandon RUN
-kb curate finish [RUN] [--no-push]
-kb curate rebase RUN SHA
+kb curate finish [RUN] [--no-push | --reviewed SHA]
 kb curate triage [--dry-run]
 ```
 
@@ -848,8 +847,7 @@ schema version 4. Only versions 2, 3, and 4 are readable. Finish version 1
 batches with kb 0.4.2 or earlier before upgrading.
 
 Each clone keeps the batch base in `refs/kb/curate/RUN/base`. Start records the
-manifest's `base_commit` there. A reviewed rebase updates the ref without
-changing the manifest.
+manifest's `base_commit` there for batch cleanup.
 
 The RUN below came from an isolated fixture repository. A real run prints its
 own RUN; use that value for every later command.
@@ -962,45 +960,42 @@ files or staging. A retry after the publication commit already exists publishes 
 commit instead of creating another.
 
 Finish stages exactly the publication set, checks the staged paths against it,
-and commits once. Before the commit, it compares changed `knowledge/` pages
-with pages changed by local commits since the reviewed base and by commits from
-the fetched `origin/BRANCH`. The reviewed base is
-`refs/kb/curate/RUN/base` when it is an ancestor of HEAD. Otherwise finish
-uses the manifest's `base_commit`. Git rename detection checks both old and
-new paths. Finish lists each overlapping page, the full local review SHA or
-upstream commit SHA, the commit subject, and a `git diff`
-command. For an open batch, a local overlap names `HEAD`; for a committed batch,
-it names the batch commit's parent. A missing `base_commit` stops the check.
-Non-overlapping changes still rebase and publish after these checks.
+and commits once. Before the commit, it checks the batch's changed
+`knowledge/` pages against local commits and the fetched `origin/BRANCH`,
+using the manifest's `base_commit`. Git rename detection checks both old and
+new paths. Finish lists overlapping pages, commit subjects, and `git diff`
+commands. A missing `base_commit` stops the default check.
 
-If `finish` reports an overlap, review every listed change against the exact
-commit it names:
+If `finish` reports an overlap, review every listed change using the printed
+diff commands.
 
 ```sh
 git diff BASE..SHA -- PAGE
 ```
 
 Keep the hand edit authoritative. For an open batch, reconcile the page in the
-worktree. If the batch is already committed, make the reconciliation a normal
-commit on top of the batch. Then run the exact command printed by `finish`:
+worktree. For a committed batch, make the reconciliation a normal commit on top
+of the batch. When finish fetched upstream, run the exact command it prints.
 
 ```sh
-kb curate rebase RUN SHA
+kb curate finish RUN --reviewed SHA
 ```
 
-`kb curate rebase RUN SHA` fetches origin and checks for new overlapping
-changes after `SHA`. It uses the validation and message from `finish --no-push`
-to commit an open batch, then rebases onto `SHA` with Git.
+Use the full SHA of the reviewed upstream commit. Finish fetches again and
+requires the reviewed commit to be an ancestor of the fetched tip (or the tip
+itself). It checks for overlaps only in upstream changes after `SHA`. Once the
+check passes, finish rebases onto the fetched tip and publishes.
 
-If Git stops with conflicts, resolve them in the affected files. Stage the
-files and run `git rebase --continue`. Rerun the same `kb curate rebase RUN SHA`
-command to record the reviewed base, then run `kb curate finish RUN`. A
-rejected push leaves the rebased commits and base ref in place for the next
-finish. A successful finish releases the batch's base ref.
+If Git stops on a conflict, finish aborts the rebase and keeps the local
+commits. To resolve it by hand, run `git rebase TIP` with the fetched tip
+named in the failure, resolve the conflicts, stage the files, and run
+`git rebase --continue`. Then rerun `kb curate finish RUN --reviewed SHA`.
+Reuse the flag if a push fails after the rebase.
 
 `--no-push` checks local commits without fetching. With origin configured,
-it leaves the batch committed locally. A failed fetch also leaves a local
-batch commit after checking local changes. When connectivity returns, repeat
+it leaves the batch committed locally. A failed fetch during plain `finish`
+also leaves a local batch commit after checking local changes. When
+connectivity returns, repeat
 `kb curate finish RUN` to check that batch for upstream page overlaps before
 rebasing. A regular `kb sync` or a synchronizing `kb curate start` rebases and
 pushes the batch commit along with other local commits. Without origin,
@@ -1021,13 +1016,11 @@ preserves its files and index and directs you to inspect Git status and HEAD
 before retrying. Finish fetches and checks upstream before making the batch
 commit, then rebases onto that exact checked commit and pushes. If origin moves
 after the check, the push is rejected and `finish` directs the curator to run it
-again. A failed fetch checks
-local commits, creates the local batch commit, and exits 1 without rebasing;
-repeat `kb curate finish RUN` to check upstream before publication. An overlap
+again. An overlap
 refuses before a new commit or rebase. A rebase conflict or a failed push exits
-1 with `Committed locally; not published`. Resolve the cause, then repeat
-`kb curate finish RUN`; it checks again and resumes the existing commit without
-making another curation commit. `--no-push` stops after the commit. With
+1 with `Committed locally; not published`. Resolve the cause, then rerun
+the printed finish command. It checks again and resumes the existing commit.
+`--no-push` stops after the commit. With
 origin configured, success prints the commit hash and `Published: origin/BRANCH`.
 Without origin, `finish --no-push` prints `Published locally; no origin
 configured`. A repeated finish after publication prints `Already published`.

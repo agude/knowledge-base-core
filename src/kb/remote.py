@@ -5,7 +5,6 @@ commits. Each function reports what it did; a failure names the Git step that
 stopped it.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +37,7 @@ class Result:
     pushed: int = 0
     already_in_sync: bool = False
     errors: tuple[str, ...] = ()
+    rebase_aborted: bool = False
 
 
 def dirty_paths(root: Path) -> tuple[str, ...]:
@@ -87,14 +87,12 @@ def integrate(
     remote: RemoteStatus,
     *,
     push: bool,
-    after_rebase: Callable[[str], None] | None = None,
     require_unchanged: bool = False,
 ) -> Result:
     """Rebase onto origin's branch when behind, then push local commits when ahead.
 
     The caller has checked that the worktree is clean. A rebase conflict is aborted, and
-    no push follows it. The caller can record the integrated target before a push and
-    require origin to still point to the checked commit.
+    no push follows it. The caller can require origin to still point to the checked commit.
     """
     target = remote.upstream_commit or f"origin/{remote.branch}"
     if remote.ahead == 0 and remote.behind == 0:
@@ -112,10 +110,11 @@ def integrate(
                         f"sync: rebase --abort failed: {detail}; inspect git status and recover manually before continuing",
                     )
                 )
-            return Result(errors=(f"sync: rebase onto {target} failed; local commits kept",))
+            return Result(
+                errors=(f"sync: rebase onto {target} failed; local commits kept",),
+                rebase_aborted=True,
+            )
         pulled = remote.behind
-        if after_rebase is not None:
-            after_rebase(target)
     if not (remote.ahead and push):
         return Result(pulled=pulled)
     if require_unchanged:

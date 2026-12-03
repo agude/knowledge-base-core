@@ -305,7 +305,7 @@ def test_each_skill_has_named_front_matter_and_stays_under_500_lines(name: str) 
         r"(?m)^\s*sources\s*:",
         r"(?i)kb-section",
         r"(?i)\bgit\s+stash\b",
-        r"(?i)\bkb\s+curate\s+rebase\s+RUN\b(?!\s+(?:SHA|PARENT)\b)",
+        r"(?i)\bkb\s+curate\s+rebase\b",
         r"(?i)\bfreshness\s+labels?\b",
     ],
     ids=(
@@ -315,7 +315,7 @@ def test_each_skill_has_named_front_matter_and_stays_under_500_lines(name: str) 
         "sources-front-matter",
         "section-markers",
         "git-stash",
-        "rebase-needs-sha",
+        "retired-rebase-command",
         "freshness-labels",
     ),
 )
@@ -411,7 +411,7 @@ def test_each_wiki_rule_has_one_skill_owner(owner: str, key_phrase: str) -> None
         ("curate", "kb curate drop RUN FILENAME --reason TEXT"),
         ("curate", "kb curate abandon RUN"),
         ("curate", "kb curate finish RUN"),
-        ("curate", "kb curate rebase RUN SHA"),
+        ("curate", "kb curate finish RUN --reviewed SHA"),
         ("curate", "kb curate triage"),
         ("curate", 'kb edit meta ARTICLE title "New title"'),
         ("curate", "kb edit meta ARTICLE aliases --add ALIAS"),
@@ -475,9 +475,9 @@ def test_hand_edit_recovery_matches_readme_flow() -> None:
         "git diff BASE..SHA -- PAGE",
         "Keep the hand edit authoritative.",
         "reconcile the page in the worktree",
-        "kb curate rebase RUN SHA",
+        "kb curate finish RUN --reviewed SHA",
         "run `git rebase --continue`",
-        "to record the reviewed base, then",
+        "finish aborts the rebase and keeps the local commits",
     ):
         assert phrase in skill
         assert phrase in readme
