@@ -1131,34 +1131,11 @@ def _publish(
         sys.stdout.write(f"Already published: {commit}\n")
         return 0
 
-    result = remote.integrate(root, remote_status, push=False, require_unchanged=True)
+    result = remote.integrate(root, remote_status, push=True, require_unchanged=True)
     if result.pulled:
         commit = _git_output(
             root, "rev-parse", "--verify", "HEAD", message="cannot read HEAD"
         ).strip()
-    if not result.errors:
-        changes = _committed_page_changes(root, commit)
-        content = snapshot.read_head(root, WHO)
-        verdict = publish.validate(root, changes, content=content)
-        for finding in verdict.warnings:
-            sys.stdout.write(f"{finding}\n")
-        if verdict.blocking:
-            if new_commit:
-                sys.stdout.write(f"Commit: {commit}\n")
-            sys.stderr.write(f"{WHO}: validation refused publication after rebase\n")
-            for finding in verdict.blocking:
-                sys.stderr.write(f"  {finding}\n")
-            review_flag = f" --reviewed {reviewed}" if reviewed is not None else ""
-            sys.stderr.write(
-                f"{WHO}: Committed locally; not published. Resolve the cause, then run: "
-                f"kb curate finish {run_id}{review_flag}\n"
-            )
-            return 1
-        for line in verdict.preexisting_lines():
-            sys.stdout.write(f"{line}\n")
-        # The first pass rebased onto this checked target; the second only pushes it.
-        push_status = dataclasses.replace(remote_status, behind=0)
-        result = remote.integrate(root, push_status, push=True, require_unchanged=True)
     if result.errors:
         if new_commit:
             sys.stdout.write(f"Commit: {commit}\n")

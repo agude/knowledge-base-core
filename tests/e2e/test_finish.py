@@ -883,7 +883,7 @@ def test_both_sides_creating_the_same_page_refuses(remote_git_kb: Kb) -> None:
 
 @pytest.mark.parametrize("removal_side", ["batch", "upstream"])
 @pytest.mark.parametrize("operation", ["delete", "rename"])
-def test_link_to_a_page_removed_on_the_other_side_refuses_after_rebase(
+def test_link_to_a_page_removed_on_the_other_side_allows_finish(
     remote_git_kb: Kb, operation: str, removal_side: str
 ) -> None:
     kb = remote_git_kb
@@ -911,23 +911,13 @@ def test_link_to_a_page_removed_on_the_other_side_refuses_after_rebase(
             run_git(writer, "mv", target, renamed)
         run_git(writer, "commit", "-q", "-m", "Remove link target")
         run_git(writer, "push", "-q", "origin", "main")
-    upstream = _origin_head(kb)
 
-    refused = kb("curate", "finish", run)
+    finished = kb("curate", "finish", run)
 
-    assert refused.returncode == 1
-    assert "missing local Markdown link target: infra/nas.md" in refused.stderr
-    assert "validation refused publication after rebase" in refused.stderr
-    assert (
-        f"Committed locally; not published. Resolve the cause, then run: kb curate finish {run}"
-        in refused.stderr
-    )
-    assert "Published: origin/main" not in refused.stdout
-    assert _origin_head(kb) == upstream
-    assert _head(kb) != upstream
-    assert "See [NAS](infra/nas.md)." in run_git(kb.content, "show", f"HEAD:{source}")
+    assert finished.returncode == 0, finished.stderr
+    assert "Published: origin/main" in finished.stdout
+    assert "See [NAS](infra/nas.md)." in _published_text(kb, source)
     assert not (kb.content / target).exists()
-    assert (kb.content / "observations/batches" / f"{run}.json").is_file()
 
 
 @pytest.mark.parametrize(
