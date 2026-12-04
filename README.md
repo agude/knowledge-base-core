@@ -977,7 +977,10 @@ kb curate finish RUN --reviewed SHA
 Use the full SHA of the reviewed upstream commit. Finish fetches again and
 requires the reviewed commit to be an ancestor of the fetched tip (or the tip
 itself). It checks for overlaps only in upstream changes after `SHA`. Once the
-check passes, finish rebases onto the fetched tip and publishes.
+check passes, finish rebases onto the fetched tip and validates the batch's
+changed pages against the rebased `HEAD`. If validation finds errors, finish
+leaves the rebased batch commit local, prints the findings, and exits 1 without
+pushing. Otherwise it publishes.
 
 If Git stops on a conflict, finish aborts the rebase and keeps the local
 commits. To resolve it by hand, run `git rebase TIP` with the fetched tip
@@ -1007,10 +1010,12 @@ If Git cannot unstage them, finish preserves the files and reports the paths tha
 inspection. When an interrupted commit's outcome cannot be established, finish
 preserves its files and index and directs you to inspect Git status and HEAD
 before retrying. Finish fetches and checks upstream before making the batch
-commit, then rebases onto that exact checked commit and pushes. If origin moves
-after the check, the push is rejected and `finish` directs the curator to run it
-again. An overlap
-refuses before a new commit or rebase. A rebase conflict or a failed push exits
+commit, then rebases onto that exact checked commit. Before pushing, it validates
+the batch's changed pages against the rebased `HEAD`. If validation finds errors,
+the rebased batch commit stays local and `finish` prints the findings and rerun
+command. If origin moves after the check, the push is rejected and `finish`
+directs the curator to run it again. An overlap refuses before a new commit or
+rebase. A rebase conflict or a failed push exits
 1 with `Committed locally; not published`. Resolve the cause, then rerun
 the printed finish command. It checks again and resumes the existing commit.
 `--no-push` stops after the commit. With

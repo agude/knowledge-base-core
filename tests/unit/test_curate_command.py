@@ -345,6 +345,14 @@ def test_dispatch_and_nested_command_usage(
         curate._drop_command([])
 
 
+def test_abandon_help_does_not_promise_to_clear_refs(capsys: pytest.CaptureFixture[str]) -> None:
+    assert curate.run(["abandon", "--help"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Remove an untouched batch." in output
+    assert "refs" not in output
+
+
 def test_start_command_holds_the_shared_lock_and_wraps_runtime_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

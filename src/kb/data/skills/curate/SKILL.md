@@ -236,7 +236,10 @@ run the exact
 `kb curate finish RUN --reviewed SHA` command printed by `finish`. Use the
 full SHA of the reviewed upstream commit. Finish fetches again, checks for
 overlaps only in upstream changes after that SHA, and rebases onto the fetched
-tip before pushing. The fetched tip must contain the reviewed commit.
+tip. Before pushing, it validates the batch's changed pages against the rebased
+`HEAD`. If validation finds errors, finish leaves the rebased batch commit
+local, prints the findings, and exits 1 with the rerun command. The fetched tip
+must contain the reviewed commit.
 
 If history on origin was rewritten, stop and ask the user.
 
