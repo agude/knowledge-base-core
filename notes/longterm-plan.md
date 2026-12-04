@@ -65,8 +65,9 @@ Its known weaknesses (repeated retrieval calls, an accumulating curation
 queue, stale knowledge that is rarely verified, and questions that are
 rarely resolved) inform the design; they are not acceptance gates.
 
-The audience is agent sessions. Documents for the user to read belong in
-`~/Wiki`; filed artifacts belong in `~/Documents`.
+The audience is agent sessions and the user: the curated pages are a wiki
+in Quartz Markdown that both read, and the user may edit them by hand. Filed
+artifacts belong in `~/Documents`.
 
 ## How the components relate
 
@@ -115,10 +116,11 @@ migration. Keep articles, observations, questions, source references, and Git
 history usable while the old and new tools coexist. New transcript
 observations have addressable turns; older observations remain readable.
 
-Editing an article does not verify it. Freshness and unresolved conflicts
-must remain visible. Verification requires checking the claim against
-evidence or a live source and explicitly recording that check. Every article
-carries a `ttl`, and `verified` applies to the whole article.
+Freshness is shown by a plain-text `as of YYYY-MM-DD` beside each fact that
+changes; the reader judges age. Provenance is Git history, curation batch
+records, and named footnotes on decisions, history entries, and dated facts.
+Disputed facts carry a visible callout and an open question. (`ttl`,
+`verified`, and `kb verify` were retired in 0.7.0.)
 
 Upgrade `kb` on every machine before any machine writes a new content format.
 `kb` carries no forward-compatibility machinery; `kb doctor` reports the
