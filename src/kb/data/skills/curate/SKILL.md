@@ -140,6 +140,9 @@ and `updated`, which the commit hook stamps.
   convert a page's links to wikilinks when you rewrite it.
 - Group pages with hub pages that link to their members, not with
   directories.
+- Put a new fact in the section of the page whose subject it is. Create a
+  page, split a section out, or merge pages only as the content
+  repository's `AGENTS.md` describes under "Sections and pages".
 - Mark a disputed fact with a callout and record the dispute with `kb gap`:
 
   ```markdown
