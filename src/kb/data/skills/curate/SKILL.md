@@ -69,7 +69,9 @@ sources. Preserve durable facts, decisions, and useful attribution. Do not
 copy secrets or temporary task details into articles.
 
 For an incorporated fact, write the text and let `kb edit` place it. Do not
-splice text into article files by hand. Pass the text on stdin:
+splice text into article files by hand. Front matter changes and whole-page
+conversions to the page format below are the exceptions: rewrite the file
+directly, then run `kb lint` on it. Pass section text on stdin:
 
 ```sh
 kb edit replace ARTICLE#N    # rewrite a whole section; use this to edit an entry
