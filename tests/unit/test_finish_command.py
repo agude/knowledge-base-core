@@ -238,39 +238,6 @@ def test_a_blocking_finding_refuses_publication_and_writes_nothing(
     assert git(root, "diff", "--cached", "--name-only") == ""
 
 
-def test_preexisting_warnings_are_summarized_before_the_commit(
-    make_content: Callable[..., Path], capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_content()
-    (root / "knowledge" / "old.md").write_text(
-        ARTICLE.replace("title: Workflow", "title: Old workflow")
-        + "\n[Broken](missing.md)\n[Workflow](workflow.md)\n",
-        encoding="utf-8",
-    )
-    for index in range(6):
-        (root / "knowledge" / f"legacy-{index}.md").write_text(
-            ARTICLE.replace(
-                "title: Workflow", f"title: Legacy workflow {index}\nverified: invalid"
-            ),
-            encoding="utf-8",
-        )
-    git(root, "add", "--all")
-    git(root, "commit", "-q", "-m", "Add a preexisting problem")
-    run = _settled(root, capsys)
-    (root / "knowledge" / "workflow.md").write_text(ARTICLE + "\nMore detail.\n", encoding="utf-8")
-
-    code, out, err = _run(capsys, "curate", "finish", run, "--no-push")
-
-    assert code == 0, err
-    assert "  knowledge/old.md:" in out
-    assert "Preexisting (not blocking)" not in out
-    assert (
-        "Preexisting warnings in unchanged articles: 20 (run kb lint --verbose for details)" in out
-    )
-    assert "V3:" not in out
-    assert len(out.splitlines()) == 4
-
-
 @pytest.mark.parametrize("action", ["extract", "merge"])
 def test_restructure_rolls_back_page_batch(
     make_content: Callable[..., Path],
@@ -809,31 +776,6 @@ def test_git_queries_report_absence_outside_a_repository(tmp_path: Path) -> None
 )
 def test_worktree_codes_map_to_git_status_letters(code: str, status: str) -> None:
     assert curate._change_status(code) == status
-
-
-def test_finish_refuses_newly_broken_incoming_anchors_before_staging(
-    make_content: Callable[..., Path], capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_content(origin=False)
-    source = ARTICLE.replace("Workflow", "Index") + "\nSee [workflow](workflow.md#2-second).\n"
-    (root / "knowledge/index.md").write_text(source, encoding="utf-8")
-    (root / "knowledge/workflow.md").write_text(ARTICLE + "\n## 2. Second\n", encoding="utf-8")
-    git(root, "add", "--all")
-    git(root, "commit", "-q", "-m", "Seed valid incoming reference")
-    run = _settled(root, capsys)
-    (root / "knowledge/workflow.md").write_text(ARTICLE, encoding="utf-8")
-    before = git(root, "write-tree")
-    head = git(root, "rev-parse", "HEAD")
-
-    code, out, err = _run(capsys, "finish", run, "--no-push")
-
-    assert code == 1
-    assert out == ""
-    assert "missing local Markdown link anchor '#2-second'" in err
-    assert git(root, "write-tree") == before
-    assert git(root, "rev-parse", "HEAD") == head
-    assert (root / "knowledge/index.md").read_text(encoding="utf-8") == source
-    assert (root / "knowledge/workflow.md").read_text(encoding="utf-8") == ARTICLE
 
 
 @pytest.mark.parametrize("problem", ["modified", "missing", "pending"])

@@ -73,7 +73,7 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
         root,
         changes,
         content=content,
-        baseline=snapshot.read_head(root, WHO, lazy=not articles),
+        baseline=snapshot.read_head(root, WHO, lazy=True),
     )
     for finding in verdict.warnings:
         _say(str(finding))

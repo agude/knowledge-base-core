@@ -414,9 +414,9 @@ V3 warns about pages with no inbound Markdown links from another page under
 `knowledge/`. It scans links across the corpus and reports orphans within the
 paths selected for lint. Links in footnote definitions count. The check exempts
 `knowledge/index.md` and `knowledge/AREA/index.md`. The content hook and
-`kb curate finish` report newly orphaned pages and orphaned pages changed in the
-publication. They count other orphans in the preexisting warning summary. The
-content hook uses the staged snapshot.
+`kb curate finish` report orphan warnings only for changed articles. They do
+not compare orphan sets with `HEAD`. Orphan warnings never block publication.
+The content hook uses the staged snapshot.
 
 V4 reports an error when a selected page shares a front matter title or
 alias with another page under `knowledge/`. The check uses the same name
@@ -934,12 +934,12 @@ the next batch that selects it handles it.
 
 Finish stages the publication set and validates that snapshot before
 committing. If validation fails, finish clears its staging. Changes under
-`knowledge/` run full article lint. Changed articles must decode as UTF-8
-and pass lint. Errors in changed articles and newly broken references in
-unchanged articles block publication. Finish prints relevant warnings and
-preexisting reference errors and summarizes other preexisting findings.
-Run `kb lint --verbose` for details. Source-only changes run V5 and check
-references to removed paths.
+`knowledge/` run article lint on changed articles. Changed files must decode as
+UTF-8 and pass lint. Errors in changed files and links anywhere into paths
+removed or renamed by the publication block. Other errors in unchanged files
+are not checked by publication validation; use `kb lint --verbose` for a full
+report. Orphan warnings are limited to changed articles and never block.
+Source-only changes run V5 and check references to removed paths.
 
 Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
@@ -1124,12 +1124,9 @@ three-line script that calls this command by its absolute path. See
   for a path-limited commit. `kb curate finish` also validates its staged
   publication set. References must resolve against that snapshot. The hook
   reports errors before stamping article dates.
-- A reference error in an unchanged article blocks publication when the
-  reference was valid in HEAD and becomes invalid in the proposed snapshot,
-  including after section removal or a target rename. References that were
-  already invalid are listed individually during full validation. The hook and `kb curate finish`
-  summarize the remaining findings in unchanged articles in one line. Run
-  `kb lint --verbose` for each finding.
+- Errors in changed files block. A link in any file to a path removed or
+  renamed by the commit also blocks. Other errors in unchanged files are not
+  checked by the hook. Run `kb lint --verbose` for a full report.
 - After validation, `updated` is set to today's UTC date on each staged article
   whose date differs, and the article is staged again. Lint requires an
   existing `updated` field.

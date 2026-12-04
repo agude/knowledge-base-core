@@ -143,23 +143,17 @@ def classify(
     findings: Iterable[lint.Finding],
     changed: frozenset[str],
     vanished: frozenset[str],
-    *,
-    previously_invalid: frozenset[tuple[str, str, str]] | None = None,
 ) -> Verdict:
     """Classify findings by severity and relevance to the proposed change.
 
-    Errors in changed articles block. With a baseline, reference errors in unchanged
-    articles block only if the reference was valid before. Without a baseline, reference
-    errors with removed targets block.
+    Errors in changed files and links into removed paths block. Other errors in
+    unchanged files are preexisting.
     """
     blocking: list[lint.Finding] = []
     warnings: list[lint.Finding] = []
     preexisting: list[lint.Finding] = []
     for finding in findings:
         broken_reference = finding.target is not None and finding.target in vanished
-        if previously_invalid is not None and finding.reference is not None:
-            kind, destination = finding.reference
-            broken_reference = (finding.path, kind, destination) not in previously_invalid
         if finding.path not in changed and not broken_reference:
             preexisting.append(finding)
         elif finding.severity == "error":
@@ -192,22 +186,17 @@ def validate(
         and entry[0] in snapshot.REGULAR_MODES
     )
     if not _touches(changes, (f"{ARTICLES}/",)):
-        blocking = _vanished_findings(root, content, baseline, vanished - resolved)
+        blocking = _vanished_findings(root, content, vanished - resolved)
         question_paths = _question_paths_for_validation(changes, content, vanished)
         question_findings = (
             lint.question_findings(root, content=content, paths=question_paths)
             if question_paths
             else []
         )
-        baseline_paths = _baseline_question_paths(question_paths, baseline)
-        baseline_invalid = None
-        if baseline is not None and baseline_paths:
-            baseline_invalid = _invalid_question_references(root, baseline, baseline_paths)
         question_verdict = classify(
             question_findings,
             changed_open_questions(changes),
-            vanished,
-            previously_invalid=baseline_invalid,
+            vanished - resolved,
         )
         return Verdict(
             (*source_errors, *question_verdict.blocking, *blocking),
@@ -215,7 +204,7 @@ def validate(
             question_verdict.preexisting,
         )
 
-    verdict = _article_verdict(root, changes, content, baseline, resolved)
+    verdict = _article_verdict(root, changes, content, resolved)
     return Verdict((*source_errors, *verdict.blocking), verdict.warnings, verdict.preexisting)
 
 
@@ -237,73 +226,71 @@ def _question_paths_for_validation(
     return frozenset(selected)
 
 
-def _baseline_question_paths(
-    current_paths: frozenset[str], baseline: snapshot.Content | None
-) -> frozenset[str]:
-    """Keep baseline question validation to paths used for the current comparison."""
-    if baseline is None or not current_paths:
-        return frozenset()
-    baseline_paths = set(baseline.markdown_files("questions/open"))
-    return current_paths & baseline_paths
-
-
 def _article_verdict(
     root: Path,
     changes: Sequence[Change],
     content: snapshot.Content,
-    baseline: snapshot.Content | None,
     resolved: frozenset[str],
 ) -> Verdict:
-    """Lint the article corpus and compare references and orphans with HEAD."""
+    """Lint changed files and check corpus names and references into removed paths."""
     changed = frozenset((*changed_articles(changes), *changed_open_questions(changes)))
+    article_paths = frozenset(changed_articles(changes))
     vanished = vanished_paths(changes)
     documents: dict[str, model.Document] = {}
     findings: list[lint.Finding] = []
     page_names: list[names.PageName] = []
-    for relpath in sorted(set(content.markdown_files()) | set(changed_articles(changes))):
+    for relpath in sorted(article_paths):
         try:
             raw = content.read_bytes(relpath)
         except (ValueError, OSError) as error:
             findings.append(lint.Finding(relpath, 1, "error", f"cannot read article: {error}"))
             continue
         documents[relpath] = model.parse(relpath, corpus.decode_text(raw))
-        if is_article(relpath):
-            page_names.extend(names.declared(documents[relpath]))
-        if relpath in changed:
-            try:
-                raw.decode("utf-8")
-            except UnicodeDecodeError:
-                findings.append(lint.Finding(relpath, 1, "error", "article is not valid UTF-8"))
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            findings.append(lint.Finding(relpath, 1, "error", "article is not valid UTF-8"))
         findings.extend(lint.check_document(documents[relpath]))
+
+    for relpath in content.markdown_files(ARTICLES):
+        try:
+            document = documents.get(relpath)
+            if document is None:
+                document = model.parse_front_matter(
+                    relpath, corpus.decode_text(content.read_bytes(relpath))
+                )
+            page_names.extend(names.declared(document))
+        except (ValueError, OSError) as error:
+            findings.append(lint.Finding(relpath, 1, "error", f"cannot read article: {error}"))
     findings.extend(lint.name_findings(page_names))
+
     for relpath in list(documents):
         findings.extend(
             finding
             for finding in lint.reference_findings(
                 root, documents[relpath], documents, content=content
             )
-            if finding.target not in resolved
+            if finding.target not in vanished
         )
-    findings.extend(lint.question_findings(root, content=content))
-    previously_invalid = None
-    previous_orphans: set[str] = set()
-    if baseline is not None:
-        baseline_documents = _read_documents(baseline)
-        previously_invalid = _invalid_references(root, baseline, baseline_documents)
-        previous_orphans = set(
-            LinkIndex(root, content=baseline, documents=baseline_documents).orphans()
-        )
-    verdict = classify(findings, changed, vanished, previously_invalid=previously_invalid)
-    if baseline is None and not changed and not any(is_article(path) for path in vanished):
-        return verdict
+    findings.extend(_vanished_findings(root, content, vanished - resolved, documents=documents))
+    question_paths = _question_paths_for_validation(changes, content, vanished)
+    if question_paths:
+        findings.extend(lint.question_findings(root, content=content, paths=question_paths))
+
+    verdict = classify(findings, changed, vanished - resolved)
     warnings = list(verdict.warnings)
-    preexisting = list(verdict.preexisting)
-    for finding in lint.orphan_findings(LinkIndex(root, content=content, documents=documents)):
-        if finding.path in previous_orphans and finding.path not in changed:
-            preexisting.append(finding)
-        else:
-            warnings.append(finding)
-    return Verdict(verdict.blocking, tuple(warnings), tuple(preexisting))
+
+    if article_paths:
+        orphan_paths = set(content.matching_markdown(article_paths)) | article_paths
+        orphan_documents = _read_documents(content, orphan_paths, existing=documents)
+        warnings.extend(
+            finding
+            for finding in lint.orphan_findings(
+                LinkIndex(root, content=content, documents=orphan_documents)
+            )
+            if finding.path in article_paths
+        )
+    return Verdict(verdict.blocking, tuple(warnings), verdict.preexisting)
 
 
 def _source_changes(changes: Sequence[Change]) -> Iterable[tuple[str, str]]:
@@ -377,12 +364,13 @@ def _existing_source_problem(
 def _vanished_findings(
     root: Path,
     content: snapshot.Content,
-    baseline: snapshot.Content | None,
     vanished: frozenset[str],
+    *,
+    documents: dict[str, model.Document] | None = None,
 ) -> tuple[lint.Finding, ...]:
     if not vanished:
         return ()
-    documents = _read_documents(content, content.matching_markdown(vanished))
+    documents = _read_documents(content, content.matching_markdown(vanished), existing=documents)
     findings = [
         finding
         for document in list(documents.values())
@@ -390,66 +378,25 @@ def _vanished_findings(
             root, document, documents, content=content, targets=vanished
         )
     ]
-    if baseline is None or not findings:
-        return tuple(findings)
-    previous_documents = _read_documents(baseline, baseline.matching_markdown(vanished))
-    previous = _invalid_references(
-        root,
-        baseline,
-        previous_documents,
-        targets=vanished,
-        include_questions=False,
-    )
-    return classify(findings, frozenset(), vanished, previously_invalid=previous).blocking
+    return tuple(findings)
 
 
 def _read_documents(
-    content: snapshot.Content, paths: Iterable[str] | None = None
+    content: snapshot.Content,
+    paths: Iterable[str] | None = None,
+    *,
+    existing: dict[str, model.Document] | None = None,
 ) -> dict[str, model.Document]:
-    documents: dict[str, model.Document] = {}
+    documents = {} if existing is None else dict(existing)
     for path in content.markdown_files() if paths is None else paths:
+        if path in documents:
+            continue
         try:
             raw = content.read_bytes(path)
         except (ValueError, OSError):
             continue
         documents[path] = model.parse(path, corpus.decode_text(raw))
     return documents
-
-
-def _invalid_references(
-    root: Path,
-    content: snapshot.Content,
-    documents: dict[str, model.Document],
-    *,
-    targets: frozenset[str] | None = None,
-    include_questions: bool = True,
-) -> frozenset[tuple[str, str, str]]:
-    """Identify invalid baseline references independently of line numbers or error wording."""
-    invalid: set[tuple[str, str, str]] = set()
-    for path in list(documents):
-        for finding in lint.reference_findings(
-            root, documents[path], documents, content=content, targets=targets
-        ):
-            if finding.reference is not None:
-                kind, destination = finding.reference
-                invalid.add((finding.path, kind, destination))
-    if include_questions:
-        for finding in lint.question_findings(root, content=content):
-            if finding.reference is not None:
-                kind, destination = finding.reference
-                invalid.add((finding.path, kind, destination))
-    return frozenset(invalid)
-
-
-def _invalid_question_references(
-    root: Path, content: snapshot.Content, paths: frozenset[str]
-) -> frozenset[tuple[str, str, str]]:
-    """Identify invalid question references without scanning unrelated article links."""
-    return frozenset(
-        (finding.path, *finding.reference)
-        for finding in lint.question_findings(root, content=content, paths=paths)
-        if finding.reference is not None
-    )
 
 
 def render_message(

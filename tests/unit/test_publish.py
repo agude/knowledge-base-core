@@ -114,34 +114,71 @@ def test_pending_observation_removal_skips_validation_only_with_indexed_archive(
     assert publish.needs_validation(changes, indexed_paths) is validate
 
 
-def test_classification_blocks_changed_articles_and_removed_targets_only() -> None:
-    findings = [
-        lint.Finding("knowledge/changed.md", 3, "error", "bad heading"),
-        lint.Finding(
-            "knowledge/other.md",
-            4,
+@pytest.mark.parametrize(
+    ("path", "severity", "target", "changed", "vanished", "outcome"),
+    [
+        pytest.param(
+            "knowledge/changed.md",
             "error",
-            "missing local Markdown link target: gone.md",
+            None,
+            {"knowledge/changed.md"},
+            set(),
+            "blocking",
+            id="changed-error",
+        ),
+        pytest.param(
+            "knowledge/changed.md",
+            "warning",
+            None,
+            {"knowledge/changed.md"},
+            set(),
+            "warning",
+            id="changed-warning",
+        ),
+        pytest.param(
+            "knowledge/other.md",
+            "error",
             "knowledge/gone.md",
+            set(),
+            {"knowledge/gone.md"},
+            "blocking",
+            id="link-to-removed-path",
         ),
-        lint.Finding(
+        pytest.param(
             "knowledge/other.md",
-            5,
             "error",
-            "missing local Markdown link target: x.md",
             "knowledge/x.md",
+            set(),
+            {"knowledge/gone.md"},
+            "preexisting",
+            id="unrelated-error",
         ),
-        lint.Finding("knowledge/other.md", 6, "warning", "H2 is long"),
-    ]
+        pytest.param(
+            "knowledge/other.md",
+            "warning",
+            None,
+            set(),
+            set(),
+            "preexisting",
+            id="unchanged-warning",
+        ),
+    ],
+)
+def test_classification_uses_changed_files_and_vanished_targets(
+    path: str,
+    severity: str,
+    target: str | None,
+    changed: set[str],
+    vanished: set[str],
+    outcome: str,
+) -> None:
+    finding = lint.Finding(path, 1, severity, "test finding", target)
 
-    verdict = publish.classify(
-        findings,
-        frozenset({"knowledge/changed.md"}),
-        frozenset({"knowledge/gone.md"}),
-    )
+    verdict = publish.classify([finding], frozenset(changed), frozenset(vanished))
 
-    assert [finding.line for finding in verdict.blocking] == [3, 4]
-    assert [finding.line for finding in verdict.preexisting] == [5, 6]
+    assert bool(verdict.blocking) is (outcome == "blocking")
+    assert bool(verdict.warnings) is (outcome == "warning")
+    assert bool(verdict.preexisting) is (outcome == "preexisting")
 
 
 @pytest.mark.parametrize(
@@ -168,16 +205,64 @@ def test_only_errors_in_changed_articles_block(
     assert verdict.preexisting == ()
 
 
-def test_validate_blocks_an_unchanged_reference_to_a_deleted_article(tmp_path: Path) -> None:
-    _write(tmp_path, "knowledge/index.md", ARTICLE.replace("Backups", "Index") + "\n[b](b.md)\n")
-    _write(tmp_path, "knowledge/b.md", ARTICLE)
-    (tmp_path / "knowledge/b.md").unlink()
+@pytest.mark.parametrize(
+    ("change", "current_paths"),
+    [
+        pytest.param(
+            publish.Change("D", "knowledge/gone.md"), {"knowledge/referrer.md"}, id="delete"
+        ),
+        pytest.param(
+            publish.Change("R", "knowledge/new.md", "knowledge/gone.md"),
+            {"knowledge/referrer.md", "knowledge/new.md"},
+            id="rename",
+        ),
+    ],
+)
+def test_validate_blocks_links_to_removed_or_renamed_articles(
+    tmp_path: Path, change: publish.Change, current_paths: set[str]
+) -> None:
+    referrer = ARTICLE.replace("Backups", "Referrer") + "\n[Old](gone.md).\n"
+    gone = ARTICLE.replace("Backups", "Gone")
+    baseline_files = {
+        "knowledge/referrer.md": ("100644", referrer.encode()),
+        "knowledge/gone.md": ("100644", gone.encode()),
+    }
+    current_files = {path: baseline_files[path] for path in current_paths if path in baseline_files}
+    if "knowledge/new.md" in current_paths:
+        current_files["knowledge/new.md"] = ("100644", ARTICLE.replace("Backups", "New").encode())
+    baseline = snapshot.GitFiles(tmp_path, baseline_files)
+    content = snapshot.GitFiles(tmp_path, current_files)
 
-    verdict = publish.validate(tmp_path, [publish.Change("D", "knowledge/b.md")])
+    verdict = publish.validate(tmp_path, [change], content=content, baseline=baseline)
 
-    assert [finding.path for finding in verdict.blocking] == ["knowledge/index.md"]
-    assert verdict.blocking[0].target == "knowledge/b.md"
+    assert [(finding.path, finding.target) for finding in verdict.blocking] == [
+        ("knowledge/referrer.md", "knowledge/gone.md")
+    ]
     assert verdict.preexisting == ()
+
+
+def test_validate_blocks_an_already_invalid_link_to_a_removed_article(tmp_path: Path) -> None:
+    referrer = ARTICLE.replace("Backups", "Referrer") + "\n[Old](gone.md#missing).\n"
+    gone = ARTICLE.replace("Backups", "Gone")
+    baseline = snapshot.GitFiles(
+        tmp_path,
+        {
+            "knowledge/referrer.md": ("100644", referrer.encode()),
+            "knowledge/gone.md": ("100644", gone.encode()),
+        },
+    )
+    content = snapshot.GitFiles(tmp_path, {"knowledge/referrer.md": ("100644", referrer.encode())})
+
+    verdict = publish.validate(
+        tmp_path,
+        [publish.Change("D", "knowledge/gone.md")],
+        content=content,
+        baseline=baseline,
+    )
+
+    assert [(finding.path, finding.target) for finding in verdict.blocking] == [
+        ("knowledge/referrer.md", "knowledge/gone.md")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -262,6 +347,39 @@ def test_validate_warns_about_legacy_sources_in_changed_articles(tmp_path: Path)
         "deprecated: front matter sources",
         "V3: orphan page has no inbound links from other knowledge pages",
     ]
+
+
+def test_article_validation_does_not_parse_unrelated_corpus_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed = "knowledge/changed.md"
+    root = repo(
+        tmp_path / "content",
+        {
+            "knowledge/index.md": (
+                ARTICLE.replace("Backups", "Index") + f"\n[Changed]({Path(changed).name})\n"
+            ).encode(),
+            changed: ARTICLE.replace("Backups", "Changed").encode(),
+            "knowledge/unrelated.md": ARTICLE.replace("Backups", "Unrelated").encode(),
+        },
+    )
+    _write(root, changed, ARTICLE.replace("Backups", "Changed").replace("Nightly", "Weekly"))
+    git(root, "add", "--", changed)
+    index = snapshot.read_index(root, lazy=True)
+    parsed: list[str] = []
+    real_parse = model.parse
+
+    def parse(path: str, text: str) -> model.Document:
+        parsed.append(path)
+        return real_parse(path, text)
+
+    monkeypatch.setattr(model, "parse", parse)
+
+    publish.validate(root, [publish.Change("M", changed)], content=index)
+
+    assert parsed.count(changed) == 1
+    assert "knowledge/index.md" in parsed
+    assert "knowledge/unrelated.md" not in parsed
 
 
 def test_validate_refuses_a_changed_article_that_is_not_utf8(tmp_path: Path) -> None:

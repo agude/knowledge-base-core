@@ -508,7 +508,7 @@ def test_extract_rewrites_conflict_targets_for_moved_headings(git_kb: Kb) -> Non
     _ok(kb, "curate", "finish")
 
 
-def test_finish_reports_only_newly_orphaned_and_touched_pages(git_kb: Kb) -> None:
+def test_finish_reports_orphans_only_for_changed_pages(git_kb: Kb) -> None:
     kb = git_kb
     touched = "knowledge/touched.md"
     untouched = "knowledge/untouched.md"
@@ -522,7 +522,7 @@ def test_finish_reports_only_newly_orphaned_and_touched_pages(git_kb: Kb) -> Non
 
     finished = _ok(kb, "curate", "finish")
 
-    assert f"{SOURCE}:1: warning: V3:" in finished
+    assert f"{SOURCE}:1: warning: V3:" not in finished
     assert f"{touched}:1: warning: V3:" in finished
     assert f"{untouched}:1: warning: V3:" not in finished
-    assert "in unchanged articles:" in finished
+    assert "in unchanged articles:" not in finished

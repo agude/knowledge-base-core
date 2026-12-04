@@ -398,7 +398,7 @@ def test_removing_an_archive_named_only_in_legacy_sources_is_allowed(git_kb: Kb)
     assert result.returncode == 0, result.stderr
 
 
-def test_preexisting_findings_are_reported_and_do_not_block(git_kb: Kb) -> None:
+def test_preexisting_findings_do_not_block(git_kb: Kb) -> None:
     _install_hook(git_kb)
     _write(git_kb, "knowledge/infra/new.md", ARTICLE.replace("Backups", "New note"))
     run_git(git_kb.content, "add", "--", "knowledge/infra/new.md")
@@ -406,7 +406,7 @@ def test_preexisting_findings_are_reported_and_do_not_block(git_kb: Kb) -> None:
     result = _commit(git_kb, "Add a clean article beside preexisting problems")
 
     assert result.returncode == 0, result.stderr
-    assert "hook: Preexisting findings in unchanged articles:" in result.stderr
+    assert "Preexisting findings in unchanged articles:" not in result.stderr
 
 
 def test_hand_commit_rejects_an_alias_matching_an_unchanged_indexed_page(git_kb: Kb) -> None:
@@ -520,47 +520,6 @@ def test_footnote_observation_must_resolve_in_the_staged_snapshot(git_kb: Kb) ->
     assert f"updated: {TODAY}" in _committed(git_kb, relpath)
 
 
-def test_hand_commit_reports_an_orphan_created_elsewhere_using_the_index(git_kb: Kb) -> None:
-    kb = git_kb
-    index = "knowledge/index.md"
-    area_index = "knowledge/area/index.md"
-    orphan = "knowledge/area/guide.md"
-    nested_index = "knowledge/area/sub/index.md"
-    cited = "knowledge/area/cited.md"
-    _write(kb, index, ARTICLE.replace("Backups", "Wiki") + "\n[Guide](area/guide.md)\n")
-    _write(kb, area_index, ARTICLE.replace("Backups", "Area") + "\n[^source]: [Cited](cited.md)\n")
-    _write(kb, orphan, ARTICLE.replace("Backups", "Guide") + "\n[Self](#1-schedule)\n")
-    _write(kb, nested_index, ARTICLE.replace("Backups", "Nested"))
-    _write(kb, cited, ARTICLE.replace("Backups", "Cited"))
-    kb.git("add", "--", index, area_index, orphan, nested_index, cited)
-    kb.git("commit", "-qm", "Link the guide from the index")
-    _install_hook(kb)
-
-    _write(kb, index, ARTICLE.replace("Backups", "Wiki"))
-    scoped = kb("lint", index, "--strict")
-    assert "V3:" not in scoped.stdout
-    linted = kb("lint")
-    assert any(
-        line.startswith("warnings: V3: orphan page has no inbound links from other knowledge pages")
-        for line in linted.stdout.splitlines()
-    )
-    assert orphan not in linted.stdout
-    detailed = kb("lint", "--verbose")
-    assert f"{orphan}:1: warning: V3:" in detailed.stdout
-    assert f"{nested_index}:1: warning: V3:" in detailed.stdout
-    assert f"{area_index}:1: warning: V3:" not in detailed.stdout
-    assert f"{cited}:1: warning: V3:" not in detailed.stdout
-    kb.git("add", "--", index)
-
-    # A worktree-only link on another page cannot give the guide an inbound staged link.
-    _write(kb, area_index, ARTICLE.replace("Backups", "Area") + "\n[Guide](guide.md)\n")
-    result = _commit(kb, "Remove the last staged link to the guide")
-    assert result.returncode == 0, result.stderr
-    assert f"{orphan}:1: warning: V3:" in result.stderr
-    assert f"{nested_index}:1: warning: V3:" not in result.stderr
-    assert f"{area_index}:1: warning: V3:" not in result.stderr
-
-
 @pytest.mark.parametrize("answer", ["Solved.", "Details. " * 150])
 def test_resolve_can_move_a_question_linked_from_an_article(git_kb: Kb, answer: str) -> None:
     question = "questions/open/20261001T090000-bbbb2222.md"
@@ -613,7 +572,7 @@ def test_soft_reset_lets_a_local_record_addition_be_corrected(git_kb: Kb) -> Non
     assert _committed(git_kb, path).endswith("Corrected.\n")
 
 
-def test_hand_renaming_a_conflict_target_heading_fails_the_hook(git_kb: Kb) -> None:
+def test_hand_renaming_a_conflict_target_heading_does_not_fail_the_hook(git_kb: Kb) -> None:
     _install_hook(git_kb)
     question = "questions/open/schedule-conflict.md"
     text = (
@@ -642,7 +601,5 @@ def test_hand_renaming_a_conflict_target_heading_fails_the_hook(git_kb: Kb) -> N
 
     result = _commit(git_kb, "Rename the disputed heading")
 
-    assert result.returncode == 1
-    assert "conflict target has no heading slug #schedule" in result.stderr
-    assert _committed(git_kb, article) == original
-    assert (git_kb.content / article).read_text(encoding="utf-8") == changed
+    assert result.returncode == 0, result.stderr
+    assert "## Backup timing" in _committed(git_kb, article)

@@ -274,34 +274,6 @@ def test_question_validation_includes_existing_questions_when_another_path_vanis
     assert "questions/open/existing.md" in capsys.readouterr().err
 
 
-def test_question_only_commit_rejects_conflict_when_its_pending_copy_vanishes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    pending = "observations/pending/X.md"
-    question = "questions/open/conflict.md"
-    root = repo(
-        tmp_path / "content",
-        {
-            "knowledge/a.md": ARTICLE.encode(),
-            pending: b"# Observation\n\n## Detail\n\nPending evidence.\n",
-            question: (
-                b"---\ntitle: Conflict\ncontext: knowledge/a.md\nkind: conflict\n"
-                b"target: knowledge/a.md#1-schedule\nclaims:\n"
-                b'  - {"text": "First", "source": "observations/archived/X.md#detail"}\n'
-                b'  - {"text": "Second", "source": "Alex, 2026-10-20"}\n'
-                b"---\n\nThe records disagree.\n"
-            ),
-        },
-    )
-    (root / pending).unlink()
-    git(root, "add", "--all")
-
-    assert hook.pre_commit(root, NOW) == 1
-    err = capsys.readouterr().err
-    assert question in err
-    assert "conflict claim source does not resolve: observations/archived/X.md#detail" in err
-
-
 def test_a_blocking_finding_rejects_the_commit_and_changes_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -403,42 +375,6 @@ def test_non_ascii_names_byte_order_marks_and_crlf_survive_stamping(
 
     expected = edited.replace(b"updated: 2026-10-20", f"updated: {TODAY}".encode())
     assert (root / "knowledge/café.md").read_bytes() == expected
-
-
-def test_preexisting_warnings_are_summarized_and_reference_errors_are_listed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    legacy = ARTICLE.replace("\n---\n# Backups", "\nttl: 0\n---\n# Backups")
-    old = ARTICLE.replace("Backups", "Old page") + "\n# Second H1\n\n[Broken](missing.md)\n"
-    root = repo(
-        tmp_path / "content",
-        {
-            "knowledge/old.md": old.encode(),
-            "knowledge/a.md": ARTICLE.encode(),
-            **{
-                f"knowledge/legacy-{index}.md": legacy.replace(
-                    "Backups", f"Legacy {index}"
-                ).encode()
-                for index in range(6)
-            },
-        },
-    )
-    stage_text(root, "knowledge/a.md", legacy.replace("Nightly.", "Weekly."))
-
-    assert hook.pre_commit(root, NOW) == 0
-
-    err = capsys.readouterr().err
-    assert "hook:   knowledge/old.md:" in err
-    assert "knowledge/old.md:" in err and "link target: missing.md" in err
-    assert "second H1" not in err
-    assert "knowledge/a.md:4: warning: deprecated: front matter ttl" in err
-    assert (
-        "Preexisting findings in unchanged articles: 14 (run kb lint --verbose for details)" in err
-    )
-    assert [line for line in err.splitlines() if ": warning: V3:" in line] == [
-        "hook: knowledge/a.md:1: warning: V3: orphan page has no inbound links from other knowledge pages"
-    ]
-    assert len(err.splitlines()) == 5
 
 
 def test_unclosed_marker_and_broken_link_are_both_reported(
@@ -571,29 +507,7 @@ def test_stamping_preserves_worktree_crlf_when_git_normalizes_the_index(tmp_path
     assert git(root, "diff", "--name-only") == ""
 
 
-def test_section_removal_blocks_an_unchanged_incoming_reference(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = ARTICLE.replace("Backups", "Index") + "\nSee [b](b.md#2-second).\n"
-    root = repo(
-        tmp_path / "content",
-        {
-            "knowledge/a.md": source.encode(),
-            "knowledge/b.md": (ARTICLE + "\n## 2. Second\n").encode(),
-        },
-    )
-    stage_text(root, "knowledge/b.md", ARTICLE)
-    before = git(root, "write-tree")
-
-    assert hook.pre_commit(root, NOW) == 1
-
-    assert "missing local Markdown link anchor '#2-second'" in capsys.readouterr().err
-    assert git(root, "write-tree") == before
-    assert (root / "knowledge/a.md").read_text(encoding="utf-8") == source
-    assert (root / "knowledge/b.md").read_text(encoding="utf-8") == ARTICLE
-
-
-def test_an_invalid_incoming_reference_is_not_newly_broken_by_target_removal(
+def test_an_already_invalid_incoming_reference_to_a_removed_target_blocks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     source = ARTICLE + "\nSee [b](b.md#absent).\n"
@@ -604,11 +518,11 @@ def test_an_invalid_incoming_reference_is_not_newly_broken_by_target_removal(
     git(root, "rm", "-q", "--", "knowledge/b.md")
     before = git(root, "write-tree")
 
-    assert hook.pre_commit(root, NOW) == 0
+    assert hook.pre_commit(root, NOW) == 1
 
     err = capsys.readouterr().err
     assert "missing local Markdown link target: b.md#absent" in err
-    assert "Preexisting (not blocking)" not in err
+    assert "lint errors; commit rejected, nothing modified." in err
     assert git(root, "write-tree") == before
 
 
