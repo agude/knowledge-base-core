@@ -413,10 +413,10 @@ Root-escape and footnote observation checks still apply when validating these fi
 V3 warns about pages with no inbound Markdown links from another page under
 `knowledge/`. It scans links across the corpus and reports orphans within the
 paths selected for lint. Links in footnote definitions count. The check exempts
-`knowledge/index.md` and `knowledge/AREA/index.md`. The content hook and
-`kb curate finish` report orphan warnings only for changed articles. They do
-not compare orphan sets with `HEAD`. Orphan warnings never block publication.
-The content hook uses the staged snapshot.
+`knowledge/index.md` and `knowledge/AREA/index.md`. `kb curate finish` reports
+orphan warnings only for changed articles and does not compare orphan sets
+with `HEAD`. The pre-commit hook skips V3 warnings because they never block;
+its blocking checks use the staged snapshot.
 
 V4 reports an error when a selected page shares a front matter title or
 alias with another page under `knowledge/`. The check uses the same name

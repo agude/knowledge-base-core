@@ -349,7 +349,7 @@ def test_validate_warns_about_legacy_sources_in_changed_articles(tmp_path: Path)
     ]
 
 
-def test_article_validation_does_not_parse_unrelated_corpus_pages(
+def test_article_validation_parses_only_the_staged_page_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     changed = "knowledge/changed.md"
@@ -375,10 +375,14 @@ def test_article_validation_does_not_parse_unrelated_corpus_pages(
 
     monkeypatch.setattr(model, "parse", parse)
 
-    publish.validate(root, [publish.Change("M", changed)], content=index)
+    publish.validate(
+        root,
+        [publish.Change("M", changed)],
+        content=index,
+        include_orphans=False,
+    )
 
-    assert parsed.count(changed) == 1
-    assert "knowledge/index.md" in parsed
+    assert parsed == [changed]
     assert "knowledge/unrelated.md" not in parsed
 
 

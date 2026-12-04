@@ -86,6 +86,23 @@ def test_pending_to_archived_move_skips_publication_snapshot_reads(
     assert hook.pre_commit(root, NOW) == 0
 
 
+def test_article_hook_uses_lazy_snapshot_and_skips_orphan_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = repo(tmp_path / "content", {"knowledge/a.md": ARTICLE.encode()})
+    stage_text(root, "knowledge/a.md", ARTICLE.replace("Nightly", "Weekly"))
+    read_index = snapshot.read_index
+
+    def require_lazy_index(path: Path, *, lazy: bool = False) -> snapshot.GitFiles:
+        assert lazy
+        return read_index(path, lazy=lazy)
+
+    monkeypatch.setattr(snapshot, "read_index", require_lazy_index)
+
+    assert hook.pre_commit(root, NOW) == 0
+    assert "V3: orphan" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("replacement", "expected"),
     [

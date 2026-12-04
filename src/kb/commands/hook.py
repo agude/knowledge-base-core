@@ -62,7 +62,7 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
     )
     if not publish.needs_validation(changes, indexed_paths):
         return 0
-    content = snapshot.read_index(root, lazy=not articles)
+    content = snapshot.read_index(root, lazy=True)
     symlinks = content.symlinks()
     unstaged = _unstaged_articles(root, [path for path in articles if path not in symlinks])
     if unstaged:
@@ -74,6 +74,7 @@ def pre_commit(root: Path, environ: Mapping[str, str]) -> int:
         changes,
         content=content,
         baseline=snapshot.read_head(root, WHO, lazy=True),
+        include_orphans=False,
     )
     for finding in verdict.warnings:
         _say(str(finding))

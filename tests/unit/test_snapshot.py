@@ -73,6 +73,23 @@ def test_candidate_search_uses_content_relative_paths_and_encoded_basenames(
     assert baseline.matching_markdown({target}) == ["knowledge/referrer.md"]
 
 
+def test_prefetch_blobs_loads_only_requested_paths(tmp_path: Path) -> None:
+    first = ARTICLE.replace("Backups", "First").encode()
+    second = ARTICLE.replace("Backups", "Second").encode()
+    root = repo(
+        tmp_path / "repo",
+        {"knowledge/first.md": first, "knowledge/second.md": second},
+    )
+    content = snapshot.read_index(root, lazy=True)
+    first_id = git(root, "rev-parse", "HEAD:knowledge/first.md").strip().encode("ascii")
+    second_id = git(root, "rev-parse", "HEAD:knowledge/second.md").strip().encode("ascii")
+
+    snapshot.prefetch_blobs(content, {"knowledge/first.md"})
+
+    assert content._object_cache == {first_id: first}
+    assert second_id not in content._object_cache
+
+
 def test_unmerged_entries_are_not_a_valid_publication_snapshot(tmp_path: Path) -> None:
     root = repo(tmp_path / "repo", {"knowledge/a.md": ARTICLE.encode()})
     object_id = git(root, "rev-parse", "HEAD:knowledge/a.md").strip()

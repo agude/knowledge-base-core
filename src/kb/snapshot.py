@@ -225,6 +225,33 @@ def read_index(root: Path, *, lazy: bool = False) -> GitFiles:
     return _read_blobs(root, entries, "hook", indexed=True, path_prefix=prefix)
 
 
+def prefetch_blobs(content: Content, paths: Collection[str]) -> None:
+    """Load selected Git snapshot blobs in one batch."""
+    if not isinstance(content, GitFiles):
+        return
+    cached_ids = set(content._object_cache)
+    entries: list[tuple[str, str, bytes]] = []
+    for path in sorted(paths):
+        entry = content.files.get(path)
+        object_id = content.object_ids.get(path)
+        if entry is None or object_id is None or object_id in cached_ids:
+            continue
+        entries.append((path, entry[0], object_id))
+        cached_ids.add(object_id)
+    if not entries:
+        return
+    loaded = _read_blobs(
+        content.root,
+        entries,
+        content.command,
+        indexed=content.indexed,
+        treeish=content.treeish,
+        path_prefix=content.path_prefix,
+    )
+    for path, _, object_id in entries:
+        content._object_cache[object_id] = loaded.files[path][1]
+
+
 def index_paths(root: Path, command: str = "hook") -> frozenset[str]:
     """List indexed content paths without reading any blob data."""
     prefix = git_paths.repository_prefix(root, command)

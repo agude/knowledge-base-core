@@ -169,6 +169,7 @@ def validate(
     *,
     content: snapshot.Content | None = None,
     baseline: snapshot.Content | None = None,
+    include_orphans: bool = True,
 ) -> Verdict:
     """Check records, vanished targets, and article lint for changes under knowledge/."""
     content = snapshot.Worktree(root) if content is None else content
@@ -204,7 +205,7 @@ def validate(
             question_verdict.preexisting,
         )
 
-    verdict = _article_verdict(root, changes, content, resolved)
+    verdict = _article_verdict(root, changes, content, resolved, include_orphans=include_orphans)
     return Verdict((*source_errors, *verdict.blocking), verdict.warnings, verdict.preexisting)
 
 
@@ -231,15 +232,20 @@ def _article_verdict(
     changes: Sequence[Change],
     content: snapshot.Content,
     resolved: frozenset[str],
+    *,
+    include_orphans: bool,
 ) -> Verdict:
     """Lint changed files and check corpus names and references into removed paths."""
-    changed = frozenset((*changed_articles(changes), *changed_open_questions(changes)))
-    article_paths = frozenset(changed_articles(changes))
+    staged_articles = frozenset(changed_articles(changes))
+    changed = frozenset((*staged_articles, *changed_open_questions(changes)))
     vanished = vanished_paths(changes)
     documents: dict[str, model.Document] = {}
     findings: list[lint.Finding] = []
     page_names: list[names.PageName] = []
-    for relpath in sorted(article_paths):
+    corpus_articles = frozenset(content.markdown_files(ARTICLES))
+    snapshot.prefetch_blobs(content, corpus_articles | staged_articles)
+
+    for relpath in sorted(staged_articles):
         try:
             raw = content.read_bytes(relpath)
         except (ValueError, OSError) as error:
@@ -252,7 +258,7 @@ def _article_verdict(
             findings.append(lint.Finding(relpath, 1, "error", "article is not valid UTF-8"))
         findings.extend(lint.check_document(documents[relpath]))
 
-    for relpath in content.markdown_files(ARTICLES):
+    for relpath in sorted(corpus_articles):
         try:
             document = documents.get(relpath)
             if document is None:
@@ -280,15 +286,15 @@ def _article_verdict(
     verdict = classify(findings, changed, vanished - resolved)
     warnings = list(verdict.warnings)
 
-    if article_paths:
-        orphan_paths = set(content.matching_markdown(article_paths)) | article_paths
+    if include_orphans and staged_articles:
+        orphan_paths = set(content.matching_markdown(staged_articles)) | staged_articles
         orphan_documents = _read_documents(content, orphan_paths, existing=documents)
         warnings.extend(
             finding
             for finding in lint.orphan_findings(
                 LinkIndex(root, content=content, documents=orphan_documents)
             )
-            if finding.path in article_paths
+            if finding.path in staged_articles
         )
     return Verdict(verdict.blocking, tuple(warnings), verdict.preexisting)
 
