@@ -370,7 +370,7 @@ def test_conflict_options_are_checked_before_writing(
     assert git(content, "status", "--porcelain") == ""
 
 
-def test_conflict_claims_split_at_the_last_equals_and_numbered_targets_store_slugs(
+def test_conflict_claims_split_at_the_last_equals_and_targets_require_slugs(
     content: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     status, out, err = run_gap(
@@ -384,7 +384,7 @@ def test_conflict_claims_split_at_the_last_equals_and_numbered_targets_store_slu
         "--kind",
         "conflict",
         "--target",
-        "knowledge/infra/nas.md#1",
+        "knowledge/infra/nas.md#restart-order",
         "--claim",
         "The version is A=B=sources/vendor-guide.md#1",
         "--claim",
@@ -399,6 +399,35 @@ def test_conflict_claims_split_at_the_last_equals_and_numbered_targets_store_slu
         question.Claim("The version is A=B", "sources/vendor-guide.md#1"),
         question.Claim("The version is C", "Alex, 2026-11-01"),
     )
+
+
+@pytest.mark.parametrize("fragment", ["1", "Restart order"])
+def test_conflict_targets_do_not_store_numbered_or_raw_heading_fragments(
+    content: Path, capsys: pytest.CaptureFixture[str], fragment: str
+) -> None:
+    before = open_questions(content)
+    status, out, err = run_gap(
+        capsys,
+        "--title",
+        "Invalid target",
+        "--body",
+        "The records disagree.",
+        "--context",
+        "infra",
+        "--kind",
+        "conflict",
+        "--target",
+        f"knowledge/infra/nas.md#{fragment}",
+        "--claim",
+        "First=sources/vendor-guide.md",
+        "--claim",
+        "Second=Alex, 2026-11-01",
+    )
+
+    assert status == 1
+    assert out == ""
+    assert "conflict target has no heading slug" in err
+    assert open_questions(content) == before
 
 
 @pytest.mark.parametrize(
@@ -649,7 +678,7 @@ def test_gap_validates_conflict_targets_against_the_index_snapshot(
         "--kind",
         "conflict",
         "--target",
-        "knowledge/infra/nas.md#1.1",
+        "knowledge/infra/nas.md#staged-child",
         "--claim",
         "First=sources/vendor-guide.md",
         "--claim",
@@ -678,7 +707,7 @@ def test_identical_claims_are_refused_before_writing(
         "--kind",
         "conflict",
         "--target",
-        "knowledge/infra/nas.md#1",
+        "knowledge/infra/nas.md#restart-order",
         "--claim",
         "Same=sources/vendor-guide.md",
         "--claim",

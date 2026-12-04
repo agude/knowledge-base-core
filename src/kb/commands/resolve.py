@@ -378,7 +378,7 @@ def _question_path(root: Path, word: str) -> str:
 
 
 def _destination_locator(root: Path, word: str) -> str:
-    """Resolve DESTINATION as a current kb read locator under knowledge/."""
+    """Resolve DESTINATION as a heading slug or whole article under knowledge/."""
     locator = parse_locator(word)
     relpath = corpus.resolve_path(root, locator.path, WHO)
     if relpath is None:
@@ -393,12 +393,11 @@ def _destination_locator(root: Path, word: str) -> str:
     document = corpus.read_document(root, relpath)
     if locator.fragment is None:
         return relpath
-    if locators.select(document, locator.fragment) is None:
-        listing = [f"  {line}" for line in locators.outline(document)]
-        detail = "\n".join(
-            [f"{WHO}: {relpath} has no section {locator.fragment}. Its locators:", *listing]
-        )
-        raise KbError(detail)
+    if (
+        locators.NUMBERED.fullmatch(locator.fragment)
+        or locators.select_heading_slug(document, locator.fragment) is None
+    ):
+        raise KbError(f"{WHO}: destination must use a GitHub heading slug: {word}")
     return f"{relpath}#{locator.fragment}"
 
 

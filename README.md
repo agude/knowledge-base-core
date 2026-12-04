@@ -687,10 +687,10 @@ kb resolve QUESTION --answer TEXT --obsolete
 
 `QUESTION` must resolve to one file under `questions/open/`. For gaps and
 conflicts, supply `--answer TEXT` and exactly one of `--destination` and
-`--obsolete`. An answered question's destination
-must be a locator that `kb read` resolves under `knowledge/`, including a
-valid section fragment. The command stores its canonical content-relative
-locator. `--obsolete` marks a question that no longer needs an answer and does
+`--obsolete`. An answered question's destination must name a whole article or
+use a GitHub heading slug under `knowledge/`. Numbered locators are accepted
+only by `read` and `edit`; they are not stored. The command stores the
+content-relative locator. `--obsolete` marks a question that no longer needs an answer and does
 not store a destination. `--answer -` reads UTF-8 text from standard input,
 drops a leading byte-order mark, and stores CRLF line endings as LF; the answer
 must contain non-whitespace text.
@@ -743,7 +743,7 @@ kb gap --title "Where is the backup disk?" \
   --context knowledge/infra
 # Replace this example path with the Wrote path returned above.
 kb resolve questions/open/REPLACE_WITH_FILE.md --answer "The disk is stored on the NAS." \
-  --destination knowledge/infra/nas.md#1
+  --destination knowledge/infra/nas.md#restart-order
 kb questions --context infra
 kb questions --context infra --all
 ```
@@ -887,9 +887,9 @@ Use `kb edit` to place article text, then pass its printed locator to
 `complete`. After completion, run `kb lint` on changed articles. Resolve
 questions with `kb resolve` when evidence supports an answer.
 
-`incorporated` accepts a whole knowledge article or a readable section.
-`duplicate` requires a numbered section. Both can name multiple destinations;
-the manifest stores each canonical locator and its current heading. `ephemeral`
+`incorporated` accepts a whole knowledge article or a heading slug.
+`duplicate` requires a section heading slug. Both can name multiple
+destinations; the manifest stores each locator and its current heading. `ephemeral`
 accepts no destination and requires a single-line reason. Completion adds the
 batch identifier, the original file's hash, and an ephemeral reason to the
 archived observation. The manifest keeps the disposition, the full destination
@@ -943,13 +943,11 @@ Source-only changes run V5 and check references to removed paths.
 
 Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
-must still name the recorded destination locators and headings. When an edit
-renumbered a destination section and its recorded heading is still unique at
-that level in the article, finish updates the manifest and prints
-`Renumbered destination: FILENAME: OLD -> NEW | HEADING`. Any other changed
-destination refuses publication and names the `kb curate amend` command that
-corrects it. Missing or changed archives refuse publication without changing
-files or staging. A retry after the publication commit already exists publishes that
+must still name the recorded destination slugs and headings. A changed or
+removed destination refuses publication and names the `kb curate amend`
+command that corrects it. Moving a section does not change its slug. Missing
+or changed archives refuse publication without changing files or staging. A
+retry after the publication commit already exists publishes that
 commit instead of creating another.
 
 Finish stages exactly the publication set, checks the staged paths against it,

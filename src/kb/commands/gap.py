@@ -11,7 +11,6 @@ from pathlib import Path
 from kb import (
     areas,
     args,
-    corpus,
     dates,
     footnotes,
     lint,
@@ -170,7 +169,7 @@ def _record(
         content = snapshot.read_index(root, lazy=True)
         resolver = areas.PathResolver(content)
         canonical_context = resolver.storage_area(context, WHO)
-        canonical_target = None if target is None else _canonical_target(resolver, content, target)
+        canonical_target = None if target is None else _canonical_target(resolver, target)
         canonical_claims = _canonical_claims(resolver, claims)
         text = question.render(
             title,
@@ -203,8 +202,8 @@ def _record(
     )
 
 
-def _canonical_target(resolver: areas.PathResolver, content: snapshot.Content, value: str) -> str:
-    """Store a staged article path and convert a numbered target to its heading slug."""
+def _canonical_target(resolver: areas.PathResolver, value: str) -> str:
+    """Store a staged article path while preserving its required heading slug."""
     locator = locators.parse_locator(value)
     try:
         path = resolver.canonical_file(
@@ -218,13 +217,9 @@ def _canonical_target(resolver: areas.PathResolver, content: snapshot.Content, v
             return value
         if locator.fragment is None:
             return path
-        document = model.parse(path, corpus.decode_text(content.read_bytes(path)))
     except (OSError, RuntimeError, ValueError):
         return value
-    fragment = locator.fragment
-    if locators.NUMBERED.fullmatch(fragment):
-        fragment = locators.heading_anchor(document, fragment) or fragment
-    return f"{path}#{fragment}"
+    return f"{path}#{locator.fragment}"
 
 
 def _canonical_claims(

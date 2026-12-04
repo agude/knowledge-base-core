@@ -20,7 +20,6 @@ from kb.model import Document, Section
 from kb.model import heading as parse_heading
 
 NUMBERED = re.compile(r"[0-9]+(?:\.[0-9]+)?")
-LEGACY_PAGE_TARGETS = ("title", "top")
 
 _NON_SLUG = re.compile(r"[^A-Za-z0-9 _-]")
 _WHITESPACE = re.compile(r"[ \t\f\v]+")
@@ -114,7 +113,7 @@ def cited_disputed_lines(
     page_line = None
     if (start, end) == (document.body_start, document.top_end):
         titles = list(disputes.get(document.path, ()))
-        for fragment in LEGACY_PAGE_TARGETS:
+        for fragment in ("title", "top"):
             legacy_titles = disputes.get(f"{document.path}#{fragment}", ())
             if legacy_titles and is_legacy_page_target(document, fragment):
                 titles.extend(legacy_titles)
@@ -177,7 +176,7 @@ def heading_anchor(document: Document, fragment: str) -> str | None:
 
 def is_legacy_page_target(document: Document, fragment: str) -> bool:
     """Recognize old page conflict fragments when no heading owns that slug."""
-    return fragment in LEGACY_PAGE_TARGETS and fragment not in heading_anchors(document).values()
+    return fragment in {"title", "top"} and fragment not in heading_anchors(document).values()
 
 
 def page_notice_line(document: Document) -> int:

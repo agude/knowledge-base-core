@@ -883,9 +883,9 @@ def test_complete_archives_each_outcome_with_canonical_destinations_without_comm
         incorporated_name,
         "--disposition",
         "incorporated",
-        "knowledge/curation/network.md#01",
-        "knowledge/curation/network.md#1",
-        "knowledge/curation/services.md#1",
+        "knowledge/curation/network.md#access",
+        "knowledge/curation/network.md#access",
+        "knowledge/curation/services.md#order",
     )
     duplicate = git_kb(
         "curate",
@@ -894,7 +894,7 @@ def test_complete_archives_each_outcome_with_canonical_destinations_without_comm
         duplicate_name,
         "--disposition",
         "duplicate",
-        "knowledge/curation/network.md#1",
+        "knowledge/curation/network.md#access",
     )
     ephemeral = git_kb(
         "curate",
@@ -922,8 +922,8 @@ def test_complete_archives_each_outcome_with_canonical_destinations_without_comm
     members = {member["filename"]: member for member in state["members"]}
     assert members[incorporated_name]["status"] == "complete"
     assert members[incorporated_name]["destinations"] == [
-        {"locator": "knowledge/curation/network.md#1", "heading": "Access"},
-        {"locator": "knowledge/curation/services.md#1", "heading": "Order"},
+        {"locator": "knowledge/curation/network.md#access", "heading": "Access"},
+        {"locator": "knowledge/curation/services.md#order", "heading": "Order"},
     ]
     assert members[duplicate_name]["disposition"] == "duplicate"
     assert members[ephemeral_name]["disposition"] == "ephemeral"
@@ -958,8 +958,8 @@ def test_complete_archives_each_outcome_with_canonical_destinations_without_comm
         incorporated_name,
         "--disposition",
         "incorporated",
-        "knowledge/curation/network.md#1",
-        "knowledge/curation/services.md#1",
+        "knowledge/curation/network.md#access",
+        "knowledge/curation/services.md#order",
     )
     assert repeated.returncode == 0, repeated.stderr
     assert archived_path.stat().st_mtime_ns == archive_mtime
@@ -1016,7 +1016,7 @@ def test_complete_rejects_missing_ambiguous_and_unsectioned_duplicate_destinatio
 
     _failure(missing, "no such destination")
     _failure(ambiguous, "matches 2 files")
-    _failure(unsectioned, "duplicate destinations must name numbered sections")
+    _failure(unsectioned, "duplicate destinations must name section heading slugs")
     assert _pending(git_kb, filename).read_bytes() == content
     assert not (git_kb.content / "observations/archived" / filename).exists()
     assert (
@@ -1348,7 +1348,7 @@ def test_complete_refuses_a_different_outcome_from_the_stored_intent(git_kb: Kb)
         filename,
         "--disposition",
         "incorporated",
-        "knowledge/infra/nas.md#1",
+        "knowledge/infra/nas.md#restart-order",
     )
 
     assert result.returncode == 1
@@ -1590,7 +1590,7 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
         "duplicate.md",
         "--disposition",
         "duplicate",
-        "knowledge/workflow.md#1",
+        "knowledge/workflow.md#2-duplicate-fact",
     )
     assert duplicate.returncode == 0, duplicate.stderr
     ephemeral = git_kb(
@@ -1662,7 +1662,7 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
         "--answer",
         "The local workflow retains a reusable example.",
         "--destination",
-        "knowledge/workflow.md#1",
+        "knowledge/workflow.md#1-incorporated-fact",
     )
     assert resolve.returncode == 0, resolve.stderr
     assert not (git_kb.content / "questions/open/20261001T090000-bbbb2222.md").exists()

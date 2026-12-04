@@ -46,10 +46,10 @@ def rewrite_page(
     if title is not None and (not moving or title != document.title):
         text, note = edit_title(text, document, title, keep_alias=moving)
     revised = model.parse(new, text)
-    heading_map = _changed_heading_anchors(document, revised)
+    heading_map = _heading_anchor_targets(document, revised)
     page_target_fragments = frozenset(
         fragment
-        for fragment in locators.LEGACY_PAGE_TARGETS
+        for fragment in ("title", "top")
         if text != article.text
         and locators.is_legacy_page_target(document, fragment)
         and not locators.is_legacy_page_target(revised, fragment)
@@ -232,18 +232,34 @@ def heading_text(title: str) -> str:
     return heading if model.heading(f"# {heading}") == (1, heading) else heading + " #"
 
 
-def _changed_heading_anchors(
-    before: model.Document, after: model.Document
-) -> dict[str, str | None]:
-    """Map changed anchors for headings at the same body-relative line."""
+def _heading_anchor_targets(before: model.Document, after: model.Document) -> dict[str, str | None]:
+    """Map heading aliases to current GitHub anchors at matching body-relative lines."""
     old_anchors = locators.heading_anchors(before)
     new_anchors = locators.heading_anchors(after)
     new_by_body_line = {line - after.body_start: anchor for line, anchor in new_anchors.items()}
-    return {
-        old_anchor: new_anchor
-        for line, old_anchor in old_anchors.items()
-        if old_anchor != (new_anchor := new_by_body_line.get(line - before.body_start))
-    }
+    sections = {section.start: section.key for section in before.sections}
+    targets: dict[str, str | None] = {}
+    for line, old_anchor in old_anchors.items():
+        targets[locators.lower_heading(old_anchor)] = new_by_body_line.get(line - before.body_start)
+    for line in old_anchors:
+        new_anchor = new_by_body_line.get(line - before.body_start)
+        heading = model.heading(before.lines[line])
+        if heading is None:
+            continue
+        aliases = {heading[1], locators.legacy_heading_slug(heading[1])}
+        if line in sections:
+            aliases.add(sections[line])
+        for alias in aliases:
+            if alias:
+                targets.setdefault(locators.lower_heading(alias), new_anchor)
+    for alias in ("title", "top"):
+        targets.setdefault(
+            alias,
+            new_by_body_line.get(before.h1_positions[0] - before.body_start)
+            if before.h1_positions
+            else None,
+        )
+    return targets
 
 
 def questions_with_context(root: Path, page: str, who: str) -> list[str]:

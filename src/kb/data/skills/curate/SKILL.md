@@ -192,13 +192,14 @@ in knowledge pages use heading slugs, for example `nas.md#restart-order`,
 not numbered fragments.
 
 For an incorporated fact, use `kb edit` to place the text, then pass the
-printed locator to `complete`. Cite Decisions and History entries and facts
-with an `as of` date as described above.
+article path or its GitHub heading slug to `complete`. Numbered locators
+printed by `kb edit` are for `read` and `edit` only. Cite Decisions and History
+entries and facts with an `as of` date as described above.
 
 Settle each observation with exactly one outcome:
 
-- `kb curate complete RUN FILENAME --disposition incorporated LOCATOR...` — use when the durable fact is now in a page. A locator can name the whole article or a readable section.
-- `kb curate complete RUN FILENAME --disposition duplicate LOCATOR...` — use when a page already records the same fact. Name a numbered section.
+- `kb curate complete RUN FILENAME --disposition incorporated LOCATOR...` — use when the durable fact is now in a page. A locator can name the whole article or a heading slug.
+- `kb curate complete RUN FILENAME --disposition duplicate LOCATOR...` — use when a page already records the same fact. Name a section heading slug.
 - `kb curate complete RUN FILENAME --disposition ephemeral --reason TEXT` — use when the observation has no durable value; give a brief, single-line reason.
 - `kb curate defer RUN FILENAME --reason TEXT` — use when more research or a later decision is needed and the input is unchanged.
 - `kb curate drop RUN FILENAME --reason TEXT` — use only when another writer changed or removed the selected input; explain what happened.

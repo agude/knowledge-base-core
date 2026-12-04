@@ -18,10 +18,10 @@ TODAY = date(2026, 10, 26)
             '---\ntitle: "Quoted \\"question\\""\ncreated: 2026-10-01\n---\n\nQuestion.\n',
             "answered",
             "Answer.",
-            "knowledge/infra/nas.md#1",
+            "knowledge/infra/nas.md#restart-order",
             '---\ntitle: "Quoted \\"question\\""\ncreated: 2026-10-01\n'
             "resolved: 2026-10-26\nresolution: answered\n"
-            'destination: "knowledge/infra/nas.md#1"\n---\n\nQuestion.\n'
+            'destination: "knowledge/infra/nas.md#restart-order"\n---\n\nQuestion.\n'
             "\n## Resolution (2026-10-26)\n\nAnswer.\n",
         ),
         (

@@ -167,7 +167,7 @@ def test_conflict_question_disputes_a_section_and_resolves_unchanged(git_kb: Kb)
         "--answer",
         "Use the schedule in the archived record.",
         "--destination",
-        "knowledge/infra/backups.md#1",
+        "knowledge/infra/backups.md#schedule",
     )
     assert resolved.returncode == 0, resolved.stderr
     assert "questions/resolved/" in resolved.stdout

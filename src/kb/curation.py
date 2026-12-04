@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 from typing import Literal, cast
 
 from kb import articles, dates
-from kb.locators import parse_locator
+from kb.locators import heading_slug, parse_locator
 
 SCHEMA_VERSION = 3
 PAGE_SCHEMA_VERSION = 4
@@ -452,6 +452,7 @@ def validate_destination(destination: Destination) -> None:
         locator.fragment is not None
         and locator.fragment not in _DESTINATION_FRAGMENTS
         and not _SECTION.fullmatch(locator.fragment)
+        and heading_slug(locator.fragment) != locator.fragment
     ):
         raise StateError(f"invalid destination fragment: {locator.fragment!r}")
     canonical = path if locator.fragment is None else f"{path}#{locator.fragment}"

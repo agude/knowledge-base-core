@@ -41,7 +41,7 @@ def test_resolve_uses_the_content_root_for_lock_and_publication(
         "--answer",
         "The NAS restart order is recorded.",
         "--destination",
-        "knowledge/infra/nas.md#1",
+        "knowledge/infra/nas.md#restart-order",
     )
 
     assert result.returncode == 0, result.stderr

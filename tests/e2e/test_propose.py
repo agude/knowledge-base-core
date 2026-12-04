@@ -384,7 +384,7 @@ def test_resolve_refuses_proposal_and_gap_outcomes_used_on_the_wrong_kind(git_kb
         "--answer",
         "A gap answer.",
         "--destination",
-        "knowledge/infra/nas.md#1",
+        "knowledge/infra/nas.md#restart-order",
     )
     missing_obsolete_answer = git_kb(
         "resolve", "questions/open/20261001T090000-bbbb2222.md", "--obsolete"

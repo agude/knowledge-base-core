@@ -494,12 +494,17 @@ def _destination_anchors(
     article_slugs: dict[str, dict[str, str]] = {}
     for destination in destinations:
         path, _, fragment = destination.locator.partition("#")
-        if not locators.NUMBERED.fullmatch(fragment):
+        if not fragment:
             continue
         if path not in article_slugs:
             document = model.parse(path, corpus.decode_text(content.read_bytes(path)))
             article_slugs[path] = locators.section_slugs(document)
         slug = article_slugs[path].get(fragment)
+        if slug is None and fragment in {"title", "top"}:
+            document = model.parse(path, corpus.decode_text(content.read_bytes(path)))
+            slug = locators.heading_anchor(document, fragment)
         if slug:
             anchors[destination.locator] = f"{path}#{slug}"
+        elif fragment in {"title", "top"}:
+            anchors[destination.locator] = path
     return anchors

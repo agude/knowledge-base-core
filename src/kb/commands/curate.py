@@ -131,8 +131,7 @@ SPEC = Spec(
         "Manage curation batches. Start selects bounded input or opens a page batch; status reports "
         "persisted progress and local publication state without changing files or contacting "
         "origin. Complete archives unchanged observations and records outcomes and destinations. "
-        "Amend corrects a completed member's destinations. Finish "
-        "renumbers destinations whose heading moved, validates "
+        "Amend corrects a completed member's destinations. Finish validates "
         "a settled batch, commits it once, and pushes it. Triage archives pending transcripts "
         "that curation skips."
     ),
@@ -904,7 +903,7 @@ def _finish(
             reviewed=reviewed,
         )
     _require_index_clean(root)
-    batch = _require_completed_members(root, git_directory, batch)
+    batch = _require_completed_members(root, batch)
     changes = _publication_changes(root, batch)
     remote_status, fetch_error = _publication_preflight(
         root,
@@ -1036,15 +1035,8 @@ def _publication_message(
     return publish.render_message(batch.id, batch, changes, content)
 
 
-def _require_completed_members(
-    root: Path, git_directory: Path, batch: curation.Batch
-) -> curation.Batch:
-    """Recheck completed archives and recorded destinations before staging a new commit.
-
-    A destination section whose number changed but whose heading is still unique in its
-    article is renumbered in the manifest, and the change is reported.
-    """
-    updated = batch
+def _require_completed_members(root: Path, batch: curation.Batch) -> curation.Batch:
+    """Recheck completed archives and recorded destinations before staging a new commit."""
     for member in batch.members:
         if member.status != "complete":
             continue
@@ -1057,63 +1049,27 @@ def _require_completed_members(
                 f"{WHO}: completed archive {member.filename} is missing or changed; inspect manually"
             )
         if member.disposition in {"incorporated", "duplicate"}:
-            destinations = _requested_destinations(
-                root,
-                [item.locator for item in member.destinations],
-                member.disposition,
-                member.reason,
-            )
+            try:
+                destinations = _requested_destinations(
+                    root,
+                    [item.locator for item in member.destinations],
+                    member.disposition,
+                    member.reason,
+                    allow_legacy=True,
+                )
+            except KbError as error:
+                raise _destination_changed(batch, member) from error
             if destinations == member.destinations:
                 continue
-            renumbered = _renumbered_destinations(root, member)
-            if renumbered is None:
-                raise KbError(
-                    f"{WHO}: a destination heading changed for {member.filename}; correct it "
-                    f"with: kb curate amend {batch.id} {member.filename} LOCATOR..."
-                )
-            for old, new in zip(member.destinations, renumbered, strict=True):
-                if old.locator != new.locator:
-                    sys.stdout.write(
-                        f"Renumbered destination: {member.filename}: {old.locator} -> "
-                        f"{new.locator} | {new.heading}\n"
-                    )
-            updated = curation.replace_member(
-                updated, dataclasses.replace(member, destinations=renumbered)
-            )
-    if updated != batch:
-        _replace_manifest(git_directory, batch_path(root, batch.id), updated)
-    return updated
+            raise _destination_changed(batch, member)
+    return batch
 
 
-def _renumbered_destinations(
-    root: Path, member: curation.Member
-) -> tuple[curation.Destination, ...] | None:
-    """Destinations re-resolved by recorded heading, or None when one cannot be found once."""
-    result: list[curation.Destination] = []
-    for destination in member.destinations:
-        locator = locators.parse_locator(destination.locator)
-        fragment = locator.fragment
-        if fragment is None or locators.NUMBERED.fullmatch(fragment) is None:
-            current = _requested_destinations(
-                root, [destination.locator], cast(curation.Disposition, member.disposition), None
-            )
-            if current != (destination,):
-                return None
-            result.append(destination)
-            continue
-        if not (root / locator.path).is_file():
-            return None
-        document = corpus.read_document(root, locator.path)
-        level = 2 if "." not in fragment else 3
-        matches = [
-            item
-            for item in document.sections
-            if item.heading == destination.heading and item.level == level
-        ]
-        if len(matches) != 1:
-            return None
-        result.append(curation.Destination(f"{locator.path}#{matches[0].key}", destination.heading))
-    return tuple(result)
+def _destination_changed(batch: curation.Batch, member: curation.Member) -> KbError:
+    return KbError(
+        f"{WHO}: a destination heading changed for {member.filename}; correct it "
+        f"with: kb curate amend {batch.id} {member.filename} LOCATOR..."
+    )
 
 
 def _resume_publication(
@@ -1654,13 +1610,22 @@ def _complete(
     member = next((item for item in batch.members if item.filename == filename), None)
     if member is None:
         raise KbError(f"{WHO}: not a batch member")
-    try:
-        destinations = _requested_destinations(root, destination_words, disposition, reason)
-    except KbError as error:
-        if member.status != "archiving":
-            raise
-        command = shlex.join(_completion_words(batch.id, member))
-        raise KbError(f"{error}; resume with: {command}") from error
+    stored_locators = tuple(item.locator for item in member.destinations)
+    if (
+        member.status == "archiving"
+        and member.disposition == disposition
+        and member.reason == reason
+        and tuple(destination_words) == stored_locators
+    ):
+        destinations = member.destinations
+    else:
+        try:
+            destinations = _requested_destinations(root, destination_words, disposition, reason)
+        except KbError as error:
+            if member.status != "archiving":
+                raise
+            command = shlex.join(_completion_words(batch.id, member))
+            raise KbError(f"{error}; resume with: {command}") from error
 
     if member.status == "complete":
         if not _same_outcome(member, disposition, destinations, reason):
@@ -1798,14 +1763,18 @@ def _resume_archive(
 ) -> str:
     """Apply the recovery table to an already persisted archive intent."""
     root = context.root
-    stored_destinations = _requested_destinations(
-        root,
-        [destination.locator for destination in member.destinations],
-        cast(curation.Disposition, member.disposition),
-        member.reason,
-    )
+    try:
+        stored_destinations = _requested_destinations(
+            root,
+            [destination.locator for destination in member.destinations],
+            cast(curation.Disposition, member.disposition),
+            member.reason,
+            allow_legacy=True,
+        )
+    except KbError as error:
+        raise KbError(f"{WHO}: destination heading changed since the archive intent") from error
     if stored_destinations != member.destinations:
-        raise KbError(f"{WHO}: a destination heading changed; inspect the archive intent")
+        raise KbError(f"{WHO}: destination heading changed since the archive intent")
     _refuse_inbound_pending_references(root, member.filename)
 
     pending_bytes = _member_file_bytes(root, PENDING, member.filename)
@@ -1882,6 +1851,8 @@ def _requested_destinations(
     words: Sequence[str],
     disposition: curation.Disposition,
     reason: str | None,
+    *,
+    allow_legacy: bool = False,
 ) -> tuple[curation.Destination, ...]:
     """Resolve, canonicalize, and validate a caller's outcome destinations."""
     if disposition == "ephemeral":
@@ -1910,20 +1881,27 @@ def _requested_destinations(
         document = corpus.read_document(root, relpath)
         fragment = locator.fragment
         heading: str | None = None
+        selection = None
         if fragment is not None:
-            selection = locators.select(document, fragment)
+            if not locators.NUMBERED.fullmatch(fragment):
+                selection = locators.select_heading_slug(document, fragment)
+            if selection is None and allow_legacy:
+                selection = locators.select(document, fragment)
             if selection is None:
                 available = [f"  {item}" for item in locators.outline(document)]
                 raise KbError(
                     "\n".join(
-                        [f"{WHO}: {relpath} has no section {fragment}. Its locators:", *available]
+                        [
+                            f"{WHO}: {relpath} has no heading slug {fragment}. Its locators:",
+                            *available,
+                        ]
                     )
                 )
             heading = selection.heading
         if disposition == "duplicate" and (
-            fragment is None or locators.NUMBERED.fullmatch(fragment) is None
+            fragment is None or selection is None or selection.section is None
         ):
-            raise KbError(f"{WHO}: duplicate destinations must name numbered sections")
+            raise KbError(f"{WHO}: duplicate destinations must name section heading slugs")
         canonical = relpath if fragment is None else f"{relpath}#{fragment}"
         if canonical in seen:
             continue

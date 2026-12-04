@@ -58,7 +58,7 @@ def test_complete_and_finish_preserve_legacy_sources_and_record_heading_slugs(gi
         "front.md",
         "--disposition",
         "incorporated",
-        "knowledge/workflow.md#1",
+        "knowledge/workflow.md#first",
     )
     section = git_kb(
         "curate",
@@ -67,7 +67,7 @@ def test_complete_and_finish_preserve_legacy_sources_and_record_heading_slugs(gi
         "section.md",
         "--disposition",
         "duplicate",
-        "knowledge/workflow.md#2",
+        "knowledge/workflow.md#second",
     )
 
     assert front.returncode == 0, front.stderr
@@ -83,7 +83,7 @@ def test_complete_and_finish_preserve_legacy_sources_and_record_heading_slugs(gi
     assert "section.md: duplicate -> knowledge/workflow.md#second\n" in message
 
 
-def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
+def test_finish_keeps_a_destination_slug_when_its_section_moves(git_kb: Kb) -> None:
     run = _batch(git_kb, "front.md")
     completed = git_kb(
         "curate",
@@ -92,7 +92,7 @@ def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
         "front.md",
         "--disposition",
         "incorporated",
-        "knowledge/workflow.md#2",
+        "knowledge/workflow.md#second",
     )
     assert completed.returncode == 0, completed.stderr
     inserted = git_kb(
@@ -103,12 +103,8 @@ def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
     finished = git_kb("curate", "finish", run, "--no-push")
 
     assert finished.returncode == 0, finished.stderr
-    assert finished.stdout.startswith(
-        "Renumbered destination: front.md: knowledge/workflow.md#2 -> "
-        "knowledge/workflow.md#3 | Second\n"
-    )
     assert _destinations(git_kb, run, "front.md") == [
-        {"locator": "knowledge/workflow.md#3", "heading": "Second"}
+        {"locator": "knowledge/workflow.md#second", "heading": "Second"}
     ]
     message = run_git(git_kb.content, "log", "-1", "--format=%B")
     assert "front.md: incorporated -> knowledge/workflow.md#second\n" in message
@@ -120,7 +116,7 @@ def test_finish_uses_unicode_and_unique_document_order_anchors(git_kb: Kb) -> No
         ARTICLE + "\n## 日本語\n## Café -- 2!\n### Café -- 2!\n## Café -- 2!\n## !!!\n",
         encoding="utf-8",
     )
-    locators = ("#6", "#5", "#3", "#4.1", "#4")
+    locators = ("#café----2-2", "#日本語", "#café----2-1", "#café----2")
     completed = git_kb(
         "curate",
         "complete",
@@ -137,7 +133,7 @@ def test_finish_uses_unicode_and_unique_document_order_anchors(git_kb: Kb) -> No
     assert finished.returncode == 0, finished.stderr
     message = run_git(git_kb.content, "log", "-1", "--format=%B")
     assert (
-        "front.md: incorporated -> knowledge/workflow.md#6, knowledge/workflow.md#café----2-2, "
+        "front.md: incorporated -> knowledge/workflow.md#café----2-2, "
         "knowledge/workflow.md#日本語, knowledge/workflow.md#café----2-1, "
         "knowledge/workflow.md#café----2\n"
     ) in message
@@ -152,7 +148,7 @@ def test_finish_publishes_an_article_with_lint_warnings_and_reports_them(git_kb:
         "front.md",
         "--disposition",
         "incorporated",
-        "knowledge/workflow.md#1",
+        "knowledge/workflow.md#first",
     )
     assert completed.returncode == 0, completed.stderr
     article = _article(git_kb)
@@ -177,7 +173,7 @@ def test_a_removed_destination_heading_names_amend_and_amend_fixes_it(git_kb: Kb
         "front.md",
         "--disposition",
         "incorporated",
-        "knowledge/workflow.md#1",
+        "knowledge/workflow.md#first",
     )
     assert completed.returncode == 0, completed.stderr
     renamed = git_kb(
@@ -186,7 +182,7 @@ def test_a_removed_destination_heading_names_amend_and_amend_fixes_it(git_kb: Kb
     assert renamed.returncode == 0, renamed.stderr
 
     refused = git_kb("curate", "finish", run, "--no-push")
-    amended = git_kb("curate", "amend", run, "front.md", "knowledge/workflow.md#2")
+    amended = git_kb("curate", "amend", run, "front.md", "knowledge/workflow.md#second")
     finished = git_kb("curate", "finish", run, "--no-push")
 
     assert refused.returncode == 1
@@ -195,10 +191,10 @@ def test_a_removed_destination_heading_names_amend_and_amend_fixes_it(git_kb: Kb
         f"kb curate amend {run} front.md LOCATOR...\n"
     )
     assert amended.returncode == 0, amended.stderr
-    assert amended.stdout == "Amended: front.md -> knowledge/workflow.md#2\n"
+    assert amended.stdout == "Amended: front.md -> knowledge/workflow.md#second\n"
     assert finished.returncode == 0, finished.stderr
     assert _destinations(git_kb, run, "front.md") == [
-        {"locator": "knowledge/workflow.md#2", "heading": "Second"}
+        {"locator": "knowledge/workflow.md#second", "heading": "Second"}
     ]
 
 
@@ -215,8 +211,8 @@ def test_amend_refuses_members_that_are_not_completed_with_destinations(git_kb: 
         "Session detail",
     )
 
-    pending = git_kb("curate", "amend", run, "front.md", "knowledge/workflow.md#1")
-    ephemeral = git_kb("curate", "amend", run, "brief.md", "knowledge/workflow.md#1")
+    pending = git_kb("curate", "amend", run, "front.md", "knowledge/workflow.md#first")
+    ephemeral = git_kb("curate", "amend", run, "brief.md", "knowledge/workflow.md#first")
     usage = git_kb("curate", "amend", run, "front.md")
 
     message = "curate: only a completed incorporated or duplicate member can be amended\n"

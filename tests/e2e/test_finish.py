@@ -97,7 +97,13 @@ def _settled_batch(kb: Kb) -> str:
     (pending / "dropped.md").unlink()
     steps = [
         ("complete", "incorporated.md", "--disposition", "incorporated", "knowledge/workflow.md"),
-        ("complete", "duplicate.md", "--disposition", "duplicate", "knowledge/workflow.md#2"),
+        (
+            "complete",
+            "duplicate.md",
+            "--disposition",
+            "duplicate",
+            "knowledge/workflow.md#2-duplicate-fact",
+        ),
         (
             "complete",
             "ephemeral.md",
@@ -119,7 +125,7 @@ def _settled_batch(kb: Kb) -> str:
         "--answer",
         "The local workflow retains a reusable example.",
         "--destination",
-        "knowledge/workflow.md#1",
+        "knowledge/workflow.md#1-incorporated-fact",
     )
     assert resolved.returncode == 0, resolved.stderr
     assert resolved.stdout == (

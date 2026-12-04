@@ -384,7 +384,7 @@ def test_each_wiki_rule_has_one_skill_owner(owner: str, key_phrase: str) -> None
         ("knowledge-base", "kb observe --title TITLE --body TEXT"),
         ("knowledge-base", "kb gap --title TITLE --body TEXT --context PATH"),
         ("knowledge-base", "kb propose --title TITLE --target TARGET --body TEXT|-"),
-        ("knowledge-base", "kb resolve QUESTION --answer TEXT --destination ARTICLE#N"),
+        ("knowledge-base", "kb resolve QUESTION --answer TEXT --destination ARTICLE#SLUG"),
         ("knowledge-base", "kb resolve QUESTION --answer TEXT --obsolete"),
         ("knowledge-base", "kb resolve QUESTION --applied TEXT"),
         (

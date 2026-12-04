@@ -691,8 +691,12 @@ def test_complete_scans_supplied_text_and_cleans_secret_scan_files(
 @pytest.mark.parametrize(
     ("disposition", "destinations", "reason"),
     [
-        ("incorporated", ["knowledge/topic.md#1"], None),
-        ("duplicate", ["knowledge/topic.md#1", "knowledge/topic.md#1"], None),
+        ("incorporated", ["knowledge/topic.md#1-first-section"], None),
+        (
+            "duplicate",
+            ["knowledge/topic.md#1-first-section", "knowledge/topic.md#1-first-section"],
+            None,
+        ),
         ("ephemeral", [], "Temporary evidence"),
     ],
 )
@@ -726,7 +730,7 @@ def test_complete_publishes_each_outcome_and_is_idempotent(
     if disposition == "ephemeral":
         assert b'curation_reason: "Temporary evidence"' in archived
     else:
-        assert member.destinations[0].locator == "knowledge/topic.md#1"
+        assert member.destinations[0].locator == "knowledge/topic.md#1-first-section"
         assert member.destinations[0].heading == "1. First section"
     assert destination.read_text(encoding="utf-8").endswith("A curated fact.\n")
     assert not list((git_directory / "kb-tmp").glob("*"))
@@ -779,16 +783,27 @@ def test_complete_resumes_when_expected_archive_is_already_published(
 @pytest.mark.parametrize(
     ("disposition", "destinations", "reason", "message"),
     [
-        ("ephemeral", ["knowledge/topic.md#1"], "Temporary", "does not accept destinations"),
+        (
+            "ephemeral",
+            ["knowledge/topic.md#1-first-section"],
+            "Temporary",
+            "does not accept destinations",
+        ),
         ("ephemeral", [], None, "nonempty single-line --reason"),
         ("ephemeral", [], "two\nlines", "nonempty single-line --reason"),
         ("incorporated", ["knowledge/topic.md#1"], "extra", "only valid for an ephemeral"),
         ("incorporated", [], None, "needs at least one knowledge destination"),
         ("incorporated", ["knowledge/missing.md"], None, "no such destination"),
         ("incorporated", ["observations/pending/item.md"], None, "must resolve under knowledge/"),
-        ("incorporated", ["knowledge/topic.md#9"], None, "has no section 9"),
-        ("duplicate", ["knowledge/topic.md"], None, "must name numbered sections"),
-        ("duplicate", ["knowledge/topic.md#title"], None, "must name numbered sections"),
+        ("incorporated", ["knowledge/topic.md#1"], None, "has no heading slug 1"),
+        (
+            "incorporated",
+            ["knowledge/topic.md#1. First section"],
+            None,
+            "has no heading slug 1. First section",
+        ),
+        ("duplicate", ["knowledge/topic.md"], None, "must name section heading slugs"),
+        ("duplicate", ["knowledge/topic.md#title"], None, "has no heading slug title"),
     ],
 )
 def test_requested_destinations_rejects_invalid_outcome_inputs(
@@ -812,12 +827,14 @@ def test_requested_destinations_canonicalizes_aliases_and_checks_containment(
     _write_destination(root)
     destinations = curate._requested_destinations(
         root,
-        ["topic.md#1", "knowledge/topic.md#1"],
+        ["topic.md#1-first-section", "knowledge/topic.md#1-first-section"],
         "incorporated",
         None,
     )
 
-    assert destinations == (curation.Destination("knowledge/topic.md#1", "1. First section"),)
+    assert destinations == (
+        curation.Destination("knowledge/topic.md#1-first-section", "1. First section"),
+    )
 
     outside = tmp_path / "outside.md"
     outside.write_text("---\ntitle: Outside\n---\n# Outside\n", encoding="utf-8", newline="")
@@ -954,7 +971,7 @@ def test_complete_rejects_conflicting_retries_and_preserves_recovery_commands(
             intent_batch,
             "item.md",
             "incorporated",
-            ["knowledge/topic.md#1"],
+            ["knowledge/topic.md#1-first-section"],
             None,
         )
     archive_path = root / "observations" / "archived" / "item.md"
@@ -975,7 +992,9 @@ def test_complete_rejects_conflicting_retries_and_preserves_recovery_commands(
 def test_complete_archiving_intent_refuses_destination_heading_drift(tmp_path: Path) -> None:
     root, original, batch = _completion_fixture(tmp_path)
     destination = _write_destination(root)
-    requested = curate._requested_destinations(root, ["knowledge/topic.md#1"], "incorporated", None)
+    requested = curate._requested_destinations(
+        root, ["knowledge/topic.md#1-first-section"], "incorporated", None
+    )
     member = batch.members[0]
     archived = archive.render(
         original.decode(), "incorporated", member.original_sha256, RUN, requested, None
@@ -999,7 +1018,7 @@ def test_complete_archiving_intent_refuses_destination_heading_drift(tmp_path: P
             intent_batch,
             "item.md",
             "incorporated",
-            ["knowledge/topic.md#1"],
+            ["knowledge/topic.md#1-first-section"],
             None,
         )
 
@@ -1008,7 +1027,7 @@ def test_resume_archive_detects_heading_drift_and_completed_file_conflicts(tmp_p
     root, _original, batch = _completion_fixture(tmp_path)
     destination = _write_destination(root)
     destination_locator = curate._requested_destinations(
-        root, ["knowledge/topic.md#1"], "incorporated", None
+        root, ["knowledge/topic.md#1-first-section"], "incorporated", None
     )
     member = batch.members[0]
     source = (root / "observations" / "pending" / member.filename).read_text(encoding="utf-8")
@@ -1050,7 +1069,7 @@ def test_resume_archive_detects_heading_drift_and_completed_file_conflicts(tmp_p
             complete_batch,
             member.filename,
             "incorporated",
-            ["knowledge/topic.md#1"],
+            ["knowledge/topic.md#1-first-section"],
             None,
         )
 

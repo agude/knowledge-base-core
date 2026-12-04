@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import curation, locators, model, page_move
+from kb import curation, locators, model, page_move, snapshot
 from kb.errors import KbError
 
 
@@ -200,4 +200,27 @@ def test_heading_anchor_changes_follow_line_positions(
     before = model.parse("knowledge/a.md", old_text)
     after = model.parse("knowledge/a.md", old_text.replace("# Foo", "# Bar", 1))
 
-    assert page_move._changed_heading_anchors(before, after) == expected
+    targets = page_move._heading_anchor_targets(before, after)
+    assert all(targets[fragment] == anchor for fragment, anchor in expected.items())
+
+
+def test_move_rewrites_numbered_and_raw_heading_links_to_the_github_slug(tmp_path: Path) -> None:
+    old = "knowledge/old.md"
+    new = "knowledge/new.md"
+    text = (
+        "# Old\n\n[Numbered](old.md#1) [Raw](old.md#First%20Section) "
+        "[Slug](old.md#first-section)\n\n## First Section\n"
+    )
+    (tmp_path / old).parent.mkdir(parents=True)
+    (tmp_path / old).write_text(text, encoding="utf-8")
+    before = model.parse(old, text)
+    after = model.parse(new, text)
+    targets = page_move._heading_anchor_targets(before, after)
+
+    rewritten = page_move._rewrite_links(
+        snapshot.Worktree(tmp_path), before, text, old, new, targets
+    )
+
+    assert "[Numbered](new.md#first-section)" in rewritten
+    assert "[Raw](new.md#first-section)" in rewritten
+    assert "[Slug](new.md#first-section)" in rewritten

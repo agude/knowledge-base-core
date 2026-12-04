@@ -38,7 +38,7 @@ def test_answers_a_question_with_exact_bytes_and_canonical_destination(
             b"created: 2026-10-01T09:00:00Z\n---",
             b"created: 2026-10-01T09:00:00Z\n"
             b"resolved: 2026-10-26\nresolution: answered\n"
-            b'destination: "knowledge/infra/nas.md#1"\n---',
+            b'destination: "knowledge/infra/nas.md#restart-order"\n---',
         )
         + b"\n## Resolution (2026-10-26)\n\nSee the restart order in NAS.\n"
     )
@@ -49,7 +49,7 @@ def test_answers_a_question_with_exact_bytes_and_canonical_destination(
         "--answer",
         "See the restart order in NAS.",
         "--destination",
-        "infra/nas.md#01",
+        "infra/nas.md#restart-order",
     )
 
     assert result.returncode == 0, result.stderr
@@ -152,7 +152,7 @@ def test_refuses_destination_without_a_clean_committed_article(
         )
     }
     result = git_kb(
-        "resolve", QUESTION, "--answer", "See the NAS.", "--destination", f"{article}#1"
+        "resolve", QUESTION, "--answer", "See the NAS.", "--destination", f"{article}#restart-order"
     )
 
     _failure(result, "Commit or finish the article first.")
@@ -184,7 +184,7 @@ def test_reads_unicode_answer_from_stdin_and_preserves_quoted_title(git_kb: Kb) 
         "--answer",
         "-",
         "--destination",
-        "knowledge/infra/nas.md#1",
+        "knowledge/infra/nas.md#restart-order",
         stdin=answer,
     )
 
@@ -192,14 +192,15 @@ def test_reads_unicode_answer_from_stdin_and_preserves_quoted_title(git_kb: Kb) 
     resolved = _question(git_kb, relative.replace("questions/open/", "questions/resolved/"))
     text = resolved.read_text(encoding="utf-8")
     assert 'title: "Where is \\"München\\"' in text
-    assert 'destination: "knowledge/infra/nas.md#1"' in text
+    assert 'destination: "knowledge/infra/nas.md#restart-order"' in text
     assert text.endswith(f"## Resolution (2026-10-26)\n\n{answer}\n")
 
 
 def test_refuses_invalid_destination_locators(git_kb: Kb) -> None:
     cases = [
         ("knowledge/missing.md", "no file matches"),
-        ("knowledge/infra/nas.md#99", "no section 99"),
+        ("knowledge/infra/nas.md#99", "must use a GitHub heading slug"),
+        ("knowledge/infra/nas.md#Restart order", "must use a GitHub heading slug"),
         ("sources/vendor-guide.md", "knowledge/"),
     ]
     for destination, cause in cases:
@@ -327,7 +328,7 @@ def test_questions_evidence_and_recall_reflect_the_resolution(git_kb: Kb) -> Non
         "--answer",
         "Plex uses /var/cache/plex.",
         "--destination",
-        "knowledge/infra/plex.md#2",
+        "knowledge/infra/plex.md#transcoding",
     )
     assert result.returncode == 0, result.stderr
 

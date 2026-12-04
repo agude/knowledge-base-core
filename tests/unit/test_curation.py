@@ -148,6 +148,12 @@ def test_manifest_round_trips_with_stable_order_and_final_newline() -> None:
     assert curation.load_batch(rendered) == batch
 
 
+def test_manifest_accepts_github_heading_slug_destinations() -> None:
+    destination = curation.Destination("knowledge/network.md#vpn-access", "VPN access")
+
+    assert destination.locator == "knowledge/network.md#vpn-access"
+
+
 def test_manifest_loader_accepts_object_fields_in_any_order() -> None:
     value = json.loads(curation.render_batch(make_batch(pending())))
     value = dict(reversed(list(value.items())))

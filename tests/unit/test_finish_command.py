@@ -828,7 +828,7 @@ def test_finish_rechecks_destinations_recorded_at_completion(
         "one.md",
         "--disposition",
         "incorporated",
-        "knowledge/workflow.md#1",
+        "knowledge/workflow.md#1-fact",
     )
     assert code == 0, err
     article = root / "knowledge/workflow.md"

@@ -78,7 +78,7 @@ def test_first_page_can_be_created_without_an_existing_page(git_kb: Kb, first_pa
             "request.md",
             "--disposition",
             "incorporated",
-            f"{PAGE}#top",
+            f"{PAGE}#first-page",
         )
     else:
         article.parent.mkdir(parents=True, exist_ok=True)

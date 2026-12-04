@@ -271,7 +271,7 @@ def test_curation_cites_the_archived_path_before_and_after_publication(remote_gi
     assert kb("lint", ARTICLE).returncode == 0
 
     completed = kb(
-        "curate", "complete", run, filename, "--disposition", "incorporated", ARTICLE + "#1"
+        "curate", "complete", run, filename, "--disposition", "incorporated", ARTICLE + "#status"
     )
     assert completed.returncode == 0, completed.stderr
     assert not (kb.content / pending).exists()
