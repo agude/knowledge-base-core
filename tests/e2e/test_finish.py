@@ -232,6 +232,41 @@ def test_a_renamed_article_is_named_as_a_rename_in_the_commit_message(
     assert "knowledge/extra.md (deleted)" not in message
 
 
+def test_a_page_created_in_the_batch_is_a_destination_and_is_published(
+    remote_git_kb: Kb,
+) -> None:
+    kb = remote_git_kb
+    pending = kb.content / "observations" / "pending"
+    (pending / "fact.md").write_text(
+        "---\ntitle: fact\ncreated: 2026-10-24\n---\n\n## 1. Evidence\n\nA new fact.\n",
+        encoding="utf-8",
+    )
+    run_git(kb.content, "add", "--all")
+    run_git(kb.content, "commit", "-q", "-m", "Add an observation")
+    started = kb("curate", "start", "--no-sync", "--max-bytes", "100000", "fact.md")
+    match = RUN_RE.search(started.stdout)
+    assert match is not None, started.stderr
+    run = match.group(1)
+    page = ARTICLE.replace("Workflow evidence", "New page")
+    (kb.content / "knowledge/new-page.md").write_text(page, encoding="utf-8")
+
+    completed = kb(
+        "curate",
+        "complete",
+        run,
+        "fact.md",
+        "--disposition",
+        "incorporated",
+        "knowledge/new-page.md#1",
+    )
+    finished = kb("curate", "finish", run)
+
+    assert completed.returncode == 0, completed.stderr
+    assert finished.returncode == 0, finished.stderr
+    assert "knowledge/new-page.md" in _changed_paths(kb, _head(kb))
+    assert _head(kb) == _origin_head(kb)
+
+
 def test_repeating_finish_after_publication_reports_it_and_makes_no_commit(
     remote_git_kb: Kb,
 ) -> None:

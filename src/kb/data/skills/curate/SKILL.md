@@ -101,7 +101,6 @@ by other sections. Supplying a definition with an existing label updates it
 for every section that cites it. Use any of these citation forms as the
 definition body:
 
-- A Markdown link to a `sources/` record, relative to the article.
 - An inline-code observation locator such as
   `observations/archived/20261014T205754-bd258adc.md#3`, relative to the
   content root. Use the archived path before `kb curate complete` moves the
@@ -113,14 +112,44 @@ definition body:
 ```markdown
 The invoice is paid in full as of 2026-10-14.[^invoice-paid]
 
-[^invoice-paid]: [Receipt](../../sources/2026-10-14-3gen-receipt.md)
+[^invoice-paid]: `observations/archived/20261014T205754-bd258adc.md#1`
 ```
 
 Indent continuation lines by four spaces. `kb read` and `kb recall` show
 definitions after the sections that cite them. `kb lint` checks article
-structure, metadata, local links, and footnotes before publication. Legacy
-section markers and front-matter `sources`,
-`ttl`, and `verified` produce deprecation warnings.
+structure, metadata, local links, wikilinks, and footnotes before
+publication. Legacy section markers and front-matter `sources`, `ttl`, and
+`verified` produce deprecation warnings.
+
+## Page format
+
+Articles use Quartz Markdown. Front matter holds `title`, optional `aliases`,
+and `updated`, which the commit hook stamps.
+
+- Link pages with wikilinks: `[[file-name]]`, `[[file-name#Heading]]`, or
+  `[[file-name|label]]`. Inside a table, escape the pipe: `[[file-name\|label]]`.
+  A bare file name resolves when exactly one article has it; otherwise write
+  the path under `knowledge/`, such as `[[home/notes]]`. Lint reports a
+  wikilink that names no page, more than one page, or no heading. Existing
+  Markdown links stay valid.
+- Mark a disputed fact with a callout and record the dispute with `kb gap`:
+
+  ```markdown
+  > [!warning] Disputed
+  > The installer quoted 3 coats; the invoice lists 2. See the open question.
+  ```
+
+- When a value changes, write the new value where the old one was and add a
+  dated `## History` entry with a footnote that holds the old value.
+
+To create a page, write the new file under `knowledge/` in the batch, with
+front matter, an H1, and `## Related` last; later edits use `kb edit`. To
+move, rename, or delete a page, move or delete the file in the batch. A move
+between directories keeps bare-name wikilinks working. Before a rename or a
+deletion, find the links with `grep -rn '\[\[OLD-NAME' knowledge/` and update
+them. Lint reports links that no longer resolve, but not a bare name that now
+resolves to another page with the same file name. `kb curate finish` commits
+new, renamed, and deleted pages with the batch.
 
 Settle each item with exactly one outcome:
 
