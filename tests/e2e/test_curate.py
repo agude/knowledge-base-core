@@ -457,6 +457,7 @@ def test_status_reports_all_states_recovery_and_unpublished_settlement(kb: Kb) -
     assert "Need owner input" in result.stdout
     assert "Input changed" in result.stdout
     assert "locally settled and unpublished" not in result.stdout
+    assert " more " not in result.stdout
 
 
 def test_status_reports_changed_and_missing_pending_inputs_with_drop_commands(kb: Kb) -> None:

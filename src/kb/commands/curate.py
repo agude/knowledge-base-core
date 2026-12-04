@@ -1035,7 +1035,7 @@ def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
                     + " --reason TEXT"
                 )
         omitted = len(members) - MAX_REPORT_ITEMS
-        if omitted:
+        if omitted > 0:
             lines.append(f"  ... {omitted} more {status} item(s)")
 
     for member in batch.members:
