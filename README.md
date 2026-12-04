@@ -26,8 +26,8 @@ kb doctor
 
 - The installed `kb` is a copy of the release, not a link to a checkout. A
   source change takes effect only after a reinstall.
-- `uv tool upgrade` does not move an install pinned to a tag. Install the new
-  tag with the command above.
+- `uv tool upgrade` keeps the tag given at install, so it never moves to a
+  newer release. Install the new tag with the command above.
 - Run `kb setup` after every install. It refreshes the content repository's
   hook and the packaged skills. `kb doctor` compares the installed skills with
   the installed package, not with a source checkout.
