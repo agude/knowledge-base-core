@@ -246,9 +246,9 @@ named in the failure, resolve the conflicts, stage the files, and run
 `git rebase --continue`. Then rerun `kb curate finish RUN --reviewed SHA`.
 Reuse the flag if a push fails after the rebase.
 
-If `git rebase --skip` dropped a batch commit, `kb curate abandon RUN` clears
-the batch's refs. It refuses while a rebase is in progress or while any
-branch commit, stash, or linked worktree still holds the batch manifest.
+Do not use `git rebase --skip` to resolve a curation commit conflict; it drops
+the batch commit. If the batch manifest is missing, `kb curate abandon RUN`
+reports that the batch was not found.
 
 Use `--no-push` only for a requested local commit or offline work. Repeat
 `kb curate finish RUN` to check that batch for upstream page overlaps before

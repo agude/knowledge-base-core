@@ -22,7 +22,6 @@ from kb import (
     corpus,
     curate_conflicts,
     curation,
-    curation_refs,
     curation_view,
     dates,
     evidence,
@@ -394,7 +393,7 @@ def _drop_command(words: Sequence[str]) -> int:
 
 
 def _abandon_command(words: Sequence[str]) -> int:
-    """Remove an untouched batch or refs orphaned by a skipped batch commit."""
+    """Remove an untouched batch."""
     parsed = args.parse(ABANDON_SPEC, words)
     if parsed.help:
         sys.stdout.write(ABANDON_SPEC.help_text())
@@ -417,7 +416,7 @@ def _abandon_command(words: Sequence[str]) -> int:
             directory = _fixed_directory(root, BATCHES, create=False, optional=True)
             manifest_path = None if directory is None else directory / f"{run_id}.json"
             if manifest_path is None or not (manifest_path.exists() or manifest_path.is_symlink()):
-                return _clear_stranded_refs(root, run_id)
+                raise KbError(f"{WHO}: batch not found: {run_id}")
             batch = _read_batch(root, run_id)
             if _committed_batch(root, batch) is not None:
                 raise KbError(
@@ -437,7 +436,6 @@ def _abandon_command(words: Sequence[str]) -> int:
                     f"the changed files first: {_listing(dirty)}"
                 )
             batch_path(root, batch.id).unlink()
-            curation_refs.delete(root, batch.id)
     except lock.LockBusy as busy:
         raise KbError(
             f"{WHO}: content repository is busy (waited {busy.waited}s for the lock)"
@@ -746,12 +744,6 @@ def _save_new_batch(root: Path, git_directory: Path, batch: curation.Batch) -> N
     if target.exists() or target.is_symlink():
         raise KbError(f"{WHO}: batch manifest already exists: {target.name}")
     _publish_manifest(git_directory, target, curation.render_batch(batch))
-    try:
-        assert batch.base_commit is not None
-        curation_refs.write_base(root, batch.id, batch.base_commit)
-    except BaseException:
-        target.unlink(missing_ok=True)
-        raise
 
 
 def _page_batch_scope(batch: curation.Batch, root: Path) -> str:
@@ -886,7 +878,6 @@ def _finish(
     committed = _committed_batch(root, batch)
     if committed is not None:
         if no_push and _is_published(root, committed, branch):
-            curation_refs.delete(root, run_id)
             sys.stdout.write(f"Already published: {committed}\n")
             return 0
         require_clean_tree(root)
@@ -928,7 +919,6 @@ def _finish(
     target = batch_path(root, batch.id)
     if batch.pages and all(change.path == manifest for change in changes):
         target.unlink()
-        curation_refs.delete(root, batch.id)
         sys.stdout.write(f"Closed batch {batch.id} with nothing to publish.\n")
         return 0
     # An open batch can still have a legacy manifest if no member needed updating.
@@ -943,7 +933,6 @@ def _finish(
     )
     if no_push:
         if not has_origin:
-            curation_refs.delete(root, batch.id)
             sys.stdout.write(f"Commit: {commit}\nPublished locally; no origin configured\n")
         else:
             sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
@@ -1144,7 +1133,6 @@ def _resume_publication(
             root, commit, branch, run_id, remote_status=remote_status, reviewed=reviewed
         )
     if _is_published(root, commit, branch):
-        curation_refs.delete(root, run_id)
         sys.stdout.write(f"Already published: {commit}\n")
     else:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
@@ -1185,7 +1173,6 @@ def _publish(
         and remote_status.behind == 0
         and _is_published(root, commit, branch)
     ):
-        curation_refs.delete(root, run_id)
         sys.stdout.write(f"Already published: {commit}\n")
         return 0
 
@@ -1212,7 +1199,6 @@ def _publish(
     if new_commit:
         sys.stdout.write(f"Commit: {commit}\n")
     published = head_commit(root)
-    curation_refs.delete(root, run_id)
     if result.pushed:
         sys.stdout.write(f"Published: origin/{branch}\n")
     else:
@@ -2406,7 +2392,7 @@ def check_existing_batches(root: Path) -> None:
 
 
 def doctor_findings(root: Path) -> tuple[str, ...]:
-    """Read-only findings for doctor: batch state, retained refs, and malformed manifests.
+    """Read-only findings for doctor: batch state and malformed manifests.
 
     Batch findings name the command that settles or publishes them. Nothing is written.
     """
@@ -2417,19 +2403,6 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
         if directory is None
         else sorted(directory.iterdir(), key=lambda candidate: candidate.name)
     )
-    manifests = {path.stem for path in paths if path.suffix == ".json"}
-    ref_names: tuple[str, ...] = ()
-    if git.run(root, "rev-parse", "--git-dir", optional_locks=False).returncode == 0:
-        ref_names = curation_refs.refs(root)
-        manifests = _worktree_manifest_ids(root)
-        for name in ref_names:
-            run_id = _ref_batch_id(name)
-            if run_id in manifests:
-                continue
-            finding = f"orphaned curation ref {name}; batch manifest is missing"
-            if run_id is not None:
-                finding += f"; clear with: kb curate abandon {run_id}"
-            findings.append(finding)
     for path in paths:
         if path.suffix == ".json":
             try:
@@ -2444,114 +2417,8 @@ def doctor_findings(root: Path) -> tuple[str, ...]:
                     f"batch {batch.id} has unsettled work; run: kb curate status {batch.id}"
                 )
             else:
-                commit = _committed_batch(root, batch)
-                batch_refs = [name for name in ref_names if _ref_batch_id(name) == batch.id]
-                if commit is not None and batch_refs:
-                    findings.append(
-                        f"batch {batch.id} has curation refs {', '.join(batch_refs)}; run: "
-                        f"kb curate finish {batch.id}"
-                    )
                 findings.extend(_settled_finding(root, batch))
     return tuple(findings)
-
-
-def _clear_stranded_refs(root: Path, run_id: str) -> int:
-    """Clear refs only when no commit, stash, or worktree still holds the batch manifest.
-
-    This is the state `git rebase --skip` of a batch commit leaves behind.
-    """
-    if not any(_ref_batch_id(name) == run_id for name in curation_refs.refs(root)):
-        raise KbError(f"{WHO}: batch not found: {run_id}")
-    git_directory = Path(
-        _git_output(
-            root, "rev-parse", "--absolute-git-dir", message="cannot read Git directory"
-        ).strip()
-    )
-    if any((git_directory / name).exists() for name in ("rebase-merge", "rebase-apply")):
-        raise KbError(
-            f"{WHO}: a rebase is in progress; run git rebase --continue or git rebase --abort, "
-            f"then rerun: kb curate abandon {run_id}"
-        )
-    if run_id in _worktree_manifest_ids(root):
-        raise KbError(f"{WHO}: batch {run_id} is open in another worktree")
-    stashes = git.run(root, "stash", "list", "--format=%H", optional_locks=False)
-    if stashes.returncode != 0:
-        raise KbError(f"{WHO}: cannot list stashes")
-    stash_commits = stashes.stdout.split()
-    stash_parents: list[str] = []
-    for stash in stash_commits:
-        for parent_number in (2, 3):
-            parent = git.run(
-                root,
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                f"{stash}^{parent_number}",
-                optional_locks=False,
-            )
-            if parent.returncode == 0:
-                stash_parents.append(parent.stdout.strip())
-    holders = git.run(
-        root,
-        "log",
-        "--exclude=refs/kb/curate/*",
-        "--all",
-        *stash_commits,
-        *stash_parents,
-        "--format=%H",
-        "--diff-filter=A",
-        "--",
-        f"{BATCHES}/{run_id}.json",
-        optional_locks=False,
-    )
-    if holders.returncode != 0:
-        raise KbError(f"{WHO}: cannot search history for batch {run_id}")
-    if holders.stdout.strip():
-        holder = holders.stdout.split()[0]
-        raise KbError(
-            f"{WHO}: commit {holder} still holds batch {run_id}; check out its branch or "
-            f"apply its stash, then run kb curate finish {run_id}"
-        )
-    curation_refs.delete(root, run_id)
-    sys.stdout.write(f"Cleared refs for batch {run_id}; no commit, stash, or worktree holds it.\n")
-    return 0
-
-
-def _worktree_manifest_ids(root: Path) -> set[str]:
-    """Find batch manifests in every linked worktree before calling a ref orphaned."""
-    result = git.run(root, "worktree", "list", "--porcelain", optional_locks=False)
-    if result.returncode != 0:
-        detail = result.stderr.rstrip("\n")
-        raise KbError("curate: cannot list worktrees" + (f": {detail}" if detail else ""))
-    worktrees = [
-        Path(line.removeprefix("worktree "))
-        for line in result.stdout.splitlines()
-        if line.startswith("worktree ")
-    ]
-    prefix = git_paths.repository_prefix(root, WHO)
-    manifests: set[str] = set()
-    for worktree in worktrees:
-        directory = _fixed_directory(worktree / prefix, BATCHES, create=False, optional=True)
-        if directory is None:
-            continue
-        manifests.update(
-            path.stem
-            for path in directory.iterdir()
-            if path.suffix == ".json" and not path.is_symlink() and path.is_file()
-        )
-    return manifests
-
-
-def _ref_batch_id(name: str) -> str | None:
-    """Extract a run ID from a curation ref name, or return None for malformed refs."""
-    parts = name.split("/")
-    if len(parts) != 5 or parts[:3] != ["refs", "kb", "curate"]:
-        return None
-    try:
-        curation.validate_run_id(parts[3])
-    except curation.StateError:
-        return None
-    return parts[3]
 
 
 def _settled_finding(root: Path, batch: curation.Batch) -> list[str]:

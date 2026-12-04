@@ -973,14 +973,11 @@ def test_start_records_the_batch_base(
     assert match is not None
     run = match.group(1)
     base = git(root, "rev-parse", "HEAD").strip()
-    assert _refs(root, run) == {"base": base}
-
-
-def _refs(root: Path, run: str) -> dict[str, str]:
-    refs = git(
-        root, "for-each-ref", "--format=%(refname:short) %(objectname)", f"refs/kb/curate/{run}"
+    batch = curation.load_batch(
+        (root / "observations" / "batches" / f"{run}.json").read_text(encoding="utf-8")
     )
-    return {name.rsplit("/", 1)[-1]: commit for name, commit in map(str.split, refs.splitlines())}
+    assert batch.base_commit == base
+    assert git(root, "for-each-ref", "--format=%(refname)", "refs/kb") == ""
 
 
 def _start_page(root: Path, capsys: pytest.CaptureFixture[str], path: str) -> str:
@@ -1047,7 +1044,6 @@ def test_publication_checks_only_the_named_batch(
         "A durable fact.", "A curated fact."
     )
     assert "A curated fact." in (writer / second_page).read_text()
-    assert _refs(root, second) == {}
 
 
 @pytest.mark.parametrize("hook_commit", [False, True], ids=["plain", "hook-commit"])
@@ -1082,7 +1078,6 @@ def test_reviewed_push_rejection_keeps_rebased_commits_without_recording_review(
     assert code == 1
     assert "push origin/main failed" in error
     assert f"kb curate finish {run} --reviewed {upstream}" in error
-    assert _refs(root, run) == {"base": base}
     manifest = root / "observations/batches" / f"{run}.json"
     assert curation.load_batch(manifest.read_text(encoding="utf-8")).base_commit == base
     code, _, error = _run(capsys, "finish", run)
@@ -1098,7 +1093,6 @@ def test_reviewed_push_rejection_keeps_rebased_commits_without_recording_review(
 
     assert code == 0, error
     assert git(root, "rev-parse", "origin/main").strip() == saved_head
-    assert _refs(root, run) == {}
 
 
 @pytest.mark.parametrize(

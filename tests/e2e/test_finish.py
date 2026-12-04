@@ -16,7 +16,6 @@ from .harness import (
     FIXTURE_TRANSCRIPTS,
     Kb,
     make_linked_worktree_kb,
-    make_remote_git_kb,
     make_subdirectory_kb,
     run_git,
 )
@@ -44,18 +43,6 @@ def _origin_head(kb: Kb) -> str:
 def _published_text(kb: Kb, path: str) -> str:
     assert kb.origin is not None
     return run_git(kb.origin, "show", f"refs/heads/main:{path}")
-
-
-def _batch_base(kb: Kb, run: str) -> str | None:
-    return (
-        run_git(
-            kb.content,
-            "for-each-ref",
-            "--format=%(objectname)",
-            f"refs/kb/curate/{run}/base",
-        ).strip()
-        or None
-    )
 
 
 def _reviewed_sha(stderr: str, run: str) -> str:
@@ -152,12 +139,16 @@ def _page_batch(kb: Kb, *pages: str) -> str:
     return run_id.group(1)
 
 
-def test_start_records_base_commit_in_local_ref(remote_git_kb: Kb) -> None:
+def test_start_records_base_commit_in_manifest_without_creating_refs(remote_git_kb: Kb) -> None:
     _seed_workflow_page(remote_git_kb)
 
     run = _page_batch(remote_git_kb, "knowledge/workflow.md")
 
-    assert _batch_base(remote_git_kb, run) == _head(remote_git_kb)
+    manifest = json.loads(
+        (remote_git_kb.content / "observations/batches" / f"{run}.json").read_text(encoding="utf-8")
+    )
+    assert manifest["base_commit"] == _head(remote_git_kb)
+    assert run_git(remote_git_kb.content, "for-each-ref", "--format=%(refname)", "refs/kb") == ""
 
 
 def _seed_workflow_page(kb: Kb) -> None:
@@ -188,7 +179,6 @@ def test_finish_commits_the_publication_set_once_and_publishes_it(remote_git_kb:
     assert commit.group(1) == _head(kb)
     assert "Published: origin/main\n" in result.stdout
     assert _origin_head(kb) == _head(kb)
-    assert _batch_base(kb, run) is None
     assert _commit_count(kb) == count + 1
     assert run_git(kb.content, "rev-parse", "HEAD^").strip() == before
     assert _changed_paths(kb, "HEAD") == {
@@ -471,91 +461,18 @@ def test_finish_without_origin_requires_no_push(git_kb: Kb) -> None:
     assert local.returncode == 0, local.stderr
     assert "Published locally; no origin configured\n" in local.stdout
     assert _head(git_kb) != head
-    assert _batch_base(git_kb, run) is None
 
 
-def test_abandon_removes_an_untouched_batch_and_base_ref(
-    remote_git_kb: Kb,
-) -> None:
+def test_abandon_removes_an_untouched_batch(remote_git_kb: Kb) -> None:
     kb = remote_git_kb
     _seed_workflow_page(kb)
     run = _page_batch(kb, "knowledge/workflow.md")
-    assert _batch_base(kb, run) == _head(kb)
 
     removed = kb("curate", "abandon", run)
 
     assert removed.returncode == 0, removed.stderr
     assert f"Abandoned batch {run}." in removed.stdout
     assert not (kb.content / "observations/batches" / f"{run}.json").exists()
-    assert _batch_base(kb, run) is None
-
-
-@pytest.mark.parametrize("holder", ["branch", "stash", "rebase"])
-def test_abandon_refuses_while_another_git_state_holds_the_batch(
-    remote_git_kb: Kb, holder: str
-) -> None:
-    kb = remote_git_kb
-    _seed_workflow_page(kb)
-    workflow = "knowledge/workflow.md"
-    other = "knowledge/other.md"
-    other_text = "---\ntitle: Other\nupdated: 2026-10-20\n---\n# Other\n\nOther text.\n"
-    (kb.content / other).write_text(other_text, encoding="utf-8")
-    run_git(kb.content, "add", "--", other)
-    run_git(kb.content, "commit", "-qm", "Add other page")
-    run_git(kb.content, "push", "-q", "origin", "main")
-    base = _head(kb)
-    if holder == "rebase":
-        writer = _clone(kb, "writer")
-        (kb.content / other).write_text(
-            other_text.replace("Other text.", "Local hand edit."), encoding="utf-8"
-        )
-        run_git(kb.content, "add", "--", other)
-        run_git(kb.content, "commit", "-qm", "Edit other page locally")
-        _push_from(writer, other, other_text.replace("Other text.", "Upstream hand edit."))
-
-    run = _page_batch(kb, workflow)
-    (kb.content / workflow).write_text(ARTICLE + "\nBatch edit.\n", encoding="utf-8")
-    if holder == "stash":
-        run_git(kb.content, "stash", "push", "-q", "-u")
-    else:
-        committed = kb("curate", "finish", run, "--no-push")
-        assert committed.returncode == 0, committed.stderr
-        if holder == "branch":
-            run_git(kb.content, "checkout", "-qb", "side", base)
-        else:
-            run_git(kb.content, "fetch", "-q", "origin", "main")
-            with pytest.raises(subprocess.CalledProcessError, match="rebase"):
-                run_git(kb.content, "rebase", "origin/main")
-
-    before = _batch_base(kb, run)
-    abandoned = kb("curate", "abandon", run)
-
-    assert abandoned.returncode == 1
-    expected = "a rebase is in progress" if holder == "rebase" else "still holds batch"
-    assert expected in abandoned.stderr
-    assert _batch_base(kb, run) == before
-
-
-def test_abandon_and_doctor_find_batch_in_linked_subdirectory_worktree(
-    tmp_path: Path,
-) -> None:
-    main = make_subdirectory_kb(make_remote_git_kb(tmp_path), name="content")
-    linked = make_linked_worktree_kb(main)
-    (linked.content / "knowledge/workflow.md").write_text(ARTICLE, encoding="utf-8")
-    run_git(linked.content, "add", "knowledge/workflow.md")
-    run_git(linked.content, "commit", "-q", "-m", "Add workflow page")
-    run = _page_batch(linked, "knowledge/workflow.md")
-
-    assert (linked.content / "observations/batches" / f"{run}.json").is_file()
-    diagnosis = main("doctor")
-    assert f"orphaned curation ref refs/kb/curate/{run}" not in diagnosis.stdout
-    refs_before = _batch_base(main, run)
-
-    abandoned = main("curate", "abandon", run)
-
-    assert abandoned.returncode == 1
-    assert "open in another worktree" in abandoned.stderr
-    assert _batch_base(main, run) == refs_before
 
 
 def test_abandon_refuses_to_remove_a_batch_with_worktree_edits(remote_git_kb: Kb) -> None:
@@ -570,7 +487,6 @@ def test_abandon_refuses_to_remove_a_batch_with_worktree_edits(remote_git_kb: Kb
     assert refused.returncode == 1
     assert "cannot abandon a batch with worktree changes" in refused.stderr
     assert (kb.content / "observations/batches" / f"{run}.json").is_file()
-    assert _batch_base(kb, run) == _head(kb)
 
 
 def test_a_rejecting_commit_hook_leaves_the_worktree_and_index_intact(
@@ -745,9 +661,13 @@ def test_status_of_a_finished_batch_reports_its_publication(remote_git_kb: Kb) -
 
 
 def test_finish_refuses_an_unknown_batch_and_takes_usage_errors(remote_git_kb: Kb) -> None:
-    missing = remote_git_kb("curate", "finish", "20261028T120000-deadbeef")
+    run = "20261028T120000-deadbeef"
+    missing = remote_git_kb("curate", "finish", run)
     assert missing.returncode == 1
-    assert "batch not found: 20261028T120000-deadbeef" in missing.stderr
+    assert f"batch not found: {run}" in missing.stderr
+    abandoned = remote_git_kb("curate", "abandon", run)
+    assert abandoned.returncode == 1
+    assert f"batch not found: {run}" in abandoned.stderr
     usage = remote_git_kb("curate", "finish")
     assert usage.returncode == 1
     assert usage.stderr == "Usage: kb curate finish [RUN] [--no-push | --reviewed SHA]\n"
@@ -1090,7 +1010,7 @@ def test_failed_fetch_leaves_the_batch_committed_for_a_checked_retry(remote_git_
     assert _head(kb) == committed
 
 
-def test_a_missing_batch_base_refuses_instead_of_skipping_the_guard(git_kb: Kb) -> None:
+def test_finish_requires_the_manifest_base_for_overlap_checks(git_kb: Kb) -> None:
     kb = git_kb
     run = _settled_batch(kb)
     manifest = kb.content / "observations/batches" / f"{run}.json"
@@ -1102,7 +1022,6 @@ def test_a_missing_batch_base_refuses_instead_of_skipping_the_guard(git_kb: Kb) 
         encoding="utf-8",
     )
 
-    run_git(kb.content, "update-ref", "-d", f"refs/kb/curate/{run}/base")
     refused = kb("curate", "finish", run, "--no-push")
 
     assert refused.returncode == 1
@@ -1165,20 +1084,6 @@ def test_start_after_a_locally_committed_batch(
     else:
         assert _head(kb) == committed
         assert _origin_head(kb) == upstream
-
-
-def test_an_older_batch_without_review_refs_still_finishes(remote_git_kb: Kb) -> None:
-    kb = remote_git_kb
-    _seed_workflow_page(kb)
-    run = _page_batch(kb, "knowledge/workflow.md")
-    run_git(kb.content, "update-ref", "-d", f"refs/kb/curate/{run}/base")
-    page = kb.content / "knowledge/workflow.md"
-    page.write_text(ARTICLE + "\nBatch edit.\n", encoding="utf-8")
-
-    finished = kb("curate", "finish", run)
-
-    assert finished.returncode == 0, finished.stderr
-    assert _origin_head(kb) == _head(kb)
 
 
 def test_finish_preserves_a_nonoverlapping_upstream_edit_pulled_during_batch(
@@ -1352,7 +1257,6 @@ def test_reviewed_finish_aborts_conflict_then_publishes_after_manual_rebase(
     assert run_git(kb.content, "symbolic-ref", "--short", "HEAD").strip() == "main"
     assert run_git(kb.content, "status", "--porcelain") == ""
     assert page.read_text(encoding="utf-8") == batch_text
-    assert _batch_base(kb, run) == base
     assert _commit_count(kb) == int(run_git(kb.content, "rev-list", "--count", base)) + 1
 
     with pytest.raises(subprocess.CalledProcessError, match="rebase"):
@@ -1368,72 +1272,6 @@ def test_reviewed_finish_aborts_conflict_then_publishes_after_manual_rebase(
     assert "Published: origin/main" in finished.stdout
     assert _origin_head(kb) == _head(kb)
     assert _published_text(kb, path) == resolved
-
-
-def test_abandon_clears_refs_after_git_skips_the_batch_commit(remote_git_kb: Kb) -> None:
-    kb = remote_git_kb
-    _seed_workflow_page(kb)
-    run = _page_batch(kb, "knowledge/workflow.md")
-    page = kb.content / "knowledge/workflow.md"
-    page.write_text(ARTICLE.replace("A durable workflow fact.", "Curated resolution."))
-    writer = _clone(kb, "writer")
-    _push_from(
-        writer,
-        "knowledge/workflow.md",
-        ARTICLE.replace("A durable workflow fact.", "A hand-edited workflow fact."),
-    )
-
-    refused = kb("curate", "finish", run)
-    assert refused.returncode == 1
-    reviewed_sha = _reviewed_sha(refused.stderr, run)
-    committed = kb("curate", "finish", run, "--no-push")
-    assert committed.returncode == 0, committed.stderr
-    with pytest.raises(subprocess.CalledProcessError, match="rebase"):
-        run_git(kb.content, "rebase", reviewed_sha)
-    run_git(kb.content, "rebase", "--skip")
-    assert not (kb.content / "observations/batches" / f"{run}.json").exists()
-    assert _batch_base(kb, run) is not None
-
-    abandoned = kb("curate", "abandon", run)
-
-    assert abandoned.returncode == 0, abandoned.stderr
-    assert (
-        f"Cleared refs for batch {run}; no commit, stash, or worktree holds it." in abandoned.stdout
-    )
-    assert _batch_base(kb, run) is None
-
-
-def test_abandon_ignores_a_base_ref_that_holds_the_batch_commit(remote_git_kb: Kb) -> None:
-    kb = remote_git_kb
-    _seed_workflow_page(kb)
-    run = _page_batch(kb, "knowledge/workflow.md")
-    page = kb.content / "knowledge/workflow.md"
-    page.write_text(ARTICLE.replace("A durable workflow fact.", "Curated resolution."))
-
-    committed = kb("curate", "finish", run, "--no-push")
-
-    assert committed.returncode == 0, committed.stderr
-    batch_commit = _head(kb)
-    run_git(kb.content, "commit", "--allow-empty", "-q", "-m", "Hold the batch commit")
-    holder = _head(kb)
-    run_git(kb.content, "update-ref", f"refs/kb/curate/{run}/base", holder)
-    run_git(kb.content, "reset", "--hard", "origin/main")
-    containing_refs = run_git(
-        kb.content,
-        "for-each-ref",
-        "--contains",
-        batch_commit,
-        "--format=%(refname)",
-    )
-    assert containing_refs.splitlines() == [f"refs/kb/curate/{run}/base"]
-
-    abandoned = kb("curate", "abandon", run)
-
-    assert abandoned.returncode == 0, abandoned.stderr
-    assert (
-        f"Cleared refs for batch {run}; no commit, stash, or worktree holds it." in abandoned.stdout
-    )
-    assert _batch_base(kb, run) is None
 
 
 def test_later_local_commit_on_top_of_batch_does_not_block_publication(remote_git_kb: Kb) -> None:

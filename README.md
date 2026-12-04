@@ -788,12 +788,8 @@ without a commit or push.
 clean, every observation member is
 still pending, and the manifest is the only dirty worktree path. If any member
 has a recorded completion (including an interrupted completion), defer, or
-drop decision, settle the remaining members and finish the batch. If
-`git rebase --skip` removes a batch commit and its manifest, `kb doctor` points
-to `kb curate abandon RUN`. In this stranded-ref case, abandon clears the refs
-only when no rebase is in progress, no commit on any branch or stash contains
-the manifest, and no linked worktree has the manifest. A missing manifest in
-the current worktree does not prove that the batch is gone.
+drop decision, settle the remaining members and finish the batch. It reports
+`batch not found` when the manifest is missing.
 `kb curate drop` always requires `RUN FILENAME --reason TEXT`; it drops one
 pending observation and keeps the batch open.
 It pushes when `origin` is configured, unless you pass `--no-push`. Page batch
@@ -845,9 +841,6 @@ fails. The message names the failing step and says `no batch created`. Use
 schema version 3 and record each member's `shown_bytes`. Page manifests use
 schema version 4. Only versions 2, 3, and 4 are readable. Finish version 1
 batches with kb 0.4.2 or earlier before upgrading.
-
-Each clone keeps the batch base in `refs/kb/curate/RUN/base`. Start records the
-manifest's `base_commit` there for batch cleanup.
 
 The RUN below came from an isolated fixture repository. A real run prints its
 own RUN; use that value for every later command.
@@ -1563,12 +1556,9 @@ units in `~/.config/systemd/user/`, as the install section below describes.
 
 `kb doctor` prints one line per check, `PASS`, `WARN`, or `FAIL`, with the
 check's name and message. Each `WARN` or `FAIL` line is followed by a `fix:`
-line. The curation check names refs retained by a committed batch and points
-to `kb curate finish RUN`. It reports a ref as orphaned when no linked
-worktree has that batch's manifest and points to `kb curate abandon RUN`;
-abandon checks branches, stashes, and rebase state before clearing those refs.
-The missing worktree manifest alone does not prove that the batch is gone.
-Doctor exits 1 when a check fails. It only reads: it
+line. The curation check points to `kb curate status RUN` for unsettled or
+settled-but-uncommitted batches and to `kb curate finish RUN` for committed but
+unpublished batches. Doctor exits 1 when a check fails. It only reads: it
 takes no lock, sets
 `GIT_OPTIONAL_LOCKS=0`, never fetches, and writes no file. A check that cannot
 gather its facts reports why, and the other checks still run.
@@ -1580,7 +1570,7 @@ gather its facts reports why, and the other checks still run.
 | `content` | a Git repository on a branch, with `origin`, a clean tree, and level with the last fetched `origin` | the tree is dirty, or the branch is ahead or behind | it is not a repository, HEAD is detached, or there is no `origin` |
 | `gitattributes` | `* text=auto eol=lf` is in effect | the attributes differ | |
 | `hook` | kb installed it, and its `kb` runs `--version` | | the hook is absent or foreign, or its `kb` is missing |
-| `curation` | no unsettled batch or leftover refs | a batch is unsettled, committed but not published, has refs to clear, or has an orphaned ref | |
+| `curation` | no unsettled or unpublished batch | a batch is unsettled, settled but not committed, or committed but not published | |
 | `sync` | the last exchange was within 60 minutes | the last run ended `dirty` or `error`, or the exchange is older | there is no record |
 | `cache` | the token cache matches the evidence files or caching is disabled | the cache is missing or stale | |
 | `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the Windows task is missing or disabled, or the platform is not checked | |
