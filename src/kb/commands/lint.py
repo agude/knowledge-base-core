@@ -55,8 +55,11 @@ def run(words: Sequence[str]) -> int:
         findings = []
         for document in documents:
             findings.extend(lint.check_document(document))
+        pages = corpus.markdown_files(context.root, lint.ARTICLES_ROOT)
         for document in documents:
-            findings.extend(lint.reference_findings(context.root, document, document_cache))
+            findings.extend(
+                lint.reference_findings(context.root, document, document_cache, pages=pages)
+            )
     except KbError as error:
         if str(error).startswith((WHO, "Usage:")):
             raise

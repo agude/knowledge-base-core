@@ -233,12 +233,11 @@ lines by four spaces.
 ```markdown
 The invoice is paid in full as of 2026-10-14.[^3gen-paid]
 
-[^3gen-paid]: [Receipt](../../sources/2026-10-14-3gen-receipt.md);
+[^3gen-paid]: Receipt photo, Alex, 2026-10-14;
     observation `observations/archived/20261014T205754-bd258adc.md#3`.
 ```
 
-A citation can use a Markdown link to a `sources/` record, an inline-code
-`observations/archived/` locator relative to the content root, or plain
+A citation can use an inline-code `observations/archived/` locator relative to the content root, or plain
 text `Alex, YYYY-MM-DD` for a fact Alex supplied. Observation locators may
 include a numbered section or heading slug. Use the archived path during
 curation too. Lint checks the pending copy if the archived file does not
@@ -249,6 +248,16 @@ unresolved observation locators. Place definitions outside blockquotes and
 list items. Markdown links inside definitions use the
 same checks as links in article prose. `kb read ARTICLE#SECTION` and
 `kb recall` print the cited definitions after each displayed section.
+
+Articles use Quartz Markdown, and pages link with wikilinks:
+`[[file-name]]`, `[[file-name#Heading]]`, or `[[file-name|label]]`, with
+`\|` in place of the pipe inside a table. Resolution follows Quartz's
+`shortest` setting. A target that equals the file name of exactly one article
+under `knowledge/` names that article. Any other target is a path under
+`knowledge/`, with or without `.md`. Spaces read as hyphens. Lint reports a
+wikilink that names no article, more than one article, or a heading that the
+article lacks, using GitHub heading slugs. Block references (`#^id`) and
+image or PDF targets are not checked. Markdown links stay valid.
 
 `kb lint --stale [N]` lists up to N dates (20 by default) from H2 or H3
 sections titled Status or Open items, regardless of capitalization.
@@ -517,7 +526,7 @@ the next batch that selects it handles it.
 
 Finish validates the publication set before it stages anything. A changed
 article must pass lint and decode as UTF-8. Finish checks local Markdown links
-across articles. It prints warnings in changed articles and refuses publication on
+and wikilinks across articles. It prints warnings in changed articles and refuses publication on
 errors in those articles or newly broken references in unchanged articles.
 Preexisting findings in unchanged articles print under
 `Preexisting (not blocking):` with their count.

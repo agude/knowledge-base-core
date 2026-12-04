@@ -172,3 +172,75 @@ def test_references_skip_legacy_metadata_and_code() -> None:
     assert [(reference.destination, reference.line) for reference in lint.references(document)] == [
         ("third.md", 8),
     ]
+
+
+def test_wikilinks_read_targets_fragments_and_labels() -> None:
+    document = model.parse(
+        "knowledge/source.md",
+        valid_article(
+            "# Source\n"
+            "See [[alpha]], [[beta#Some Heading|label]], and ![[gamma]].\n"
+            "| a | [[delta\\|shown]] |\n"
+            "`[[code]]`\n"
+            "```\n[[fenced]]\n```\n"
+            "\\[[escaped]]\n"
+        ),
+    )
+
+    assert [(link.line, link.target, link.fragment) for link in lint.wikilinks(document)] == [
+        (6, "alpha", None),
+        (6, "beta", "Some Heading"),
+        (6, "gamma", None),
+        (7, "delta", None),
+    ]
+
+
+def test_resolve_wikilink_follows_quartz_shortest_resolution() -> None:
+    pages = [
+        "knowledge/home/house.md",
+        "knowledge/home/notes.md",
+        "knowledge/work/notes.md",
+        "knowledge/notes.md",
+        "knowledge/work/plan-a.md",
+    ]
+    source = "knowledge/home/house.md"
+
+    assert lint.resolve_wikilink(source, "house", pages) == ["knowledge/home/house.md"]
+    assert lint.resolve_wikilink(source, "plan a", pages) == ["knowledge/work/plan-a.md"]
+    assert lint.resolve_wikilink(source, "work/notes.md", pages) == ["knowledge/work/notes.md"]
+    assert lint.resolve_wikilink(source, "notes", pages) == ["knowledge/notes.md"]
+    assert lint.resolve_wikilink(source, "", pages) == [source]
+    assert lint.resolve_wikilink(source, "missing", pages) == []
+    assert lint.resolve_wikilink(source, "notes", pages[:3]) == [
+        "knowledge/home/notes.md",
+        "knowledge/work/notes.md",
+    ]
+
+
+def test_reference_findings_check_wikilink_targets_and_headings(tmp_path: Path) -> None:
+    for path in ("home/notes.md", "work/notes.md", "home/house.md"):
+        (tmp_path / "knowledge" / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "knowledge" / path).write_text(
+            valid_article("# House\n## Front Door\n#### Paint (2026)\n"), encoding="utf-8"
+        )
+    document = model.parse(
+        "knowledge/source.md",
+        valid_article(
+            "# Source\n## Local\n"
+            "[[house#Front Door]] [[house#paint-2026]] [[house#^block]] [[#Local]]\n"
+            "[[house#Back Door]]\n"
+            "[[gone]] [[notes]] ![[photo.png]]\n"
+        ),
+    )
+
+    findings = lint.reference_findings(tmp_path, document, {document.path: document})
+
+    assert [(finding.line, finding.message) for finding in findings] == [
+        (8, "missing wikilink heading '#Back Door': [[house#Back Door]]"),
+        (9, "missing wikilink target: [[gone]]"),
+        (
+            9,
+            "ambiguous wikilink target: [[notes]] matches "
+            "knowledge/home/notes.md, knowledge/work/notes.md",
+        ),
+    ]

@@ -11,6 +11,8 @@ from kb import corpus, dates, links, locators, model, snapshot
 from kb.meta import ArticleMeta, Invalid
 from kb.model import Document
 
+ARTICLES_ROOT = "knowledge"
+_ASSET_SUFFIXES = frozenset({".gif", ".jpeg", ".jpg", ".pdf", ".png", ".svg", ".webp"})
 MAX_H2_LINES = 50
 MAX_ARTICLE_LINES = 300
 MAX_ARTICLE_H2S = 15
@@ -87,8 +89,61 @@ def stale_dates(documents: Iterable[Document], limit: int = DEFAULT_STALE_LIMIT)
     return sorted(found)[:limit]
 
 
+@dataclass(frozen=True)
+class WikiLink:
+    """One Quartz wikilink at a one-based source line; fragment is None without '#'."""
+
+    source_path: str
+    line: int
+    target: str
+    fragment: str | None
+
+    @property
+    def text(self) -> str:
+        return f"[[{self.target}{'' if self.fragment is None else '#' + self.fragment}]]"
+
+
 def references(document: Document) -> list[Reference]:
     """Return Markdown links read from one parsed document."""
+    return [
+        Reference(document.path, line, destination)
+        for line, destination in links.destinations(_link_lines(document))
+    ]
+
+
+def wikilinks(document: Document) -> list[WikiLink]:
+    """Return Quartz wikilinks read from one parsed document."""
+    return [
+        WikiLink(document.path, line, target, fragment)
+        for line, target, fragment in links.wikilinks(_link_lines(document))
+    ]
+
+
+def resolve_wikilink(source_path: str, target: str, pages: Iterable[str]) -> list[str]:
+    """Pages a wikilink target names under Quartz's "shortest" link resolution.
+
+    An empty target names the source page. A target equal to exactly one page's file name
+    names that page; otherwise the target is a path under knowledge/. Spaces read as
+    hyphens and a trailing .md is ignored, as in Quartz slugs. More than one result means
+    the target is ambiguous.
+    """
+    if not target:
+        return [source_path]
+    name = target.removesuffix(".md").replace(" ", "-")
+    pages = list(pages)
+    matches = (
+        [page for page in pages if PurePosixPath(page).stem == name] if "/" not in name else []
+    )
+    if len(matches) == 1:
+        return matches
+    path = f"{ARTICLES_ROOT}/{name}.md"
+    if path in pages:
+        return [path]
+    return matches
+
+
+def _link_lines(document: Document) -> list[str]:
+    """Document lines with front matter, fences, metadata, and inline code blanked."""
     link_lines = [
         ""
         if (
@@ -104,12 +159,7 @@ def references(document: Document) -> list[Reference]:
             last = comment.span.end - 1
             link_lines[comment.span.start : last] = [""] * (last - comment.span.start)
             link_lines[last] = link_lines[last].partition("-->")[2]
-    return [
-        Reference(document.path, line, destination)
-        for line, destination in links.destinations(
-            [_INLINE_CODE.sub("", line) for line in link_lines]
-        )
-    ]
+    return [_INLINE_CODE.sub("", line) for line in link_lines]
 
 
 def fragment_resolves(document: Document, fragment: str) -> bool:
@@ -138,8 +188,13 @@ def reference_findings(
     documents: dict[str, Document],
     *,
     content: snapshot.Content | None = None,
+    pages: Iterable[str] | None = None,
 ) -> list[Finding]:
-    """Check local links and cited observations, caching each Markdown target."""
+    """Check local links, wikilinks, and cited observations, caching each Markdown target.
+
+    pages lists the articles that wikilinks resolve against; it is read from content
+    when a wikilink needs it and the caller did not pass it.
+    """
     findings: list[Finding] = []
     content = snapshot.Worktree(root) if content is None else content
     for reference in references(source):
@@ -193,8 +248,37 @@ def reference_findings(
                     ("link", reference.destination),
                 )
             )
+    found_wikilinks = wikilinks(source)
+    if found_wikilinks:
+        page_list = content.markdown_files() if pages is None else list(pages)
+        for link in found_wikilinks:
+            findings.extend(_wikilink_findings(content, documents, link, page_list))
     findings.extend(_observation_findings(content, source, documents))
     return findings
+
+
+def _wikilink_findings(
+    content: snapshot.Content, documents: dict[str, Document], link: WikiLink, pages: list[str]
+) -> list[Finding]:
+    """At most one error for a wikilink that names no page, several pages, or no heading."""
+    if PurePosixPath(link.target).suffix.lower() in _ASSET_SUFFIXES:
+        return []
+    resolved = resolve_wikilink(link.source_path, link.target, pages)
+    reference = ("wikilink", link.text)
+    if not resolved:
+        message = f"missing wikilink target: {link.text}"
+        return [Finding(link.source_path, link.line, "error", message, reference=reference)]
+    if len(resolved) > 1:
+        message = f"ambiguous wikilink target: {link.text} matches {', '.join(resolved)}"
+        return [Finding(link.source_path, link.line, "error", message, reference=reference)]
+    relpath = resolved[0]
+    if not link.fragment or link.fragment.startswith("^"):
+        return []
+    target_document = _target_document(content, documents, relpath)
+    if locators.heading_slug(link.fragment) in locators.heading_slugs(target_document):
+        return []
+    message = f"missing wikilink heading '#{link.fragment}': {link.text}"
+    return [Finding(link.source_path, link.line, "error", message, relpath, reference)]
 
 
 def _target_document(

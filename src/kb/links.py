@@ -5,6 +5,24 @@ from collections.abc import Sequence
 
 _DEFINITION = re.compile(r" {0,3}\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*)")
 _ESCAPED_PUNCTUATION = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])")
+_WIKILINK = re.compile(r"(?<!\\)!?\[\[([^\[\]\n]+)\]\]")
+
+
+def wikilinks(lines: Sequence[str]) -> list[tuple[int, str, str | None]]:
+    """Return one-based lines, targets, and heading fragments of Quartz wikilinks.
+
+    The caller blanks front matter, fences, metadata, and inline code. An escaped pipe
+    (`\\|`, used inside tables) separates the label like a plain pipe.
+    """
+    found: list[tuple[int, str, str | None]] = []
+    for line_index, line in enumerate(lines):
+        for match in _WIKILINK.finditer(line):
+            destination = match.group(1).replace("\\|", "|").partition("|")[0]
+            target, has_fragment, fragment = destination.partition("#")
+            found.append(
+                (line_index + 1, target.strip(), fragment.strip() if has_fragment else None)
+            )
+    return found
 
 
 def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:

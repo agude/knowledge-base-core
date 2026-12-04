@@ -12,7 +12,7 @@ from pathlib import Path
 
 from kb import corpus, curation, lint, locators, model, snapshot
 
-ARTICLES = "knowledge"
+ARTICLES = lint.ARTICLES_ROOT
 SOURCES = "sources"
 ARCHIVED = "observations/archived"
 PUBLISHED_ROOTS = (f"{ARTICLES}/", f"{SOURCES}/", "questions/")
@@ -182,9 +182,12 @@ def validate(
             except UnicodeDecodeError:
                 findings.append(lint.Finding(relpath, 1, "error", "article is not valid UTF-8"))
         findings.extend(lint.check_document(documents[relpath]))
-    for relpath in list(documents):
+    pages = list(documents)
+    for relpath in pages:
         findings.extend(
-            lint.reference_findings(root, documents[relpath], documents, content=content)
+            lint.reference_findings(
+                root, documents[relpath], documents, content=content, pages=pages
+            )
         )
     previously_invalid = None if baseline is None else _invalid_references(root, baseline)
     return classify(findings, changed, vanished, previously_invalid=previously_invalid)
@@ -200,8 +203,11 @@ def _invalid_references(root: Path, content: snapshot.Content) -> frozenset[tupl
             continue
         documents[path] = model.parse(path, corpus.decode_text(raw))
     invalid: set[tuple[str, str, str]] = set()
-    for path in list(documents):
-        for finding in lint.reference_findings(root, documents[path], documents, content=content):
+    pages = list(documents)
+    for path in pages:
+        for finding in lint.reference_findings(
+            root, documents[path], documents, content=content, pages=pages
+        ):
             if finding.reference is not None:
                 kind, destination = finding.reference
                 invalid.add((finding.path, kind, destination))

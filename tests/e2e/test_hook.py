@@ -238,6 +238,27 @@ def test_removing_an_article_that_another_article_cites_is_refused(git_kb: Kb) -
     assert "missing local Markdown link target: backups.md" in result.stderr
 
 
+def test_renaming_a_page_that_a_wikilink_names_is_refused(git_kb: Kb) -> None:
+    _write(
+        git_kb,
+        "knowledge/infra/index.md",
+        "---\ntitle: Index\nupdated: 2026-10-20\n---\n# Index\n\nSee [[restore-drill]].\n",
+    )
+    _write(git_kb, "knowledge/infra/restore-drill.md", ARTICLE)
+    run_git(git_kb.content, "add", "--all")
+    run_git(git_kb.content, "commit", "-q", "-m", "Add an index")
+    _install_hook(git_kb)
+    run_git(
+        git_kb.content, "mv", "--", "knowledge/infra/restore-drill.md", "knowledge/infra/drill.md"
+    )
+
+    result = _commit(git_kb, "Rename the restore drill article")
+
+    assert result.returncode == 1
+    assert "hook: knowledge/infra/index.md:" in result.stderr
+    assert "missing wikilink target: [[restore-drill]]" in result.stderr
+
+
 def test_removing_an_archive_named_only_in_legacy_sources_is_allowed(git_kb: Kb) -> None:
     archived = "observations/archived/20261015T120000-b1c2d3e4.md"
     _write(git_kb, archived, "---\ntitle: Cited\ncreated: 2026-10-15\n---\n\n## 1. Note\n\nText.\n")

@@ -77,24 +77,36 @@ def heading_slug(heading: str) -> str:
     ).replace(" ", "-")
 
 
-def section_slugs(document: Document) -> dict[str, str]:
-    """Map numbered sections to unique heading anchors in document order."""
-    keys = {section.start: section.key for section in document.sections}
+def _visible_headings(document: Document) -> list[tuple[int, str]]:
+    """Line index and text of every body heading outside fences and metadata comments."""
     hidden = document.fenced_lines | {
         index
         for comment in document.metadata_comments
         if comment.closed
         for index in range(comment.span.start, comment.span.end)
     }
-    occurrences: Counter[str] = Counter()
-    slugs: dict[str, str] = {}
+    found: list[tuple[int, str]] = []
     for index in range(document.body_start, len(document.lines)):
         if index in hidden:
             continue
         heading = parse_heading(document.lines[index])
-        if heading is None:
-            continue
-        base = heading_slug(heading[1])
+        if heading is not None:
+            found.append((index, heading[1]))
+    return found
+
+
+def heading_slugs(document: Document) -> set[str]:
+    """The GitHub-style anchors of every heading level, before duplicate suffixes."""
+    return {heading_slug(text) for _, text in _visible_headings(document)}
+
+
+def section_slugs(document: Document) -> dict[str, str]:
+    """Map numbered sections to unique heading anchors in document order."""
+    keys = {section.start: section.key for section in document.sections}
+    occurrences: Counter[str] = Counter()
+    slugs: dict[str, str] = {}
+    for index, text in _visible_headings(document):
+        base = heading_slug(text)
         anchor = base
         while anchor in occurrences:
             occurrences[base] += 1
