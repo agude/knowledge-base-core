@@ -13,6 +13,28 @@ pre-commit hook, `kb hook pre-commit`, checks every content commit. `kb setup`
 configures a machine and installs that hook, and `kb doctor` names each problem
 with its fix.
 
+## Installation
+
+`kb` is not on PyPI. Install a release tag with uv, then configure the machine
+and check it:
+
+```sh
+uv tool install --reinstall --refresh git+https://github.com/agude/knowledge-base-core@vX.Y.Z
+kb setup --content PATH
+kb doctor
+```
+
+- The installed `kb` is a copy of the release, not a link to a checkout. A
+  source change takes effect only after a reinstall.
+- `uv tool upgrade` does not move an install pinned to a tag. Install the new
+  tag with the command above.
+- Run `kb setup` after every install. It refreshes the content repository's
+  hook and the packaged skills. `kb doctor` compares the installed skills with
+  the installed package, not with a source checkout.
+- Upgrade `kb` on every machine before any machine writes a new content
+  format. `kb` has no forward-compatibility machinery.
+- On Windows, see [Windows](#windows).
+
 ## Usage
 
 ```sh
@@ -922,6 +944,8 @@ kb setup --print {instructions|allow-claude|allow-codex}
 - `--content PATH` sets `content` to the absolute path and installs the hook
   in that repository. Without it, setup installs the hook in the configured
   repository and leaves the config file unchanged.
+  Setup checks only that the path is a directory. It does not check that the
+  repository holds knowledge-base content.
 - The config edit changes only the top-level `content` line. It keeps every
   other byte, and the result must parse as TOML with no other key changed. A
   file that does not parse, starts with a byte order mark, or has a `content`

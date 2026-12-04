@@ -49,6 +49,9 @@ CI pass.
 - A Python version in the test matrix is a support claim. Keep the matrix,
   the classifiers, `requires-python`, ruff's `target-version`, and mypy's
   `python_version` consistent.
+- `plan.md` and `notes/` are ignored, except the tracked
+  `notes/longterm-plan.md` and `notes/evidence.md`. Record a durable decision
+  in a tracked file, or it does not reach other machines.
 - The pre-commit hook runs `just lint` and changes nothing. If it fails, run
   `just format`, then commit again.
 - A writing command takes its locks through `kb/lock.py`, and it checks the
@@ -56,6 +59,26 @@ CI pass.
   written. Only `kb/secrets.py` may import `detect_secrets`.
 - Transcript JSON is read only by the host parser modules in `kb/hosts/`; each
   parser produces the neutral session model.
+- A Git error does not prove that a commit failed. Determine the outcome from
+  `HEAD` before any rollback, and preserve committed or uncertain results.
+- An operation cleans up, unstages, or deletes only the paths it created or
+  staged.
+- Validate persisted data, such as caches, manifests, and sync state, before
+  using it.
+- A test that a read-only mode writes nothing must check ignored paths too. A
+  clean `git status` does not prove it.
+
+## Real data
+
+- Run a checkout as `env -u KB_CONTENT uv run --locked python -m kb`. A bare
+  `kb` is the installed tool, and it acts on the configured content repository
+  and pushes to its `origin`.
+- Test harvest and sync on a scratch clone of the content repository, with
+  `XDG_CONFIG_HOME` pointing at a scratch `kb/config.toml`. Before the first
+  sync, check that the clone's `origin` is inside the scratch directory. Give
+  the clone a Git author identity, or the harvest commit fails.
+- Write commit messages to a file and commit with `git commit -F FILE`. In a
+  double-quoted `-m` argument, the shell runs a backquoted `kb sync`.
 
 ## Evaluation
 
