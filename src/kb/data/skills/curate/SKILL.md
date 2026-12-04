@@ -152,9 +152,11 @@ and `updated`, which the commit hook stamps.
 
 To create a page, write the new file in `knowledge/` in the batch, with
 front matter, an H1, and `## Related` last, and link it from its hub page;
-later edits use `kb edit`. To migrate a page from an area directory, move it
+later edits use `kb edit`. Create pages that others link to before the pages
+that link to them: lint rejects a wikilink to a page that does not exist yet. To migrate a page from an area directory, move it
 to `knowledge/` under its final name. To rename or delete a page, rename or
-delete the file in the batch. Before you do, find the links with
+delete the file in the batch with plain file operations (`mv`, `rm`), not
+`git mv` or `git rm`: finish refuses staged changes. Before you do, find the links with
 `grep -rn '\[\[OLD-NAME' knowledge/` and update them, and update open
 questions whose `context` names the old path. Lint reports links that no
 longer resolve. `kb curate finish` commits new, renamed, and deleted pages
