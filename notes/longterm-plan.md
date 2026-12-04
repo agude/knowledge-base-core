@@ -182,9 +182,11 @@ does not depend on it.
 
 The settled capture policy is a 60-minute idle period, at most 50 sessions
 per run in oldest-first order, continued observations for later messages,
-and separate observations for subagents. Harvest treats every transcript the
-same way and the curator triages all of them; excluding a kind of transcript
-would need code to identify it. Subagent observations name their parent
+and separate observations for subagents. Harvest triages as it saves: a
+transcript that a triage rule matches (a delegated subagent session, or a
+session where the user ran the `curate` skill) goes straight to the archive,
+and `kb curate triage` applies the same rules to transcripts already pending.
+Every other transcript reaches the curator. Subagent observations name their parent
 session for context. Forked sessions do not duplicate their shared opening
 messages. Committed observations carry enough progress
 information to recover after interruption or recloning.
