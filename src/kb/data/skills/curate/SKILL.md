@@ -128,12 +128,18 @@ publication. Legacy section markers and front-matter `sources`, `ttl`, and
 Articles use Quartz Markdown. Front matter holds `title`, optional `aliases`,
 and `updated`, which the commit hook stamps.
 
-- Link pages with wikilinks: `[[file-name]]`, `[[file-name#Heading]]`, or
-  `[[file-name|label]]`. Inside a table, escape the pipe: `[[file-name\|label]]`.
-  A bare file name resolves when exactly one article has it; otherwise write
-  the path under `knowledge/`, such as `[[home/notes]]`. Lint reports a
-  wikilink that names no page, more than one page, or no heading. Existing
-  Markdown links stay valid.
+- Pages live directly in `knowledge/`, with no subdirectories. The file
+  name is the page's identity: lowercase words joined by hyphens, specific
+  enough to stay unique (`siding-and-paint-2026.md`, not `project.md`).
+  Pages not yet migrated remain in area directories until their area is
+  migrated.
+- Link pages with wikilinks by file name: `[[file-name]]`,
+  `[[file-name#Heading]]`, or `[[file-name|label]]`. Inside a table, escape
+  the pipe: `[[file-name\|label]]`. Lint reports a wikilink that names no
+  page, more than one page, or no heading. Existing Markdown links stay valid;
+  convert a page's links to wikilinks when you rewrite it.
+- Group pages with hub pages that link to their members, not with
+  directories.
 - Mark a disputed fact with a callout and record the dispute with `kb gap`:
 
   ```markdown
@@ -144,14 +150,15 @@ and `updated`, which the commit hook stamps.
 - When a value changes, write the new value where the old one was and add a
   dated `## History` entry with a footnote that holds the old value.
 
-To create a page, write the new file under `knowledge/` in the batch, with
-front matter, an H1, and `## Related` last; later edits use `kb edit`. To
-move, rename, or delete a page, move or delete the file in the batch. A move
-between directories keeps bare-name wikilinks working. Before a rename or a
-deletion, find the links with `grep -rn '\[\[OLD-NAME' knowledge/` and update
-them. Lint reports links that no longer resolve, but not a bare name that now
-resolves to another page with the same file name. `kb curate finish` commits
-new, renamed, and deleted pages with the batch.
+To create a page, write the new file in `knowledge/` in the batch, with
+front matter, an H1, and `## Related` last, and link it from its hub page;
+later edits use `kb edit`. To migrate a page from an area directory, move it
+to `knowledge/` under its final name. To rename or delete a page, rename or
+delete the file in the batch. Before you do, find the links with
+`grep -rn '\[\[OLD-NAME' knowledge/` and update them, and update open
+questions whose `context` names the old path. Lint reports links that no
+longer resolve. `kb curate finish` commits new, renamed, and deleted pages
+with the batch.
 
 Settle each item with exactly one outcome:
 

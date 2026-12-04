@@ -68,8 +68,10 @@ behalf of a subagent; subagents do not record.
 ## Record a gap
 
 Use `kb gap` when the task needed an answer that the knowledge base does not
-hold and you could not find elsewhere. Give the best-known area as context; it
-may not exist yet.
+hold and you could not find elsewhere. Give the page the question is about as
+context, such as `knowledge/front-door.md`; it may not exist yet. Pages not
+yet migrated to the flat layout live in area directories such as
+`knowledge/infra`, which also work as context.
 
 ```sh
 kb gap --title "Where is the backup disk?" \
