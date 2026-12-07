@@ -549,6 +549,43 @@ Remaining work, each measured on every set before acceptance:
   unknown, and no readable NAS backup holds raw sessions older than the local
   stores.
 
+Rejected alternatives (research of 2026-10-30, revision `af4bd7b`):
+
+- `marshal` for the cache: its format may change between Python versions.
+  `json` loads 5 times slower than pickle and is 1.8 times larger. `shelve`
+  gives no benefit because every query reads every entry, and its backend
+  varies by platform.
+- SQLite FTS5: no source confirmed FTS5 in python.org or
+  python-build-standalone Windows builds, and the `sqlite3` module cannot
+  register a custom tokenizer, so `kb` stemming would have to run before
+  insertion. The pure-Python pickle cache answers in 0.1–0.2 s with no new
+  dependency.
+- Embeddings: hybrid retrieval beats BM25 alone by 9.4 points (77.6 against
+  68.2) on published conversational benchmarks. Adding them waits for an
+  evaluation in this repository that shows paraphrase misses.
+- Reciprocal rank fusion (k = 60) is needed only if curated and session
+  results are merged into one list.
+
+## Deferred decisions (2026-11-07)
+
+Decisions taken after the correctness plan, for items it left out of scope:
+
+- Keep the front-matter round-trip check in `model.edit_front_matter`. It is
+  a cheap safety net for stamping and verify.
+- Defer tokenizer and ranking changes until the mechanics are stable. Label
+  the live cases that have no transcript labels before changing ranking.
+- Build a stored-format migration mechanism (a version field per stored
+  kind, one `kb migrate` command, and readers that refuse old formats) at the
+  next format change, not before. Today the token cache rebuilds on mismatch,
+  batch manifests carry `schema_version`, and transcript identity reads both
+  old and new IDs.
+- A committed harvest-state index replaces reading every observation only if
+  sync becomes slow; it adds a stored format that must stay consistent with
+  the files.
+- Consolidate the four timestamp parsers only if another timestamp bug
+  appears. Each boundary handles failure differently on purpose.
+- Further bulk test removal is not needed.
+
 ## Deriving temporary plans
 
 Choose the next bounded outcome whose dependencies are ready. Recheck the
