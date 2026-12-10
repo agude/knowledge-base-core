@@ -144,6 +144,7 @@ def _valid_session(session: object) -> bool:
         and isinstance(session.project, str)
         and _optional(session.parent_session, str)
         and _optional(session.forked_from, str)
+        and _optional(session.continues, str)
         and _optional(session.latest_timestamp, datetime)
         and isinstance(session.snapshot_complete, bool)
         and isinstance(session.malformed_lines, int)

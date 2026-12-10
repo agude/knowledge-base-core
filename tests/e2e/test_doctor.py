@@ -53,16 +53,38 @@ def write_config(kb: Kb, harvest: bool = True) -> None:
     kb.config_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def systemctl(kb: Kb, enabled: str = "enabled", active: str = "active") -> dict[str, str | None]:
-    """A fake systemctl first on PATH, answering the two questions that doctor asks."""
+LOADED_AGENT = '{\n\t"Label" = "com.agude.kb-sync";\n\t"LastExitStatus" = 0;\n};'
+# What doctor reports for a stopped scheduler on Linux and on macOS.
+SCHEDULER_OFF = (
+    "WARN scheduler: com.agude.kb-sync is not loaded"
+    if sys.platform == "darwin"
+    else "WARN scheduler: kb-sync.timer is disabled and inactive"
+)
+
+
+def scheduler(kb: Kb, *, running: bool = True) -> dict[str, str | None]:
+    """Fake systemctl and launchctl first on PATH, answering the questions that doctor asks.
+
+    A stopped scheduler is a disabled, inactive timer, or a LaunchAgent that is not loaded.
+    """
     directory = kb.home / "bin"
     directory.mkdir(parents=True, exist_ok=True)
-    tool = directory / "systemctl"
-    tool.write_text(
-        f'#!/bin/sh\ncase "$2" in\n  is-enabled) echo {enabled} ;;\n  is-active) echo {active} ;;\nesac\n',
-        encoding="utf-8",
+    enabled, active = ("enabled", "active") if running else ("disabled", "inactive")
+    agent = (
+        f"cat <<'EOF'\n{LOADED_AGENT}\nEOF"
+        if running
+        else 'echo "Could not find service" >&2\nexit 113'
     )
-    tool.chmod(0o755)
+    tools = {
+        "systemctl": (
+            f'case "$2" in\n  is-enabled) echo {enabled} ;;\n  is-active) echo {active} ;;\nesac'
+        ),
+        "launchctl": agent,
+    }
+    for name, body in tools.items():
+        tool = directory / name
+        tool.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        tool.chmod(0o755)
     return {"PATH": f"{directory}{os.pathsep}{os.environ.get('PATH', '')}"}
 
 
@@ -85,7 +107,7 @@ def configured(kb: Kb) -> dict[str, str | None]:
     (kb.codex_home / "rules" / "kb.rules").write_text(
         kb("setup", "--print", "allow-codex").stdout, encoding="utf-8"
     )
-    return systemctl(kb)
+    return scheduler(kb)
 
 
 def doctor(kb: Kb, env: Mapping[str, str | None]) -> tuple[int, list[str]]:
@@ -168,8 +190,8 @@ def _dirty(kb: Kb) -> dict[str, str | None]:
     return {}
 
 
-def _timer_off(kb: Kb) -> dict[str, str | None]:
-    return systemctl(kb, enabled="disabled", active="inactive")
+def _scheduler_off(kb: Kb) -> dict[str, str | None]:
+    return scheduler(kb, running=False)
 
 
 def _capture_off(kb: Kb) -> dict[str, str | None]:
@@ -222,7 +244,7 @@ REMOVALS: list[tuple[str, Mutation, str, int]] = [
     ("attributes differ", _attributes, "WARN gitattributes: text=auto, eol=unspecified", 0),
     ("no origin", _no_origin, "FAIL content: no origin remote", 1),
     ("worktree dirty", _dirty, "WARN content: 1 changed path(s) in the worktree", 0),
-    ("timer disabled", _timer_off, "WARN scheduler: kb-sync.timer is disabled and inactive", 0),
+    ("scheduler stopped", _scheduler_off, SCHEDULER_OFF, 0),
     ("capture off", _capture_off, "WARN capture: Capture disabled (harvest_since unset)", 0),
     ("no instruction block", _instructions_missing, "WARN instructions: claude: no kb block", 0),
     (

@@ -1,5 +1,6 @@
 """Tests for the transcript cache: reuse while a file is unchanged, no stored text, and writes."""
 
+import json
 import os
 import pickle
 import subprocess
@@ -10,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kb import harvest, token_cache, transcript_cache
+from kb import harvest, token_cache, transcript_cache, triage
 from kb.commands import curate_triage, sync
 from kb.hosts import claude
 
@@ -307,3 +308,42 @@ def test_a_dry_run_triage_plan_leaves_the_cache_unwritten(
 
     curate_triage._triage_plan(root, store=True)
     assert cache_file(root).is_file()
+
+
+def test_a_cached_codex_segment_plan_keeps_its_threads_curation_rule(
+    root: Path, environ: dict[str, str], tmp_path: Path
+) -> None:
+    thread = "01a25be0-41db-7982-9a51-22d7b310fc70"
+    segment = f"{thread}_01a25c26-065f-7391-b412-1238ca81eaf7"
+    directory = tmp_path / "codex" / "sessions" / "2026" / "12" / "09"
+    directory.mkdir(parents=True)
+    skill = "<skill>\n<name>curate</name>\n<path>/skills/curate/SKILL.md</path>\nBody.\n</skill>"
+    for name, text in ((thread, skill), (segment, "Continue.")):
+        lines = (
+            {"type": "session_meta", "payload": {"id": thread}},
+            {
+                "type": "response_item",
+                "timestamp": "2026-12-09T18:00:00Z",
+                "payload": {
+                    "type": "message",
+                    "id": f"{name}-user",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}],
+                },
+            },
+        )
+        (directory / f"rollout-2026-12-09T10-00-00-{name}.jsonl").write_text(
+            "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+        )
+    sync.scan_transcripts(environ, root, store=True)
+    scanned = sync.scan_transcripts(environ, root, store=True)
+    selection = harvest.select_candidates(
+        scanned.candidates, harvest.HarvestState({}, {}), LATER, None
+    )
+
+    hydrated, failures = sync._hydrated(selection, scanned.candidates)
+
+    assert failures == ()
+    plans = {plan.session.id: plan for plan in hydrated.plans if plan.session.app == "codex"}
+    assert plans[segment].messages[0].text == "Continue."
+    assert triage.for_session(plans[segment].session) == "curation"

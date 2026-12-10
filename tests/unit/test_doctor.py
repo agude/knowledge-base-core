@@ -180,7 +180,8 @@ def test_gather_reports_every_check_when_nothing_is_configured(tmp_path: Path) -
 
 def test_the_scheduler_is_queried_through_the_platform_or_skipped(tmp_path: Path) -> None:
     assert (
-        doctor._scheduler(context(tmp_path, platform="darwin")).message == "not checked on darwin"
+        doctor._scheduler(context(tmp_path, platform="freebsd14")).message
+        == "not checked on freebsd14"
     )
 
 

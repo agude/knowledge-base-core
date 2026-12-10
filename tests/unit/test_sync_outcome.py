@@ -38,7 +38,7 @@ def stub_steps(
     remote_errors: tuple[str, ...] = (),
 ) -> None:
     """Replace the recovery, worktree, fetch, and remote steps with fixed answers."""
-    monkeypatch.setattr(sync, "recover", lambda *args: None)
+    monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(remote, "dirty_paths", lambda _: dirty)
     if fetch_error is None:
         monkeypatch.setattr(
@@ -107,7 +107,9 @@ def test_a_dirty_worktree_with_a_failure_records_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stub_steps(monkeypatch, dirty=("local.md",))
-    monkeypatch.setattr(sync, "recover", lambda *args: (_ for _ in ()).throw(KbError("broken")))
+    monkeypatch.setattr(
+        sync, "recover", lambda *args, **_kwargs: (_ for _ in ()).throw(KbError("broken"))
+    )
 
     assert run_sync(tmp_path) == 1
 
@@ -126,7 +128,9 @@ def test_a_skipped_session_records_an_error_with_its_line(
         sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
-    monkeypatch.setattr(harvest, "reconstruct_state", lambda *args: harvest.HarvestState({}, {}))
+    monkeypatch.setattr(
+        harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
+    )
     monkeypatch.setattr(harvest, "select_candidates", lambda *args: harvest.Selection((), 0, 0, ()))
     monkeypatch.setattr(
         sync,

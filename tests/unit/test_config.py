@@ -135,6 +135,31 @@ def test_invalid_harvest_since_is_reported(tmp_path: Path, text: str, message: s
         config.parse_harvest_since(text, tmp_path / "config.toml")
 
 
+def test_former_hosts_is_optional_and_read_as_a_set(tmp_path: Path) -> None:
+    path = write(
+        tmp_path / "config.toml", 'former_hosts = ["Mac.localdomain", "M\\ufffd&\\ufffdU"]\n'
+    )
+    assert config.read_former_hosts(path) == frozenset(
+        {"Mac", "M\N{REPLACEMENT CHARACTER}&\N{REPLACEMENT CHARACTER}U"}
+    )
+    assert config.read_former_hosts(tmp_path / "missing.toml") == frozenset()
+    assert config.parse_former_hosts("content = '/repo'\n", path) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'former_hosts = "Mac"\n',
+        "former_hosts = [1]\n",
+        'former_hosts = [""]\n',
+        'former_hosts = [".local"]\n',
+    ],
+)
+def test_invalid_former_hosts_is_reported(tmp_path: Path, text: str) -> None:
+    with pytest.raises(KbError, match="former_hosts must be a list of non-empty host names"):
+        config.parse_former_hosts(text, tmp_path / "config.toml")
+
+
 def test_invalid_toml_is_reported(tmp_path: Path) -> None:
     config_path = tmp_path / "config.toml"
     with pytest.raises(KbError, match=r"^knowledge base: invalid config file "):

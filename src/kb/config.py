@@ -9,6 +9,7 @@ from pathlib import Path
 
 from kb import corpus, dates, toml_edit
 from kb.errors import KbError
+from kb.observation import short_host
 
 NO_CONTENT = (
     'knowledge base: no content repository; set KB_CONTENT or add content = "PATH" to {config}'
@@ -51,12 +52,17 @@ def read_harvest_since(config: Path) -> datetime | None:
     return parse_harvest_since(text, config)
 
 
+def read_former_hosts(config: Path) -> frozenset[str]:
+    """Earlier names of this machine whose harvest records it still owns."""
+    text = _read_text(config)
+    if text is None:
+        return frozenset()
+    return parse_former_hosts(text, config)
+
+
 def parse_content_setting(text: str, config: Path) -> Path | None:
     """The content key in config text, with ~ expanded, or None when it is absent."""
-    try:
-        data = tomllib.loads(corpus.strip_bom(text))
-    except tomllib.TOMLDecodeError as error:
-        raise KbError(f"knowledge base: invalid config file {config}: {error}") from error
+    data = _load(text, config)
     value = data.get("content")
     if value is None:
         return None
@@ -69,10 +75,7 @@ def parse_content_setting(text: str, config: Path) -> Path | None:
 
 def parse_harvest_since(text: str, config: Path) -> datetime | None:
     """Parse an optional timezone-aware TOML datetime used as the transcript cutoff."""
-    try:
-        data = tomllib.loads(corpus.strip_bom(text))
-    except tomllib.TOMLDecodeError as error:
-        raise KbError(f"knowledge base: invalid config file {config}: {error}") from error
+    data = _load(text, config)
     value = data.get("harvest_since")
     if value is None:
         return None
@@ -88,6 +91,24 @@ def parse_harvest_since(text: str, config: Path) -> datetime | None:
             "harvest_since must normalize to a representable UTC timestamp"
         )
     return utc
+
+
+def parse_former_hosts(text: str, config: Path) -> frozenset[str]:
+    """Parse the optional former_hosts list, each name cut at its first dot as hosts are."""
+    value = _load(text, config).get("former_hosts", [])
+    names = value if isinstance(value, list) else None
+    hosts = None if names is None else [_host(name) for name in names]
+    if hosts is None or not all(hosts):
+        raise KbError(
+            f"knowledge base: invalid config file {config}: "
+            "former_hosts must be a list of non-empty host names"
+        )
+    return frozenset(host for host in hosts if host)
+
+
+def _host(name: object) -> str:
+    """A configured host name up to its first dot, or "" when it is not a string."""
+    return short_host(name) if isinstance(name, str) else ""
 
 
 def set_harvest_since(text: str, moment: datetime, config: Path) -> str:
@@ -151,6 +172,14 @@ def write_config(config: Path, edit: Callable[[str], str]) -> tuple[str, str]:
     finally:
         temporary.unlink(missing_ok=True)
     return ("updated" if existed else "created"), new
+
+
+def _load(text: str, config: Path) -> dict[str, object]:
+    """The config text as TOML data. Raises KbError when it is not valid TOML."""
+    try:
+        return tomllib.loads(corpus.strip_bom(text))
+    except tomllib.TOMLDecodeError as error:
+        raise KbError(f"knowledge base: invalid config file {config}: {error}") from error
 
 
 def _read_text(config: Path) -> str | None:

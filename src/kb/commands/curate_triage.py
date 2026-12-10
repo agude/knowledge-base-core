@@ -7,7 +7,6 @@ moves that sync recovery restores.
 """
 
 import os
-import socket
 import stat
 import sys
 from collections import Counter
@@ -15,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import args, corpus, lock, model, observation, triage
+from kb import args, config, corpus, lock, machine, model, triage
 from kb.args import Spec
 from kb.commands import curate
 from kb.commands import sync as sync_command
@@ -23,6 +22,7 @@ from kb.commands.curate import ARCHIVED, PENDING, WHO, QueueEntry
 from kb.content_paths import fixed_directory
 from kb.context import load
 from kb.errors import KbError
+from kb.platform import config_file
 
 SPEC = Spec(
     usage="curate triage [--dry-run]",
@@ -75,8 +75,11 @@ def run(words: Sequence[str]) -> int:
             return 1 if plan.unreadable else 0
         backend = lock.default_backend(sys.platform)
         with lock.write_lock(git_directory, wait, backend):
-            host = observation.short_host(socket.gethostname())
-            sync_command.recover(root, git_directory, host)
+            host = machine.current_host()
+            former_hosts = config.read_former_hosts(
+                config_file(os.environ, sys.platform, Path.home())
+            )
+            sync_command.recover(root, git_directory, host, former_hosts=former_hosts)
             curate.require_clean_tree(root)
             curate.check_existing_batches(root)
             plan = _triage_plan(root, store=True)

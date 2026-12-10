@@ -133,6 +133,18 @@ def test_reconstruct_state_uses_earlier_owner_and_ignores_invalid_front_matter_v
     assert state.owners[("claude-code", "message-1")] == ("claude-code", "session-a")
 
 
+def test_reconstruct_state_counts_records_from_former_names_of_this_host() -> None:
+    records = (
+        record(part=1, host="host-a"),
+        record(part=2, host="old-name"),
+        record(part=3, host="other-host"),
+    )
+
+    state = reconstruct_state(records, (), "host-a", former_hosts=frozenset({"old-name"}))
+
+    assert state.parts[("claude-code", "session-a")].part == 2
+
+
 def test_reconstruct_state_reads_each_host_app_as_its_own_session() -> None:
     records = tuple(record(app=app, session_id="shared-id") for app in ("codex", "goose"))
     state = reconstruct_state(records, (), "host-a")

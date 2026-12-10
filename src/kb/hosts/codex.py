@@ -74,15 +74,11 @@ def parse(text: str, filename: str) -> Session:
     """Parse one Codex rollout snapshot, using the filename-matching session metadata ID."""
     lines, complete = complete_lines(text)
     filename_id = _filename_id(filename)
-    session_id: str | None = None
-    project = ""
-    parent_session: str | None = None
-    forked_from: str | None = None
+    chosen: _Metadata | None = None
     messages: list[Message] = []
     latest_timestamp = None
     malformed = 0
     invoked: list[str] = []
-    skip_harvest = False
 
     for index, line in enumerate(lines):
         try:
@@ -101,11 +97,10 @@ def parse(text: str, filename: str) -> Session:
             latest_timestamp is None or record_timestamp > latest_timestamp
         ):
             latest_timestamp = record_timestamp
-        if record.get("type") == "session_meta" and session_id is None:
+        if record.get("type") == "session_meta" and (chosen is None or chosen.continues):
             metadata = _metadata(record.get("payload"), filename_id)
-            if metadata is not None:
-                session_id = filename_id
-                project, parent_session, forked_from, skip_harvest = metadata
+            if metadata is not None and (chosen is None or not metadata.continues):
+                chosen = metadata
         add_invoked(invoked, _invoked_skills(record))
         message, invalid = _message(record)
         if invalid:
@@ -114,19 +109,21 @@ def parse(text: str, filename: str) -> Session:
             messages.append(message)
 
     unique, duplicates = unique_messages(messages)
+    metadata = chosen or NO_METADATA
     return Session(
         app=APP,
-        id=session_id,
-        project=project,
-        parent_session=parent_session,
-        forked_from=forked_from,
+        id=None if chosen is None else filename_id,
+        project=metadata.project,
+        parent_session=metadata.parent_session,
+        forked_from=metadata.forked_from,
         messages=unique,
         latest_timestamp=latest_timestamp,
         snapshot_complete=complete,
         malformed_lines=malformed,
         duplicate_ids=duplicates,
         invoked=tuple(invoked),
-        skip_harvest=skip_harvest,
+        skip_harvest=metadata.skip_harvest,
+        continues=metadata.continues,
     )
 
 
@@ -143,11 +140,38 @@ def _filename_id(filename: str) -> str | None:
     return filename_id
 
 
-def _metadata(
-    value: object, filename_id: str | None
-) -> tuple[str, str | None, str | None, bool] | None:
-    """Use only metadata whose ID matches the rollout filename."""
-    if filename_id is None or not isinstance(value, Mapping) or value.get("id") != filename_id:
+@dataclass(frozen=True)
+class _Metadata:
+    """What a rollout takes from its filename-matching session metadata."""
+
+    project: str = ""
+    parent_session: str | None = None
+    forked_from: str | None = None
+    skip_harvest: bool = False
+    # The thread ID when the rollout is a segment of that thread.
+    continues: str | None = None
+
+
+NO_METADATA = _Metadata()
+
+
+def _metadata(value: object, filename_id: str | None) -> _Metadata | None:
+    """Read metadata whose ID matches the rollout filename, or None.
+
+    Codex Desktop also writes segment rollouts named `<thread-id>_<segment-id>` whose
+    metadata carries only the thread ID. That metadata matches, and names the thread the
+    segment continues.
+    """
+    if filename_id is None or not isinstance(value, Mapping):
+        return None
+    metadata_id = value.get("id")
+    if not isinstance(metadata_id, str):
+        return None
+    if filename_id == metadata_id:
+        continues = None
+    elif filename_id.startswith(f"{metadata_id}_"):
+        continues = metadata_id
+    else:
         return None
     cwd = value.get("cwd")
     project = cwd if isinstance(cwd, str) else ""
@@ -159,7 +183,7 @@ def _metadata(
     subagent = source.get("subagent") if isinstance(source, Mapping) else None
     # Some guardian reviews have thread_source "subagent".
     is_guardian_review = isinstance(subagent, Mapping) and subagent.get("other") == "guardian"
-    return project, parent_session, forked_from, is_guardian_review
+    return _Metadata(project, parent_session, forked_from, is_guardian_review, continues)
 
 
 def _invoked_skills(record: Mapping[str, object]) -> list[str]:

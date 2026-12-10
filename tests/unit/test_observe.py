@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import cli, lock, observation, secrets, write
+from kb import cli, lock, machine, observation, secrets, write
 from kb.commands import observe, sync
 from kb.errors import KbError
 
@@ -224,7 +224,7 @@ def test_success_writes_one_file_and_commits_it(
     name = WROTE.fullmatch(out)
     assert name is not None
     assert name.group(1).startswith("20261026T120005-")
-    host = socket.gethostname().split(".")[0]
+    host = machine.current_host()
     home = (tmp_path / "home").resolve()
     text = (content / "observations" / "pending" / name.group(1)).read_text(encoding="utf-8")
     assert text == (
@@ -255,7 +255,7 @@ def test_sync_recovery_at_lock_acquisition_does_not_remove_observe_scratch(
 
     @contextmanager
     def recover_then_lock(git_directory: Path, wait: int, backend: lock.Backend) -> Iterator[None]:
-        sync.recover(content, git_directory, observation.short_host(socket.gethostname()))
+        sync.recover(content, git_directory, machine.current_host())
         with original_lock(git_directory, wait, backend):
             yield
 
@@ -761,3 +761,18 @@ def test_refuses_publication_through_a_symlinked_directory(
     assert sorted(path.relative_to(external) for path in external.rglob("*")) == names
     assert existing.read_text(encoding="utf-8") == "keep"
     assert git(content, "ls-files", "--stage") == index
+
+
+def test_an_invalid_host_name_is_reported_as_an_observe_error(
+    content: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(socket, "gethostname", lambda: "bad host")
+    monkeypatch.setattr(sys, "platform", "linux")
+    pending = content / "observations" / "pending"
+    before = sorted(pending.iterdir())
+
+    status, out, err = run_kb(capsys, "--title", "DNS caching", "--body", "Cached for an hour.")
+
+    assert (status, out) == (1, "")
+    assert err == "observe: this machine's name 'bad host' is not a valid host name\n"
+    assert sorted(pending.iterdir()) == before

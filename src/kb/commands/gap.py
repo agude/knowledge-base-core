@@ -1,12 +1,11 @@
 """kb gap: record and commit one attributed question in questions/open/."""
 
 import os
-import socket
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from kb import areas, args, dates, lock, observation, question, write
+from kb import areas, args, dates, lock, machine, observation, question, write
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
@@ -91,11 +90,10 @@ def _record(root: Path, title: str, context: str, body: str, wait: int) -> str:
     """Render, scan, publish, and commit the attributed question."""
     try:
         when = dates.now(os.environ)
+        host = machine.current_host()
     except KbError as error:
         raise KbError(f"{WHO}: {error}") from error
-    text = question.render(
-        title, context, body, write.project(), observation.short_host(socket.gethostname()), when
-    )
+    text = question.render(title, context, body, write.project(), host, when)
     return write.publish_and_commit(
         root,
         OPEN_QUESTIONS,

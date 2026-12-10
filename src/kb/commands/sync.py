@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import socket
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
@@ -21,6 +20,7 @@ from kb import (
     git_paths,
     harvest,
     lock,
+    machine,
     meta,
     model,
     observation,
@@ -52,7 +52,7 @@ from kb.transcript_observation import (
 from kb.transcript_observation import (
     validate as validate_observation,
 )
-from kb.transcripts import App, Session
+from kb.transcripts import App, Session, add_invoked
 
 PENDING = "observations/pending"
 ARCHIVED = "observations/archived"
@@ -126,8 +126,9 @@ def run(words: Sequence[str]) -> int:
     try:
         root = content_root(environ, configuration)
         harvest_since = config.read_harvest_since(configuration)
+        former_hosts = config.read_former_hosts(configuration)
         now = dates.now(environ)
-        host = observation.short_host(socket.gethostname())
+        host = machine.current_host()
         git_directory = lock.git_dir(root, "sync")
     except KbError as error:
         raise KbError(f"sync: {error}") from None
@@ -135,7 +136,9 @@ def run(words: Sequence[str]) -> int:
         raise KbError(f"sync: {error}") from None
 
     if dry_run:
-        return _dry_run(root, git_directory, environ, host, now, harvest_since)
+        return _dry_run(
+            root, git_directory, environ, host, now, harvest_since, former_hosts=former_hosts
+        )
     try:
         wait = lock.parse_wait(environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:
@@ -144,8 +147,17 @@ def run(words: Sequence[str]) -> int:
     try:
         with lock.write_lock(git_directory, wait, backend):
             if status:
-                return _status(root, environ, host, now, harvest_since)
-            return _sync(root, git_directory, environ, host, now, harvest_since, no_push)
+                return _status(root, environ, host, now, harvest_since, former_hosts=former_hosts)
+            return _sync(
+                root,
+                git_directory,
+                environ,
+                host,
+                now,
+                harvest_since,
+                no_push,
+                former_hosts=former_hosts,
+            )
     except lock.LockBusy as busy:
         raise KbError(
             f"sync: content repository is busy (waited {busy.waited}s for the lock)"
@@ -166,6 +178,8 @@ def recover_and_harvest(
     host: str,
     now: datetime,
     harvest_since: datetime | None,
+    *,
+    former_hosts: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, ...], tuple[str, ...], str | None]:
     """Recover this host's interrupted observations, then harvest finished transcripts.
 
@@ -178,7 +192,7 @@ def recover_and_harvest(
     warnings: list[str] = []
     commit_warning: str | None = None
     try:
-        recover(root, git_directory, host)
+        recover(root, git_directory, host, former_hosts=former_hosts)
     except (OSError, UnicodeError, KbError) as error:
         errors.append(f"sync: recovery failed: {error}")
 
@@ -187,7 +201,7 @@ def recover_and_harvest(
             candidates = scan_transcripts(environ, root, store=True)
             errors.extend(_failure_text(failure) for failure in candidates.failures)
             records = _head_records(root)
-            state = harvest.reconstruct_state(records, _sessions(candidates.candidates), host)
+            state = _harvest_state(records, candidates.candidates, host, former_hosts)
             selection = harvest.select_candidates(candidates.candidates, state, now, harvest_since)
             selection, unreadable = _hydrated(selection, candidates.candidates)
             errors.extend(_failure_text(failure) for failure in unreadable)
@@ -220,6 +234,8 @@ def _sync(
     now: datetime,
     harvest_since: datetime | None,
     no_push: bool,
+    *,
+    former_hosts: frozenset[str] = frozenset(),
 ) -> int:
     """Run recovery, optional harvest, then pull and push when the tree is clean.
 
@@ -227,7 +243,14 @@ def _sync(
     """
     try:
         dirty, failures, commit_warning = _integrate(
-            root, git_directory, environ, host, now, harvest_since, no_push
+            root,
+            git_directory,
+            environ,
+            host,
+            now,
+            harvest_since,
+            no_push,
+            former_hosts=former_hosts,
         )
     except (KbError, OSError, UnicodeError) as error:
         _record_outcome(git_directory, now, "error", _labelled(str(error)))
@@ -247,6 +270,8 @@ def _integrate(
     now: datetime,
     harvest_since: datetime | None,
     no_push: bool,
+    *,
+    former_hosts: frozenset[str] = frozenset(),
 ) -> tuple[bool, list[str], str | None]:
     """Harvest, then integrate with origin when the worktree is clean.
 
@@ -254,7 +279,7 @@ def _integrate(
     the warning about a commit that Git reported as failed although it exists.
     """
     warnings, errors, commit_warning = recover_and_harvest(
-        root, git_directory, environ, host, now, harvest_since
+        root, git_directory, environ, host, now, harvest_since, former_hosts=former_hosts
     )
     for warning in warnings:
         sys.stderr.write(f"sync: warning: {warning}\n")
@@ -345,13 +370,15 @@ def backlog(
     host: str,
     now: datetime,
     harvest_since: datetime | None,
+    *,
+    former_hosts: frozenset[str] = frozenset(),
 ) -> Backlog:
     """Scan transcripts and select what a harvest would take, reading HEAD only.
 
     Never fetches, locks, or writes. A caller that needs origin's state fetches it separately.
     """
     scanned = scan_transcripts(environ, root)
-    state = harvest.reconstruct_state(_head_records(root), _sessions(scanned.candidates), host)
+    state = _harvest_state(_head_records(root), scanned.candidates, host, former_hosts)
     selection = harvest.select_candidates(scanned.candidates, state, now, harvest_since)
     return Backlog(scanned, selection)
 
@@ -362,12 +389,14 @@ def _status(
     host: str,
     now: datetime,
     harvest_since: datetime | None,
+    *,
+    former_hosts: frozenset[str] = frozenset(),
 ) -> int:
     """Fetch remote state and report transcript backlog plus ahead and behind counts."""
     errors: list[str] = []
     ready = waiting = 0
     if harvest_since is not None:
-        found = backlog(root, environ, host, now, harvest_since)
+        found = backlog(root, environ, host, now, harvest_since, former_hosts=former_hosts)
         errors.extend(_failure_text(failure) for failure in found.scan.failures)
         ready, waiting = found.selection.ready_count, found.selection.waiting_count
     fetched, fetch_error = remote.fetch_status(root)
@@ -391,6 +420,8 @@ def _dry_run(
     host: str,
     now: datetime,
     harvest_since: datetime | None,
+    *,
+    former_hosts: frozenset[str] = frozenset(),
 ) -> int:
     """Show the observations that would be written without locking or changing git state."""
     if harvest_since is None:
@@ -400,7 +431,7 @@ def _dry_run(
         with _scanner_workspace(git_directory, standalone=True) as scan_directory:
             scanned = scan_transcripts(environ, root)
             records = _head_records(root)
-            state = harvest.reconstruct_state(records, _sessions(scanned.candidates), host)
+            state = _harvest_state(records, scanned.candidates, host, former_hosts)
             selection = harvest.select_candidates(scanned.candidates, state, now, harvest_since)
             selection, unreadable = _hydrated(selection, scanned.candidates)
             failures = [*scanned.failures, *unreadable]
@@ -475,7 +506,65 @@ def scan_transcripts(
         candidates.extend(harvest.Candidate(item.session, item.updated) for item in snapshots)
     if cache is not None and store:
         cache.save()
-    return ScanResult(tuple(candidates), tuple(failures))
+    return ScanResult(_with_thread_context(candidates), tuple(failures))
+
+
+def _with_thread_context(candidates: Sequence[harvest.Candidate]) -> tuple[harvest.Candidate, ...]:
+    """Give each segment the context of its thread and of the segments before it.
+
+    A Codex segment rollout continues its thread's history without repeating it, so the
+    segment's own file does not show that the thread is delegated, a curation run, or
+    excluded from harvest. Each segment takes the thread's parent, exclusion, and invoked
+    skills, and the skills invoked in earlier segments, in the order the segments started.
+    """
+    threads = {
+        (candidate.session.app, candidate.session.id): candidate.session
+        for candidate in candidates
+        if candidate.session.id is not None and candidate.session.continues is None
+    }
+    segments: dict[tuple[App, str], list[Session]] = {}
+    for candidate in candidates:
+        session = candidate.session
+        if session.id is not None and session.continues is not None:
+            segments.setdefault((session.app, session.continues), []).append(session)
+    linked: dict[tuple[App, str | None], Session] = {}
+    for key, thread_segments in segments.items():
+        for segment in _linked_segments(threads.get(key), thread_segments):
+            linked[(segment.app, segment.id)] = segment
+    return tuple(
+        replace(candidate, session=linked[(candidate.session.app, candidate.session.id)])
+        if (candidate.session.app, candidate.session.id) in linked
+        else candidate
+        for candidate in candidates
+    )
+
+
+def _linked_segments(thread: Session | None, segments: Sequence[Session]) -> list[Session]:
+    """The segments in start order, each carrying the context of the thread and earlier segments."""
+    invoked = [] if thread is None else list(thread.invoked)
+    parent_session = None if thread is None else thread.parent_session
+    skip_harvest = thread is not None and thread.skip_harvest
+    linked: list[Session] = []
+    for segment in sorted(segments, key=_segment_start):
+        add_invoked(invoked, segment.invoked)
+        parent_session = parent_session or segment.parent_session
+        skip_harvest = skip_harvest or segment.skip_harvest
+        linked.append(
+            replace(
+                segment,
+                invoked=tuple(invoked),
+                parent_session=segment.parent_session or parent_session,
+                skip_harvest=skip_harvest,
+            )
+        )
+    return linked
+
+
+def _segment_start(segment: Session) -> tuple[datetime, str]:
+    """When a segment started: its first message, else its latest record; then its ID."""
+    first = min((message.timestamp for message in segment.messages), default=None)
+    start = first or segment.latest_timestamp or datetime.max.replace(tzinfo=UTC)
+    return start, segment.id or ""
 
 
 def _read_candidate(
@@ -568,6 +657,10 @@ def _hydrated(
             failures.append(Failure(label, "transcript changed after it was scanned"))
             continue
         messages = tuple(by_id[message.id] for message in plan.messages)
+        # The scanned session carries its thread's context, which one file does not hold.
+        full = replace(
+            full, invoked=plan.session.invoked, parent_session=plan.session.parent_session
+        )
         plans.append(harvest.HarvestPlan(full, plan.part, messages, plan.forked_from))
     return replace(selection, plans=tuple(plans)), tuple(failures)
 
@@ -582,6 +675,18 @@ def _session_label(path: Path) -> str:
     """A filename-derived identifier safe to report before a file has parsed."""
     stem = path.stem
     return stem.removeprefix("rollout-") if stem.startswith("rollout-") else stem
+
+
+def _harvest_state(
+    records: Sequence[harvest.HarvestRecord],
+    candidates: Sequence[harvest.Candidate],
+    host: str,
+    former_hosts: frozenset[str],
+) -> harvest.HarvestState:
+    """This machine's harvest state, counting records from its former names."""
+    return harvest.reconstruct_state(
+        records, _sessions(candidates), host, former_hosts=former_hosts
+    )
 
 
 def _sessions(candidates: Sequence[harvest.Candidate]) -> tuple[Session, ...]:
@@ -679,7 +784,9 @@ def _record_from_document(document: model.Document) -> harvest.HarvestRecord | N
     return metadata
 
 
-def recover(root: Path, git_directory: Path, host: str) -> None:
+def recover(
+    root: Path, git_directory: Path, host: str, *, former_hosts: frozenset[str] = frozenset()
+) -> None:
     """Undo interrupted harvests and triage moves, and empty kb-tmp.
 
     In pending, every uncommitted transcript from this host is a harvest leftover. In the
@@ -687,7 +794,9 @@ def recover(root: Path, git_directory: Path, host: str) -> None:
     holds a pending file of the same name, it is an interrupted triage move, from any host:
     the pending file is restored and the copy removed. Otherwise it is a harvest leftover, and
     this host's are removed. Curation's uncommitted archives carry curation_batch and stay.
+    A transcript from one of former_hosts, earlier names of this machine, is this host's.
     """
+    hosts = former_hosts | {host}
     pending = fixed_directory(root, PENDING, command="sync", create=False, optional=True)
     archived = fixed_directory(root, ARCHIVED, command="sync", create=False, optional=True)
     scratch_directory = git_directory / TMP
@@ -696,7 +805,7 @@ def recover(root: Path, git_directory: Path, host: str) -> None:
     _empty_directory(scratch_directory)
     prefix = git_paths.repository_prefix(root, "sync")
     if pending is not None:
-        _remove_uncommitted(root, prefix, PENDING, _transcripts(root, pending, host))
+        _remove_uncommitted(root, prefix, PENDING, _transcripts(root, pending, hosts))
     files = [] if archived is None else _files(root, archived)
     if not files:
         return
@@ -714,7 +823,7 @@ def recover(root: Path, git_directory: Path, host: str) -> None:
         original = f"{PENDING}/{path.name}"
         if original in pending_committed:
             _undo_move(root, path, relative, original)
-        elif document is not None and document.scalar("host") == host:
+        elif document is not None and document.scalar("host") in hosts:
             leftovers.append((path, relative))
     _remove_uncommitted(root, prefix, ARCHIVED, leftovers, committed)
 
@@ -748,20 +857,20 @@ def _read(path: Path, relative: str) -> model.Document | None:
         return None
 
 
-def _is_transcript(document: model.Document | None, host: str) -> bool:
+def _is_transcript(document: model.Document | None, hosts: frozenset[str]) -> bool:
     return (
         document is not None
         and document.scalar("source") == "session-transcript"
-        and document.scalar("host") == host
+        and document.scalar("host") in hosts
     )
 
 
-def _transcripts(root: Path, directory: Path, host: str) -> list[tuple[Path, str]]:
-    """This host's transcript observations directly in directory."""
+def _transcripts(root: Path, directory: Path, hosts: frozenset[str]) -> list[tuple[Path, str]]:
+    """The transcript observations from hosts directly in directory."""
     return [
         (path, relative)
         for path, relative in _files(root, directory)
-        if _is_transcript(_read(path, relative), host)
+        if _is_transcript(_read(path, relative), hosts)
     ]
 
 

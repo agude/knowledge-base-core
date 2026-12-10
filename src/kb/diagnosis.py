@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from kb import setup_rules, token_cache
+from kb.platform import LAUNCH_AGENT, LINUX, MACOS, WINDOWS
 from kb.sync_state import SyncState
 
 State = Literal["pass", "warn", "fail"]
@@ -17,6 +18,8 @@ SYNC_MAX_AGE = timedelta(minutes=60)
 TRANSCRIPT_MAX_AGE = timedelta(days=20)
 TIMER = "kb-sync.timer"
 TASK = "kb-sync"
+# launchctl list prints the last exit as a wait status: the exit code times 256, or a signal.
+LAST_EXIT_STATUS = re.compile(r'^\s*"LastExitStatus" = (-?\d+);$', re.MULTILINE)
 # Task Scheduler states in which the task will run on its triggers.
 TASK_ENABLED = frozenset(("Ready", "Running", "Queued"))
 WORKING = setup_rules.WORKING_COMMANDS
@@ -176,10 +179,12 @@ def scheduler_check(
     *,
     gate_present: bool = False,
 ) -> Check:
-    """Judge the timer and session gate on Linux or the task state on Windows."""
-    if platform == "win32":
+    """Judge the timer and session gate on Linux, the LaunchAgent on macOS, or the Windows task."""
+    if platform == WINDOWS:
         return _task_check(answers, problem)
-    if platform != "linux":
+    if platform == MACOS:
+        return _launch_agent_check(answers, problem)
+    if platform != LINUX:
         return Check(
             "scheduler", "warn", f"not checked on {platform}", "check the scheduler by hand"
         )
@@ -210,6 +215,39 @@ def scheduler_check(
     else:
         fix = f"inspect the timer with systemctl --user status {TIMER}"
     return Check("scheduler", "warn", message, fix)
+
+
+def _launch_agent_check(answers: Sequence[str] | None, problem: str | None) -> Check:
+    """Whether the macOS kb-sync LaunchAgent is loaded and its last run succeeded."""
+    if problem is not None or answers is None:
+        return Check(
+            "scheduler",
+            "warn",
+            f"cannot query launchctl: {problem}",
+            f"check the {LAUNCH_AGENT} agent by hand",
+        )
+    (listing,) = answers
+    if not listing:
+        return Check(
+            "scheduler",
+            "warn",
+            f"{LAUNCH_AGENT} is not loaded",
+            f"load it: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{LAUNCH_AGENT}.plist",
+        )
+    found = LAST_EXIT_STATUS.search(listing)
+    if found is None:
+        return Check("scheduler", "pass", f"{LAUNCH_AGENT} is loaded and has not run yet")
+    status = int(found.group(1))
+    if status == 0:
+        return Check("scheduler", "pass", f"{LAUNCH_AGENT} is loaded and its last run exited 0")
+    signal = -status if status < 0 else status & 0x7F
+    outcome = f"was stopped by signal {signal}" if signal else f"exited {status >> 8}"
+    return Check(
+        "scheduler",
+        "warn",
+        f"{LAUNCH_AGENT} is loaded, but its last run {outcome}",
+        "run kb sync to see the failure",
+    )
 
 
 def _task_check(answers: Sequence[str] | None, problem: str | None) -> Check:

@@ -110,5 +110,10 @@ def test_windows_asks_task_scheduler_for_the_task_state() -> None:
     assert arguments[-1] == "(Get-ScheduledTask -TaskName 'kb-sync' -ErrorAction Stop).State"
 
 
+def test_macos_asks_launchd_about_the_launch_agent() -> None:
+    commands = platform.scheduler_commands(platform.MACOS)
+    assert commands == (("launchctl", "list", "com.agude.kb-sync"),)
+
+
 def test_other_platforms_have_no_scheduler_query() -> None:
-    assert platform.scheduler_commands("darwin") is None
+    assert platform.scheduler_commands("freebsd14") is None

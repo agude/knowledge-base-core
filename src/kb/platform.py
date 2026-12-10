@@ -8,7 +8,10 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 LINUX = "linux"
+MACOS = "darwin"
 WINDOWS = "win32"
+# The dotfiles install the macOS LaunchAgent under this label.
+LAUNCH_AGENT = "com.agude.kb-sync"
 
 
 def config_file(environ: Mapping[str, str], platform: str, home: Path) -> Path:
@@ -64,15 +67,18 @@ def _absolute(path: str, platform: str) -> bool:
 def scheduler_commands(platform: str) -> tuple[tuple[str, ...], ...] | None:
     """The argument lists that ask about the scheduled kb sync, or None where kb does not check.
 
-    Linux asks systemd's user instance whether kb-sync.timer is enabled and active. Windows
-    asks Task Scheduler for the kb-sync task's state; the state names are not localized, and
-    a missing task prints nothing.
+    Linux asks systemd's user instance whether kb-sync.timer is enabled and active. macOS
+    asks launchd for the kb-sync LaunchAgent, which prints nothing when the agent is not
+    loaded. Windows asks Task Scheduler for the kb-sync task's state; the state names are not
+    localized, and a missing task prints nothing.
     """
     if platform == LINUX:
         return (
             ("systemctl", "--user", "is-enabled", "kb-sync.timer"),
             ("systemctl", "--user", "is-active", "kb-sync.timer"),
         )
+    if platform == MACOS:
+        return (("launchctl", "list", LAUNCH_AGENT),)
     if platform == WINDOWS:
         query = "(Get-ScheduledTask -TaskName 'kb-sync' -ErrorAction Stop).State"
         return (("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query),)

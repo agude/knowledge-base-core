@@ -4,7 +4,6 @@ import dataclasses
 import hashlib
 import os
 import shlex
-import socket
 import stat
 import sys
 from collections import Counter
@@ -29,8 +28,8 @@ from kb import (
     lint,
     locators,
     lock,
+    machine,
     model,
-    observation,
     publish,
     remote,
     scratch,
@@ -465,9 +464,16 @@ def _synchronize(root: Path, git_directory: Path) -> None:
     """
     configuration = config_file(os.environ, sys.platform, Path.home())
     harvest_since = config.read_harvest_since(configuration)
-    host = observation.short_host(socket.gethostname())
+    former_hosts = config.read_former_hosts(configuration)
+    host = machine.current_host()
     warnings, errors, _ = sync_command.recover_and_harvest(
-        root, git_directory, os.environ, host, dates.now(os.environ), harvest_since
+        root,
+        git_directory,
+        os.environ,
+        host,
+        dates.now(os.environ),
+        harvest_since,
+        former_hosts=former_hosts,
     )
     for warning in warnings:
         sys.stderr.write(f"sync: warning: {warning}\n")

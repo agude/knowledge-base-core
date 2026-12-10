@@ -86,9 +86,16 @@ class _LegacyView:
 
 
 def reconstruct_state(
-    records: Iterable[HarvestRecord], sessions: Iterable[Session], host: str
+    records: Iterable[HarvestRecord],
+    sessions: Iterable[Session],
+    host: str,
+    *,
+    former_hosts: frozenset[str] = frozenset(),
 ) -> HarvestState:
-    """Rebuild committed session pointers and message ownership for this host."""
+    """Rebuild committed session pointers and message ownership for this host.
+
+    Records from former_hosts, earlier names of this machine, count as this host's.
+    """
     session_by_key = {
         (session.app, session.id): session for session in sessions if session.id is not None
     }
@@ -103,7 +110,8 @@ def reconstruct_state(
         views[key] = view
         for identity in view.positions:
             copies.setdefault((session.app, identity), []).append(view)
-    accepted = [record for record in records if _valid_record(record, host)]
+    hosts = former_hosts | {host}
+    accepted = [record for record in records if _valid_record(record, hosts)]
     parts: dict[SessionKey, PartState] = {}
     selected_records: dict[SessionKey, HarvestRecord] = {}
     for record in accepted:
@@ -260,11 +268,11 @@ def _untriaged_messages(candidates: Iterable[Candidate]) -> frozenset[MessageKey
     )
 
 
-def _valid_record(record: HarvestRecord, host: str) -> bool:
-    """Whether a committed observation contains enough matching state to use."""
+def _valid_record(record: HarvestRecord, hosts: frozenset[str]) -> bool:
+    """Whether a committed observation from one of hosts contains enough state to use."""
     return (
         record.source == "session-transcript"
-        and record.host == host
+        and record.host in hosts
         and record.app in ("claude-code", "codex", "goose")
         and isinstance(record.session, str)
         and bool(record.session)

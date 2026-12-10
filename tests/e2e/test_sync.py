@@ -6,9 +6,9 @@ tests use hand-written transcript fixtures and isolated content repositories.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -19,20 +19,24 @@ from pathlib import Path
 
 import pytest
 
+from kb import machine
+
 from .harness import FIXTURE_CONTENT, FIXTURE_TRANSCRIPTS, HOLD_KERNEL_LOCK, Kb, run_git
 
-HOST = socket.gethostname().split(".", 1)[0]
+HOST = machine.current_host()
 SINCE = "2026-10-24T00:00:00Z"
 SECRET = "fixture-only-secret-92841"
 
 
-def config(kb: Kb, harvest_since: str | None = SINCE) -> Path:
+def config(kb: Kb, harvest_since: str | None = SINCE, former_hosts: tuple[str, ...] = ()) -> Path:
     """Write an isolated kb config with or without transcript harvesting enabled."""
     path = kb.config_file
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [f'content = "{kb.content.as_posix()}"']
     if harvest_since is not None:
         lines.append(f"harvest_since = {harvest_since}")
+    if former_hosts:
+        lines.append(f"former_hosts = {json.dumps(list(former_hosts))}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -317,6 +321,46 @@ def test_codex_main_and_subagent_use_measured_session_identity(remote_git_kb: Kb
     assert field(agent, "triage") == "delegated"
 
 
+def test_codex_segment_rollout_is_harvested_as_its_own_session(remote_git_kb: Kb) -> None:
+    install(remote_git_kb, "codex", "sessions/2026/10/25/rollout-codex-main.jsonl")
+    segment_lines = (
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "codex-main",
+                "cwd": "/fixture/project",
+                "history_mode": "paginated",
+                "history_base": {"thread_id": "codex-main", "end_ordinal_exclusive": 9},
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-25T14:05:01Z",
+            "payload": {
+                "id": "codex-segment-user",
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Continue the Codex fixture."}],
+            },
+        },
+    )
+    install_text(
+        remote_git_kb,
+        "codex",
+        "sessions/2026/10/25/rollout-2026-10-25T14-05-00-codex-main_segment-1.jsonl",
+        "".join(json.dumps(line) + "\n" for line in segment_lines),
+    )
+    config(remote_git_kb)
+
+    result = remote_git_kb("sync")
+
+    assert result.returncode == 0, result.stderr
+    assert "no filename-matching session metadata" not in result.stderr
+    segment = observation_text(observation_for(remote_git_kb, "codex-main_segment-1"))
+    assert field(segment, "project") == "/fixture/project"
+    assert "Continue the Codex fixture." in segment
+
+
 def test_codex_approval_reviewer_is_skipped(remote_git_kb: Kb) -> None:
     install(
         remote_git_kb,
@@ -520,6 +564,43 @@ def test_reclone_reconstructs_harvest_state_from_committed_observations(
     assert len(pending(cloned_kb)) == 1
     assert "Harvested: 0 session transcript(s)" in second.stdout
     assert cloned_kb.git("rev-parse", "HEAD").strip() == remote_head(cloned_kb)
+
+
+def test_former_hosts_keeps_a_renamed_machine_from_harvesting_again(remote_git_kb: Kb) -> None:
+    install(remote_git_kb, "claude", "projects/demo/main.jsonl")
+    config(remote_git_kb)
+    first = remote_git_kb("sync")
+    assert first.returncode == 0, first.stderr
+    (harvested,) = pending(remote_git_kb)
+    harvested.write_text(
+        observation_text(harvested).replace(f'host: "{HOST}"', 'host: "old-name"'),
+        encoding="utf-8",
+    )
+    remote_git_kb.git("commit", "-q", "-am", "Record the observation under the old name")
+
+    renamed = remote_git_kb("sync", "--dry-run")
+    config(remote_git_kb, former_hosts=("old-name.localdomain",))
+    remembered = remote_git_kb("sync", "--dry-run")
+    second = remote_git_kb("sync")
+
+    assert renamed.returncode == 0, renamed.stderr
+    assert "Totals: 1 sessions" in renamed.stdout
+    assert "Totals: 0 sessions" in remembered.stdout
+    assert second.returncode == 0, second.stderr
+    assert "Harvested: 0 session transcript(s)" in second.stdout
+    assert pending(remote_git_kb) == [harvested]
+
+
+def test_recovery_removes_an_interrupted_harvest_from_a_former_host(remote_git_kb: Kb) -> None:
+    config(remote_git_kb, former_hosts=("old-name",))
+    leftover = seed_session_observation(remote_git_kb, "interrupted-session", host="old-name")
+    other = seed_session_observation(remote_git_kb, "other-machine-session", host="other-host")
+
+    result = remote_git_kb("sync")
+
+    assert not leftover.exists()
+    assert other.exists()
+    assert "uncommitted changes" in result.stderr
 
 
 def test_no_push_keeps_harvest_commit_local(remote_git_kb: Kb) -> None:

@@ -50,6 +50,9 @@ class Session:
     # even when the invoking message is not retained.
     invoked: tuple[str, ...] = ()
     skip_harvest: bool = False
+    # The thread whose history this session's transcript continues: a Codex segment rollout
+    # names its thread. The session shares the thread's triage rule.
+    continues: str | None = None
 
 
 def add_invoked(invoked: list[str], names: Iterable[str]) -> None:

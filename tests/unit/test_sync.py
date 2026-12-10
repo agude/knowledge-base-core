@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
-import socket
 import sqlite3
 import stat
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,11 +20,13 @@ from kb import (
     dates,
     harvest,
     lock,
+    machine,
     model,
     observation,
     remote,
     secrets,
     sync_state,
+    triage,
 )
 from kb.commands import sync
 from kb.errors import KbError
@@ -141,7 +143,7 @@ def _patch_run_setup(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(sync, "config_file", lambda *args: root / "config.toml")
     monkeypatch.setattr(config, "read_harvest_since", lambda _: None)
     monkeypatch.setattr(dates, "now", lambda _: NOW)
-    monkeypatch.setattr(socket, "gethostname", lambda: "test-host.local")
+    monkeypatch.setattr(machine, "current_host", lambda: "test-host")
     monkeypatch.setattr(lock, "git_dir", lambda *_args: root / ".git")
 
 
@@ -152,7 +154,7 @@ def test_run_dry_run_dispatches_without_lock(
     _patch_run_setup(monkeypatch, root)
     called: list[tuple[object, ...]] = []
 
-    def fake_dry_run(*args: object) -> int:
+    def fake_dry_run(*args: object, **_kwargs: object) -> int:
         called.append(args)
         return 7
 
@@ -197,11 +199,11 @@ def test_run_dispatches_status_and_sync_and_wraps_lock_errors(
     monkeypatch.setattr(lock, "write_lock", lambda *args: nullcontext())
     calls: list[str] = []
 
-    def fake_status(*args: object) -> int:
+    def fake_status(*args: object, **_kwargs: object) -> int:
         calls.append("status")
         return 2
 
-    def fake_sync(*args: object) -> int:
+    def fake_sync(*args: object, **_kwargs: object) -> int:
         calls.append("sync")
         return 3
 
@@ -228,7 +230,9 @@ def test_run_preserves_prefixed_errors_and_prefixes_other_errors(
     root = make_repo(tmp_path / "content")
     _patch_run_setup(monkeypatch, root)
     monkeypatch.setattr(lock, "write_lock", lambda *args: nullcontext())
-    monkeypatch.setattr(sync, "_sync", lambda *args: (_ for _ in ()).throw(KbError(message)))
+    monkeypatch.setattr(
+        sync, "_sync", lambda *args, **_kwargs: (_ for _ in ()).throw(KbError(message))
+    )
     with pytest.raises(KbError) as error:
         sync.run([])
     assert str(error.value) == (message if message.startswith("sync:") else f"sync: {message}")
@@ -240,7 +244,9 @@ def test_run_wraps_unicode_errors_from_the_locked_operation(
     root = make_repo(tmp_path / "content")
     _patch_run_setup(monkeypatch, root)
     monkeypatch.setattr(lock, "write_lock", lambda *args: nullcontext())
-    monkeypatch.setattr(sync, "_sync", lambda *args: (_ for _ in ()).throw(UnicodeError("decode")))
+    monkeypatch.setattr(
+        sync, "_sync", lambda *args, **_kwargs: (_ for _ in ()).throw(UnicodeError("decode"))
+    )
     with pytest.raises(KbError, match="sync: decode"):
         sync.run([])
 
@@ -250,7 +256,7 @@ def test_sync_without_harvesting_runs_recovery_and_syncs_remote(
 ) -> None:
     root = make_repo(tmp_path / "content")
     calls: list[str] = []
-    monkeypatch.setattr(sync, "recover", lambda *args: calls.append("recover"))
+    monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: calls.append("recover"))
     monkeypatch.setattr(remote, "dirty_paths", lambda _: ())
     monkeypatch.setattr(remote, "fetch_status", lambda _: (sync.RemoteStatus("main", 0, 0), None))
     monkeypatch.setattr(
@@ -267,7 +273,9 @@ def test_sync_reports_dirty_paths_and_recovery_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = make_repo(tmp_path / "content")
-    monkeypatch.setattr(sync, "recover", lambda *args: (_ for _ in ()).throw(KbError("broken")))
+    monkeypatch.setattr(
+        sync, "recover", lambda *args, **_kwargs: (_ for _ in ()).throw(KbError("broken"))
+    )
     monkeypatch.setattr(remote, "dirty_paths", lambda _: tuple(f"file-{i}" for i in range(12)))
     assert sync._sync(root, root / ".git", {}, "test-host", NOW, None, False) == 1
     captured = capsys.readouterr()
@@ -279,7 +287,7 @@ def test_dirty_worktree_without_other_errors_exits_successfully(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = make_repo(tmp_path / "content")
-    monkeypatch.setattr(sync, "recover", lambda *args: None)
+    monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(remote, "dirty_paths", lambda _: ("local.md",))
     assert sync._sync(root, root / ".git", {}, "host", NOW, None, False) == 0
     assert "not pulling or pushing" in capsys.readouterr().err
@@ -289,7 +297,7 @@ def test_sync_returns_fetch_error_and_combines_harvest_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = make_repo(tmp_path / "content")
-    monkeypatch.setattr(sync, "recover", lambda *args: None)
+    monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(remote, "dirty_paths", lambda _: ())
     monkeypatch.setattr(remote, "fetch_status", lambda _: (None, "sync: fetch failed"))
     assert sync._sync(root, root / ".git", {}, "test-host", NOW, None, False) == 1
@@ -306,13 +314,15 @@ def test_sync_harvests_reports_record_counts_and_completes_remote_step(
     monkeypatch.setattr(
         sync,
         "recover",
-        lambda *args: (_ for _ in ()).throw(OSError("recovery")),
+        lambda *args, **_kwargs: (_ for _ in ()).throw(OSError("recovery")),
     )
     monkeypatch.setattr(
         sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
-    monkeypatch.setattr(harvest, "reconstruct_state", lambda *args: harvest.HarvestState({}, {}))
+    monkeypatch.setattr(
+        harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
+    )
     monkeypatch.setattr(
         harvest,
         "select_candidates",
@@ -341,12 +351,14 @@ def test_sync_pushes_after_a_session_is_skipped_then_exits_one(
 ) -> None:
     root = make_repo(tmp_path / "content")
     candidate = harvest.Candidate(make_session(), START)
-    monkeypatch.setattr(sync, "recover", lambda *args: None)
+    monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(
         sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
-    monkeypatch.setattr(harvest, "reconstruct_state", lambda *args: harvest.HarvestState({}, {}))
+    monkeypatch.setattr(
+        harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
+    )
     monkeypatch.setattr(harvest, "select_candidates", lambda *args: harvest.Selection((), 0, 0, ()))
     monkeypatch.setattr(
         sync,
@@ -372,10 +384,12 @@ def test_sync_with_harvest_and_dirty_tree_stops_remote_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = make_repo(tmp_path / "content")
-    monkeypatch.setattr(sync, "recover", lambda *args: None)
+    monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((), ()))
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
-    monkeypatch.setattr(harvest, "reconstruct_state", lambda *args: harvest.HarvestState({}, {}))
+    monkeypatch.setattr(
+        harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
+    )
     monkeypatch.setattr(harvest, "select_candidates", lambda *args: harvest.Selection((), 0, 0, ()))
     monkeypatch.setattr(
         sync,
@@ -427,7 +441,9 @@ def test_dry_run_without_cutoff_and_with_preparation_failure(
         sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
-    monkeypatch.setattr(harvest, "reconstruct_state", lambda *args: harvest.HarvestState({}, {}))
+    monkeypatch.setattr(
+        harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
+    )
     monkeypatch.setattr(harvest, "select_candidates", lambda *args: selection)
     monkeypatch.setattr(sync, "_prepare", lambda *args: sync.Prepared(None, "bad", 0, {}))
     assert sync._dry_run(root, root / ".git", {}, "host", NOW, START) == 1
@@ -449,7 +465,9 @@ def test_dry_run_reports_prepared_observations_redactions_and_record_counts(
         sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
-    monkeypatch.setattr(harvest, "reconstruct_state", lambda *args: harvest.HarvestState({}, {}))
+    monkeypatch.setattr(
+        harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
+    )
     monkeypatch.setattr(harvest, "select_candidates", lambda *args: selection)
     monkeypatch.setattr(
         sync,
@@ -533,6 +551,141 @@ def test_scan_transcripts_parses_claude_and_codex_and_reports_bad_files(
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     empty = sync.scan_transcripts({})
     assert empty == sync.ScanResult((), ())
+
+
+THREAD = "01a25be0-41db-7982-9a51-22d7b310fc70"
+SEGMENT = f"{THREAD}_01a25c26-065f-7391-b412-1238ca81eaf7"
+CURATE_BODY = "<skill>\n<name>curate</name>\n<path>/skills/curate/SKILL.md</path>\nBody.\n</skill>"
+
+
+def codex_rollout(
+    directory: Path,
+    name: str,
+    meta: Mapping[str, object],
+    text: str,
+    timestamp: str = "2026-12-09T18:00:00Z",
+) -> None:
+    """Write a Codex rollout of one session_meta line and one user message."""
+    lines = (
+        {"type": "session_meta", "payload": meta},
+        {
+            "type": "response_item",
+            "timestamp": timestamp,
+            "payload": {
+                "type": "message",
+                "id": f"{name}-user",
+                "role": "user",
+                "content": [{"type": "input_text", "text": text}],
+            },
+        },
+    )
+    (directory / f"rollout-{name}.jsonl").write_text(
+        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+    )
+
+
+def segment_meta() -> dict[str, object]:
+    """Segment metadata as Codex Desktop writes it: the bare thread ID and a history base."""
+    return {
+        "id": THREAD,
+        "cwd": "/work",
+        "history_mode": "paginated",
+        "history_base": {"thread_id": THREAD, "end_ordinal_exclusive": 259},
+    }
+
+
+def scan_codex(tmp_path: Path) -> dict[str | None, Session]:
+    result = sync.scan_transcripts({"CODEX_HOME": str(tmp_path / "codex")})
+    assert result.failures == ()
+    return {candidate.session.id: candidate.session for candidate in result.candidates}
+
+
+def test_a_codex_segment_is_harvestable_and_shares_its_threads_curation_rule(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "codex" / "sessions" / "2026" / "12" / "09"
+    directory.mkdir(parents=True)
+    codex_rollout(directory, f"2026-12-09T09-35-53-{THREAD}", {"id": THREAD}, CURATE_BODY)
+    codex_rollout(directory, f"2026-12-09T10-52-05-{SEGMENT}", segment_meta(), "Continue.")
+
+    sessions = scan_codex(tmp_path)
+
+    assert sessions[SEGMENT].continues == THREAD
+    assert sessions[SEGMENT].project == "/work"
+    assert triage.for_session(sessions[SEGMENT]) == "curation"
+    assert triage.for_session(sessions[THREAD]) == "curation"
+
+
+def test_curate_in_one_segment_makes_later_segments_of_the_thread_curation(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "codex" / "sessions" / "2026" / "12" / "09"
+    directory.mkdir(parents=True)
+    later = f"{THREAD}_01a25c27-0000-7000-8000-000000000000"
+    codex_rollout(directory, f"2026-12-09T09-35-53-{THREAD}", {"id": THREAD}, "Work.")
+    # The later segment's file sorts first, so start order differs from file order.
+    codex_rollout(
+        directory, f"2026-12-09T10-00-00-{later}", segment_meta(), "Go on.", "2026-12-09T19:00:00Z"
+    )
+    codex_rollout(
+        directory,
+        f"2026-12-09T10-52-05-{SEGMENT}",
+        segment_meta(),
+        CURATE_BODY,
+        "2026-12-09T18:30:00Z",
+    )
+
+    sessions = scan_codex(tmp_path)
+
+    assert triage.for_session(sessions[THREAD]) is None
+    assert triage.for_session(sessions[SEGMENT]) == "curation"
+    assert triage.for_session(sessions[later]) == "curation"
+
+
+def test_a_codex_segment_of_a_guardian_review_is_not_harvested(tmp_path: Path) -> None:
+    directory = tmp_path / "codex" / "sessions" / "2026" / "12" / "09"
+    directory.mkdir(parents=True)
+    guardian = {"id": THREAD, "source": {"subagent": {"other": "guardian"}}}
+    codex_rollout(directory, f"2026-12-09T09-35-53-{THREAD}", guardian, "Review.")
+    codex_rollout(directory, f"2026-12-09T10-52-05-{SEGMENT}", segment_meta(), "Continue.")
+
+    sessions = scan_codex(tmp_path)
+    selection = harvest.select_candidates(
+        tuple(
+            harvest.Candidate(session, datetime(2026, 12, 1, tzinfo=UTC))
+            for session in sessions.values()
+        ),
+        harvest.HarvestState({}, {}),
+        datetime(2030, 1, 1, tzinfo=UTC),
+        None,
+    )
+
+    assert sessions[SEGMENT].skip_harvest
+    assert selection.plans == ()
+
+
+def test_a_codex_segment_of_a_delegated_thread_is_delegated(tmp_path: Path) -> None:
+    directory = tmp_path / "codex" / "sessions" / "2026" / "12" / "09"
+    directory.mkdir(parents=True)
+    thread_meta = {"id": THREAD, "parent_thread_id": "parent-thread"}
+    codex_rollout(directory, f"2026-12-09T09-35-53-{THREAD}", thread_meta, "Work.")
+    codex_rollout(directory, f"2026-12-09T10-52-05-{SEGMENT}", segment_meta(), "Continue.")
+
+    sessions = scan_codex(tmp_path)
+
+    assert sessions[SEGMENT].parent_session == "parent-thread"
+    assert triage.for_session(sessions[SEGMENT]) == "delegated"
+
+
+def test_a_codex_segment_without_its_thread_file_keeps_its_own_context(tmp_path: Path) -> None:
+    directory = tmp_path / "codex" / "sessions" / "2026" / "12" / "09"
+    directory.mkdir(parents=True)
+    codex_rollout(directory, f"2026-12-09T10-52-05-{SEGMENT}", segment_meta(), "Continue.")
+
+    sessions = scan_codex(tmp_path)
+
+    assert sessions[SEGMENT].continues == THREAD
+    assert triage.for_session(sessions[SEGMENT]) is None
 
 
 def test_read_candidate_reports_io_and_identity_failures(
@@ -1599,12 +1752,14 @@ def test_a_sync_commit_git_reports_as_failed_succeeds_and_records_the_warning(
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(secrets, "findings", lambda *args: [])
     candidate = harvest.Candidate(make_session(), START)
-    monkeypatch.setattr(sync, "recover", lambda *args: None)
+    monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(
         sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
-    monkeypatch.setattr(harvest, "reconstruct_state", lambda *args: harvest.HarvestState({}, {}))
+    monkeypatch.setattr(
+        harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
+    )
     monkeypatch.setattr(
         harvest, "select_candidates", lambda *args: harvest.Selection((make_plan(),), 0, 0, ())
     )

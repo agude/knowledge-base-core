@@ -10,7 +10,6 @@ import json
 import os
 import platform as python_platform
 import re
-import socket
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -26,7 +25,7 @@ from kb import (
     diagnosis,
     git,
     git_status,
-    observation,
+    machine,
     setup_rules,
     skills,
     sync_state,
@@ -312,9 +311,10 @@ def _capture(context: Context, root: Path | None) -> Check:
                 found = sync.backlog(
                     root,
                     context.environ,
-                    observation.short_host(socket.gethostname()),
+                    machine.current_host(),
                     context.now,
                     harvest_since,
+                    former_hosts=config.read_former_hosts(context.configuration),
                 )
             except KbError as error:
                 problem = str(error)

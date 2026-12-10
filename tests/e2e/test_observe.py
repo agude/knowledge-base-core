@@ -7,13 +7,14 @@ not exist yet.
 """
 
 import re
-import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
+
+from kb import machine
 
 from .harness import HOLD_KERNEL_LOCK, Kb, run_git
 
@@ -42,8 +43,8 @@ def escape(text: str) -> str:
 
 
 def expected_host() -> str:
-    """The host attribution: the host name up to its first dot."""
-    return socket.gethostname().split(".")[0]
+    """The host attribution: this machine's host name."""
+    return machine.current_host()
 
 
 def expected_observation(title: str, body: str, project: str, created: str) -> str:

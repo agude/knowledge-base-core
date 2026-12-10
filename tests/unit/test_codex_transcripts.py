@@ -79,6 +79,47 @@ def test_timestamped_rollout_matches_the_session_id_suffix() -> None:
     assert [message.id for message in session.messages] == ["timestamped-user"]
 
 
+def test_segment_rollout_matches_its_thread_metadata_and_keeps_the_segment_id() -> None:
+    text = metadata("thread", cwd="/fixture/project") + "\n" + message("user", "Hello.") + "\n"
+
+    session = codex.parse(text, "rollout-2026-12-09T10-51-47-thread_segment.jsonl")
+
+    assert session.id == "thread_segment"
+    assert session.project == "/fixture/project"
+    assert [message.text for message in session.messages] == ["Hello."]
+
+
+def test_segment_rollout_names_the_thread_it_continues() -> None:
+    session = codex.parse(metadata("thread") + "\n", "rollout-thread_segment.jsonl")
+    assert session.continues == "thread"
+    assert codex.parse(metadata("main") + "\n", "rollout-main.jsonl").continues is None
+
+
+def test_exact_segment_metadata_wins_over_earlier_thread_metadata() -> None:
+    text = (
+        metadata("thread", cwd="/thread", parent_thread_id="thread-parent")
+        + "\n"
+        + metadata("thread_segment", cwd="/segment")
+        + "\n"
+        + metadata("thread", cwd="/later")
+        + "\n"
+    )
+
+    session = codex.parse(text, "rollout-thread_segment.jsonl")
+
+    assert session.id == "thread_segment"
+    assert session.project == "/segment"
+    assert session.parent_session is None
+    assert session.continues is None
+
+
+def test_segment_rollout_does_not_match_metadata_for_a_prefix_of_the_thread_id() -> None:
+    text = metadata("thr", cwd="/wrong") + "\n"
+    session = codex.parse(text, "rollout-thread_segment.jsonl")
+    assert session.id is None
+    assert session.project == ""
+
+
 def test_subagent_fixture_uses_parent_thread_id() -> None:
     text = (FIXTURES / "sessions/2026/10/25/rollout-codex-agent.jsonl").read_text(encoding="utf-8")
     session = codex.parse(text, "rollout-codex-agent.jsonl")

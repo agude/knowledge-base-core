@@ -5,12 +5,11 @@ and commit while holding the lock, then report the committed path.
 """
 
 import os
-import socket
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from kb import args, dates, lock, observation, write
+from kb import args, dates, lock, machine, observation, write
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
@@ -92,9 +91,9 @@ def _record(root: Path, title: str, body: str, wait: int) -> str:
     """Write the observation, commit it, and return its file name."""
     try:
         when = dates.now(os.environ)
+        host = machine.current_host()
     except KbError as error:
         raise KbError(f"observe: {error}") from error
-    host = observation.short_host(socket.gethostname())
     return write.publish_and_commit(
         root,
         PENDING,

@@ -139,10 +139,65 @@ def test_the_sync_check_warns_about_an_ok_run_with_a_warning() -> None:
 
 
 def test_the_scheduler_reports_an_unsupported_platform_or_missing_systemctl() -> None:
-    darwin = diagnosis.scheduler_check("darwin", None, None)
-    assert (darwin.state, darwin.message) == ("warn", "not checked on darwin")
+    other = diagnosis.scheduler_check("freebsd14", None, None)
+    assert (other.state, other.message) == ("warn", "not checked on freebsd14")
     missing = diagnosis.scheduler_check("linux", None, "no systemctl")
     assert (missing.state, missing.message) == ("warn", "cannot query systemctl: no systemctl")
+
+
+def launchctl_listing(last_exit_status: int | None) -> str:
+    """What launchctl list prints for a loaded agent, with or without a last exit."""
+    status = "" if last_exit_status is None else f'\t"LastExitStatus" = {last_exit_status};\n'
+    return f'{{\n\t"Label" = "com.agude.kb-sync";\n{status}\t"OnDemand" = true;\n}};'
+
+
+@pytest.mark.parametrize(
+    ("listing", "state", "message", "fix"),
+    [
+        (
+            launchctl_listing(0),
+            "pass",
+            "com.agude.kb-sync is loaded and its last run exited 0",
+            None,
+        ),
+        (launchctl_listing(None), "pass", "com.agude.kb-sync is loaded and has not run yet", None),
+        (
+            launchctl_listing(256),
+            "warn",
+            "com.agude.kb-sync is loaded, but its last run exited 1",
+            "run kb sync to see the failure",
+        ),
+        (
+            launchctl_listing(9),
+            "warn",
+            "com.agude.kb-sync is loaded, but its last run was stopped by signal 9",
+            "run kb sync to see the failure",
+        ),
+        (
+            launchctl_listing(-15),
+            "warn",
+            "com.agude.kb-sync is loaded, but its last run was stopped by signal 15",
+            "run kb sync to see the failure",
+        ),
+        (
+            "",
+            "warn",
+            "com.agude.kb-sync is not loaded",
+            "load it: launchctl bootstrap gui/$(id -u) "
+            "~/Library/LaunchAgents/com.agude.kb-sync.plist",
+        ),
+    ],
+)
+def test_the_macos_scheduler_reads_the_launch_agent_and_its_last_exit(
+    listing: str, state: str, message: str, fix: str | None
+) -> None:
+    check = diagnosis.scheduler_check("darwin", (listing,), None)
+    assert (check.state, check.message, check.fix) == (state, message, fix)
+
+
+def test_a_missing_launchctl_is_a_scheduler_warning() -> None:
+    check = diagnosis.scheduler_check("darwin", None, "no launchctl")
+    assert (check.state, check.message) == ("warn", "cannot query launchctl: no launchctl")
 
 
 @pytest.mark.parametrize(

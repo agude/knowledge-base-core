@@ -706,8 +706,14 @@ kb observe --title "Meeting notes" --body - < notes.txt
   is 0. A usage error prints the usage line and exits 1. Any other failure prints
   nothing to stdout, prints a message that begins `observe:` to stderr, and exits 1.
 - The file records `project`, the absolute path of the git top level where the
-  command ran (or that directory, outside a repository), and `host`, the host name
-  up to its first dot.
+  command ran (or that directory, outside a repository), and `host`, this
+  machine's host name up to its first dot. On macOS the host name is the local
+  host name from System Settings > General > Sharing (`/usr/sbin/scutil --get
+  LocalHostName`), because the network host name changes with the network; the
+  network host name is used only when no local host name is set, and the command
+  fails when `scutil` cannot answer. Elsewhere it is the network host name. A
+  name that is empty, or holds whitespace, control characters, or undecodable
+  bytes, is refused.
 - Before anything is written, the title and body are checked for possible secrets
   with detect-secrets' default plugins and filters. Each finding prints a line such
   as `observe: refused: possible secret (Secret Keyword) at body line 4`, then
@@ -750,10 +756,26 @@ harvest_since = 2026-10-20T00:00:00Z
 
 `harvest_since` is a time-zone-aware TOML datetime; use UTC. Messages before
 it are ignored.
+
+Harvest resumes each session from the transcript observations that this host
+committed, matched by `host`. If this machine's host name changed, list its
+earlier names in `former_hosts`. Harvest and recovery then treat their
+observations as this host's, and harvest does not take those sessions again.
+Each name is cut at its first dot, as `host` is, so `Mac.localdomain` and `Mac`
+both match observations recorded as `Mac`:
+
+```toml
+former_hosts = ["Mac"]
+```
+
 Claude transcripts are read from `$CLAUDE_CONFIG_DIR/projects` (default
 `~/.claude/projects`), including subagents. Codex rollouts are read from
 `$CODEX_HOME/sessions` (default `~/.codex/sessions`), including subagent
-threads. Harvest skips Codex auto-approval reviewer sessions. Goose sessions,
+threads. Codex Desktop splits a long thread into segment rollouts named
+`<thread-id>_<segment-id>`, whose metadata names only the thread. Each segment
+is harvested as its own session with the segment ID, and it takes its thread's
+triage rule when the thread's rollout is present. Harvest skips Codex
+auto-approval reviewer sessions. Goose sessions,
 including subagent sessions, are read from the SQLite database `sessions.db`
 in Goose's sessions directory:
 `$GOOSE_PATH_ROOT/data/sessions` when `GOOSE_PATH_ROOT` is an absolute path,
@@ -1033,7 +1055,7 @@ gather its facts reports why, and the other checks still run.
 | `curation` | no unsettled batch | a batch is unsettled, or committed but not published | |
 | `sync` | the last exchange was within 60 minutes | the last run ended `dirty` or `error`, or the exchange is older | there is no record |
 | `cache` | the token cache matches the evidence files or caching is disabled | the cache is missing or stale | |
-| `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the Windows task is missing or disabled, or the platform is not checked | |
+| `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on macOS, the `com.agude.kb-sync` LaunchAgent is loaded and its last run exited 0 or it has not run; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the macOS agent is not loaded or its last run failed, the Windows task is missing or disabled, or the platform is not checked | |
 | `capture` | `harvest_since` is set, the transcript roots are readable, and no ready transcript is older than 20 days | capture is disabled, a root is unreadable, or old ready transcripts exist | |
 | `instructions` | each host's global file has the canonical block, with or without its content policy line | a block is missing or differs | |
 | `skills` | both packaged skills at both host destinations match the package | a skill is missing, differs, or is unmanaged | |
@@ -1063,9 +1085,12 @@ not make an untrusted pickle safe to load.
   `kb-sync.timer`. For a linked timer, it checks for `kb-sync-session.timer`
   and `kb-sync-session.target` in `~/.config/systemd/user/` and verifies that
   `graphical-session.target.wants/kb-sync-session.timer` links to the startup
-  timer. On Windows it asks Task Scheduler, through `powershell.exe`, for the
-  `kb-sync` task's state. A missing `systemctl` or `powershell.exe` produces a
-  warning, and macOS reports `not checked on darwin`.
+  timer. On macOS it runs `launchctl list com.agude.kb-sync` for the LaunchAgent
+  that the dotfiles install, and warns when the agent is not loaded or its last
+  run exited nonzero or was stopped by a signal. On Windows it asks Task
+  Scheduler, through `powershell.exe`, for the `kb-sync` task's state. A missing
+  `systemctl`, `launchctl`, or `powershell.exe` produces a warning, and other
+  platforms report `not checked on <platform>`.
 
 ## Windows
 
