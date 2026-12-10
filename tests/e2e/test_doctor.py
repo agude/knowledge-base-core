@@ -279,7 +279,7 @@ def test_each_removed_fact_is_named_with_its_fix_and_the_right_exit_status(
     expected: str,
     code: int,
 ) -> None:
-    if label == "timer disabled" and sys.platform == "win32":
+    if label == "scheduler stopped" and sys.platform == "win32":
         pytest.skip("doctor queries the real Task Scheduler")
     env: dict[str, str | None] = dict(configured(remote_git_kb))
     env.update(mutate(remote_git_kb))
