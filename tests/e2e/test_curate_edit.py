@@ -14,6 +14,8 @@ ARTICLE = (
     "<!-- kb-section: sources=observations/archived/older.md -->\n\n"
     "Second fact.\n"
 )
+# The article after the batch writes its fact.
+BATCH_ARTICLE = ARTICLE + "\nWritten in the batch.\n"
 
 
 def _batch(kb: Kb, *names: str) -> str:
@@ -34,6 +36,8 @@ def _batch(kb: Kb, *names: str) -> str:
     assert started.returncode == 0, started.stderr
     match = RUN_RE.search(started.stdout)
     assert match is not None, started.stdout
+    # An incorporated outcome needs an article that the batch changed.
+    _article(kb).write_text(BATCH_ARTICLE, encoding="utf-8")
     return match.group(1)
 
 
@@ -72,12 +76,12 @@ def test_complete_and_finish_preserve_legacy_sources_and_record_heading_slugs(gi
 
     assert front.returncode == 0, front.stderr
     assert section.returncode == 0, section.stderr
-    assert _article(git_kb).read_text(encoding="utf-8") == ARTICLE
+    assert _article(git_kb).read_text(encoding="utf-8") == BATCH_ARTICLE
 
     finished = git_kb("curate", "finish", run, "--no-push")
 
     assert finished.returncode == 0, finished.stderr
-    assert run_git(git_kb.content, "show", "HEAD:knowledge/workflow.md") == ARTICLE
+    assert run_git(git_kb.content, "show", "HEAD:knowledge/workflow.md") == BATCH_ARTICLE
     message = run_git(git_kb.content, "log", "-1", "--format=%B")
     assert "front.md: incorporated -> knowledge/workflow.md#first\n" in message
     assert "section.md: duplicate -> knowledge/workflow.md#second\n" in message

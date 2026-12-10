@@ -145,6 +145,18 @@ def test_replace_top_rewrites_the_lead_and_keeps_the_h1() -> None:
     assert _outline(edited.text) == _outline(ARTICLE)
 
 
+def test_replace_top_drops_a_copy_of_the_articles_own_h1() -> None:
+    edited = sections.replace_top(ARTICLE, "# T\n\nNew intro.\n")
+
+    assert "---\n\n# T\n\nNew intro.\n\n## One\n" in edited.text
+    assert edited.text.count("# T\n") == 1
+
+
+def test_replace_top_refuses_a_different_h1() -> None:
+    with pytest.raises(sections.EditError, match="must not contain an H1"):
+        sections.replace_top(ARTICLE, "# Other\n\nNew intro.\n")
+
+
 def test_replace_top_without_an_h1_starts_after_the_front_matter() -> None:
     text = "---\ntitle: T\n---\n\nOld lead.\n\n## One\n\nBody.\n"
 

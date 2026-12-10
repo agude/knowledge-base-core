@@ -1161,6 +1161,8 @@ def _complete(
     original = _member_file_bytes(root, PENDING, member.filename)
     if original is None or not _matches_bytes(member, original):
         raise KbError(f"{WHO}: input is changed or missing")
+    if disposition == "incorporated":
+        _require_changed_destinations(root, batch, destinations)
     if _member_file_bytes(root, ARCHIVED, member.filename) is not None:
         raise KbError(f"{WHO}: archive already exists: {ARCHIVED}/{member.filename}")
     _refuse_inbound_pending_references(root, member.filename)
@@ -1333,6 +1335,34 @@ def _amend(
     )
     listing = ", ".join(destination.locator for destination in destinations)
     return f"Amended: {filename} -> {listing}\n"
+
+
+def _require_changed_destinations(
+    root: Path, batch: curation.Batch, destinations: Sequence[curation.Destination]
+) -> None:
+    """Refuse an incorporated outcome whose destination article the batch has not changed.
+
+    An incorporated fact was written in this batch, so each destination article differs from
+    the batch's base commit. A fact the article already held is a duplicate instead.
+    """
+    if batch.base_commit is None:
+        return
+    for relpath in sorted({item.locator.split("#", 1)[0] for item in destinations}):
+        if not _changed_since(root, batch.base_commit, relpath):
+            raise KbError(
+                f"{WHO}: {relpath} is unchanged since the batch started; write the fact with "
+                "kb edit first, or settle it as a duplicate"
+            )
+
+
+def _changed_since(root: Path, base: str, relpath: str) -> bool:
+    """Whether the worktree copy of relpath differs from base, or base lacks it."""
+    if git.run(root, "cat-file", "-e", f"{base}:./{relpath}").returncode != 0:
+        return True
+    result = git.run(root, "diff", "--quiet", base, "--", relpath)
+    if result.returncode not in (0, 1):
+        raise KbError(f"{WHO}: cannot compare {relpath} with the batch base: {result.stderr}")
+    return result.returncode == 1
 
 
 def _requested_destinations(

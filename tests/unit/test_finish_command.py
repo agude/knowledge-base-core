@@ -795,6 +795,8 @@ def test_finish_rechecks_destinations_recorded_at_completion(
     root = make_content(origin=False)
     _observe(root, "one.md")
     run = _start(capsys, "one.md")
+    article = root / "knowledge/workflow.md"
+    article.write_text(ARTICLE + "\nWritten in the batch.\n", encoding="utf-8")
     code, _, err = _run(
         capsys,
         "complete",
@@ -805,7 +807,6 @@ def test_finish_rechecks_destinations_recorded_at_completion(
         "knowledge/workflow.md#1",
     )
     assert code == 0, err
-    article = root / "knowledge/workflow.md"
     if problem == "heading":
         article.write_text(ARTICLE.replace("## 1. Fact", "## 1. Renamed"), encoding="utf-8")
     else:

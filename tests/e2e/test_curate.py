@@ -1510,7 +1510,8 @@ def test_full_local_curation_workflow_and_historical_defer(git_kb: Kb) -> None:
     article.write_text(
         "---\ntitle: Workflow evidence\nupdated: 2026-10-20\n"
         "---\n# Workflow evidence\n\n## 1. Incorporated fact\n\n"
-        "A durable workflow fact.\n\n## 2. Duplicate fact\n\nA repeated durable fact.\n",
+        "A durable workflow fact. The batch added this sentence.\n\n"
+        "## 2. Duplicate fact\n\nA repeated durable fact.\n",
         encoding="utf-8",
         newline="",
     )
@@ -2064,3 +2065,44 @@ def test_triage_keeps_owners_of_curated_archives_whatever_their_triage_field(
     assert _pending(git_kb, "owner.md").exists() is kept
     if not kept:
         assert _archived(git_kb, "owner.md").read_bytes() == _with_triage(owner, "delegated")
+
+
+def test_incorporated_needs_a_destination_the_batch_changed(git_kb: Kb) -> None:
+    _pending(git_kb, "fact.md").write_bytes(
+        b"---\ntitle: A fact\ncreated: 2026-10-21\n---\n\nThe fact.\n"
+    )
+    article = _write_article(
+        git_kb,
+        "knowledge/facts.md",
+        "---\ntitle: Facts\nupdated: 2026-10-20\n---\n# Facts\n\n## 1. Facts\n\nOld fact.\n",
+    )
+    _commit(git_kb, "knowledge/facts.md", "observations/pending/fact.md")
+    start = git_kb("curate", "start", "--no-sync", "--max-bytes", "1000", "fact.md")
+    assert start.returncode == 0, start.stderr
+    run_id = _run_id(start)
+
+    unchanged = git_kb(
+        "curate",
+        "complete",
+        run_id,
+        "fact.md",
+        "--disposition",
+        "incorporated",
+        "knowledge/facts.md",
+    )
+    still_pending = _pending(git_kb, "fact.md").exists()
+    article.write_text(article.read_text(encoding="utf-8") + "\nThe fact.\n", encoding="utf-8")
+    changed = git_kb(
+        "curate",
+        "complete",
+        run_id,
+        "fact.md",
+        "--disposition",
+        "incorporated",
+        "knowledge/facts.md",
+    )
+
+    assert unchanged.returncode == 1
+    assert "knowledge/facts.md is unchanged since the batch started" in unchanged.stderr
+    assert still_pending
+    assert changed.returncode == 0, changed.stderr

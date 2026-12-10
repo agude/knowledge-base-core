@@ -229,11 +229,23 @@ def append(text: str, key: str, addition: str) -> Edited:
 def replace_top(text: str, replacement: str) -> Edited:
     """Replace the lead: the text between the H1 (or the front matter) and the first H2.
 
-    The H1 stays. The lead is prose, so the text must not contain H2 or H3 headings.
+    The H1 stays. The lead is prose, so the text must not contain H2 or H3 headings. A
+    leading copy of the article's own H1, as kb read prints it, is dropped; a different H1
+    is refused.
     """
     document = model.parse("", text)
-    block = _lead_block(_without_legacy_markers(replacement), "replace")
+    lead = _without_own_h1(_without_legacy_markers(replacement), document.h1)
+    block = _lead_block(lead, "replace")
     return _splice(text, document, _lead_start(document), document.top_end, block.lines)
+
+
+def _without_own_h1(text: str, h1: str | None) -> str:
+    """The text without a first non-blank line that repeats the article's H1."""
+    lines = text.split("\n")
+    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    if h1 is None or first is None or model.heading(lines[first]) != (1, h1):
+        return text
+    return "\n".join(lines[first + 1 :])
 
 
 def _without_legacy_markers(text: str) -> str:

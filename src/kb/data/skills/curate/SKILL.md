@@ -182,7 +182,8 @@ kb curate amend RUN FILENAME LOCATOR...
 ```
 
 Use `incorporated` when the durable fact is in an article. It accepts a whole
-article or readable section. Use `duplicate` when the article already records
+article or readable section, and refuses an article that the batch has not
+changed, so write the fact before completing. Use `duplicate` when the article already records
 the same fact; name a numbered section. Both outcomes accept multiple
 destinations. Use `ephemeral` when the observation has no durable value; give a
 brief, single-line reason. Use `defer` when more research or a later decision

@@ -317,7 +317,8 @@ section number, or `top` with `--after` for a new first H2.
   `replace` strips valid legacy section markers from stdin, including markers
   copied from `kb read`.
   With `#top`, the prose on stdin replaces the lead and the H1 stays. The text
-  must not contain an H2 or H3.
+  must not contain an H2 or H3. A leading copy of the article's own H1, as
+  `kb read ARTICLE#top` prints it, is dropped; any other H1 is refused.
 - `append` adds paragraphs to the end of the section's own text, before any
   H3 it holds, or to the end of the lead with `#top`. The text must not
   contain an H2 or H3.
@@ -502,7 +503,9 @@ Use `kb edit` to place article text, then pass its printed locator to
 `complete`. After completion, run `kb lint` on changed articles. Resolve
 questions with `kb resolve` when evidence supports an answer.
 
-`incorporated` accepts a whole knowledge article or a readable section.
+`incorporated` accepts a whole knowledge article or a readable section, and
+each destination article must differ from the batch's base commit: complete
+refuses an article that the batch has not changed.
 `duplicate` requires a numbered section. Both can name multiple destinations;
 the manifest stores each canonical locator and its current heading. `ephemeral`
 accepts no destination and requires a single-line reason. Completion adds the
