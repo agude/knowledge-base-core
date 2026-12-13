@@ -5,8 +5,9 @@ are pure. Validation reads the content repository's files through corpus and lin
 writes nothing.
 """
 
+import hashlib
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from kb import corpus, curation, lint, locators, model, snapshot
 ARTICLES = lint.ARTICLES_ROOT
 SOURCES = "sources"
 ARCHIVED = "observations/archived"
+PENDING = "observations/pending"
+BATCHES = "observations/batches"
 PUBLISHED_ROOTS = (f"{ARTICLES}/", f"{SOURCES}/", "questions/")
 
 
@@ -112,6 +115,52 @@ def proposed_paths(current: Iterable[str], changes: Sequence[Change]) -> frozens
     """The paths of the tree that results from applying changes to the current paths."""
     written = {change.path for change in changes if change.status != "D"}
     return (frozenset(current) | written) - vanished_paths(changes)
+
+
+def misplaced_records(batch: curation.Batch, paths: Collection[str]) -> list[str]:
+    """What the paths of a proposed commit get wrong about a settled batch's own records.
+
+    The commit holds the manifest and every completed member's archive, and it no longer holds
+    the pending copy. Git status cannot show this, because it leaves out files that Git ignores.
+    """
+    complete = [member for member in batch.members if member.status == "complete"]
+    required = [f"{BATCHES}/{batch.id}.json"]
+    required.extend(f"{ARCHIVED}/{member.filename}" for member in complete)
+    problems = [f"does not contain {path}" for path in required if path not in paths]
+    removed = [f"{PENDING}/{member.filename}" for member in complete]
+    problems.extend(f"still contains {path}" for path in removed if path in paths)
+    return problems
+
+
+def altered_records(root: Path, batch: curation.Batch, proposed: snapshot.GitFiles) -> list[str]:
+    """The batch records whose proposed content differs from what was validated.
+
+    proposed holds every path that misplaced_records requires. A Git filter can make it differ
+    from the worktree. Line-ending normalization is allowed, because kb init configures it.
+    """
+    manifest = f"{BATCHES}/{batch.id}.json"
+    altered: list[str] = []
+    if not _holds_batch(proposed.files[manifest][1], batch):
+        altered.append(manifest)
+    for member in batch.members:
+        if member.status != "complete":
+            continue
+        path = f"{ARCHIVED}/{member.filename}"
+        content = proposed.files[path][1]
+        if hashlib.sha256(content).hexdigest() == member.archive_sha256:
+            continue
+        original = (root / path).read_bytes()
+        is_recorded = hashlib.sha256(original).hexdigest() == member.archive_sha256
+        if not is_recorded or content != original.replace(b"\r\n", b"\n"):
+            altered.append(path)
+    return altered
+
+
+def _holds_batch(content: bytes, batch: curation.Batch) -> bool:
+    try:
+        return curation.load_batch(content.decode("utf-8")) == batch
+    except (UnicodeDecodeError, curation.StateError):
+        return False
 
 
 def topology_change(changes: Iterable[Change]) -> bool:

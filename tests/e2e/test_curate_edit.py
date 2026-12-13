@@ -553,3 +553,76 @@ def test_a_recorded_duplicate_must_name_a_numbered_section(
     assert refused.returncode == 1
     assert "duplicate member needs numbered section destinations" in refused.stderr
     assert _head_and_index(git_kb) == before
+
+
+@pytest.mark.parametrize("record", ["archived/front.md", "batches/{run}.json"])
+def test_finish_refuses_to_leave_out_an_ignored_record(git_kb: Kb, record: str) -> None:
+    run = _batch(git_kb, "front.md")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/workflow.md#2")
+    path = "observations/" + record.format(run=run)
+    exclude = git_kb.content / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text(f"{path}\n", encoding="utf-8")
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert f"the commit does not contain {path}" in refused.stderr
+    assert _head_and_index(git_kb) == before
+
+    exclude.write_text("", encoding="utf-8")
+    finished = git_kb("curate", "finish", run, "--no-push")
+    assert finished.returncode == 0, finished.stderr
+    assert run_git(git_kb.content, "cat-file", "-t", f"HEAD:{path}") == "blob\n"
+
+
+@pytest.mark.parametrize(
+    ("record", "old", "new"),
+    [
+        ("archived/front.md", "Evidence for", "Nothing for"),
+        ("batches/{run}.json", "workflow.md#3", "workflow.md#1"),
+        ("batches/{run}.json", "{", "["),
+    ],
+    ids=["archive", "manifest", "unreadable-manifest"],
+)
+def test_finish_refuses_a_record_that_a_filter_changes(
+    git_kb: Kb, record: str, old: str, new: str
+) -> None:
+    run = _batch(git_kb, "front.md")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/workflow.md#2")
+    _article(git_kb).write_text(
+        BATCH_ARTICLE.replace("## First", "## Zeroth\n\nText.\n\n## First"), encoding="utf-8"
+    )
+    path = "observations/" + record.format(run=run)
+    _replace_when_staged(git_kb, path, old, new)
+    manifest = _manifest_bytes(git_kb, run)
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert f"differs from the validated content: {path}; check the Git filters" in refused.stderr
+    assert _manifest_bytes(git_kb, run) == manifest
+    assert _head_and_index(git_kb) == before
+
+
+def test_finish_accepts_an_archive_whose_line_endings_git_normalizes(git_kb: Kb) -> None:
+    (git_kb.content / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8")
+    pending = git_kb.content / "observations" / "pending" / "crlf.md"
+    pending.write_bytes(b"---\r\ntitle: crlf\r\ncreated: 2026-10-24\r\n---\r\n\r\nEvidence.\r\n")
+    run_git(git_kb.content, "add", "--all")
+    run_git(git_kb.content, "commit", "-q", "-m", "Add an observation with CRLF")
+    run = _batch(git_kb, "front.md")
+    assert git_kb("curate", "defer", run, "front.md", "--reason", "Later").returncode == 0
+    assert git_kb("curate", "finish", run, "--no-push").returncode == 0
+    started = git_kb("curate", "start", "--no-sync", "--max-bytes", "100000", "crlf.md")
+    match = RUN_RE.search(started.stdout)
+    assert match is not None, started.stderr
+    _complete(git_kb, match.group(1), "crlf.md", "duplicate", "knowledge/workflow.md#2")
+    archive = git_kb.content / "observations" / "archived" / "crlf.md"
+    assert b"\r\n" in archive.read_bytes()
+
+    finished = git_kb("curate", "finish", match.group(1), "--no-push")
+
+    assert finished.returncode == 0, finished.stderr

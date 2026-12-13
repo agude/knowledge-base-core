@@ -579,7 +579,10 @@ files or staging. A retry after the publication commit already exists publishes 
 commit instead of creating another.
 
 Finish stages exactly the publication set, checks the staged paths against it,
-and commits once. The message lists the counts, each article changed, every
+and commits once. The staged files must hold the manifest and every completed
+member's archive with the content that finish validated, and no pending copy of
+a completed member. A file that Git ignores or a Git filter that changes one of
+these records refuses publication; line-ending normalization does not. The message lists the counts, each article changed, every
 outcome with its locator or reason, and each question resolved. Section
 destinations use heading slugs such as `knowledge/home/hvac.md#weekly-timer-behavior`.
 Repeated slugs receive numeric suffixes in article order. An empty slug keeps the

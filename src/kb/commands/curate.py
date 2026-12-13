@@ -7,7 +7,7 @@ import shlex
 import stat
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import cast
@@ -45,9 +45,9 @@ from kb.errors import KbError
 from kb.platform import config_file
 
 WHO = "curate"
-PENDING = "observations/pending"
-ARCHIVED = "observations/archived"
-BATCHES = "observations/batches"
+PENDING = publish.PENDING
+ARCHIVED = publish.ARCHIVED
+BATCHES = publish.BATCHES
 MAX_REPORT_ITEMS = curation.MAX_REPORT_ITEMS
 START_SPEC = Spec(
     usage="curate start [--no-sync] --max-bytes N [FILENAME...]",
@@ -566,7 +566,9 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     batch = _recheck_completed_members(root, batch)
     changes = _publication_changes(root, batch)
     baseline = snapshot.read_head(root, WHO)
-    destination_rules.require_present(batch, publish.proposed_paths(baseline.files, changes))
+    proposed_paths = publish.proposed_paths(baseline.files, changes)
+    _require_records_placed(batch, proposed_paths)
+    destination_rules.require_present(batch, proposed_paths)
     verdict = publish.validate(root, changes, baseline=baseline)
     for finding in verdict.warnings:
         sys.stdout.write(f"{finding}\n")
@@ -596,8 +598,24 @@ def _publication_message(
 ) -> str:
     """The commit message, after a check that the staged tree supports the outcomes it names."""
     proposed = snapshot.read_index(root)
+    _require_records_placed(batch, proposed.files)
+    altered = publish.altered_records(root, batch, proposed)
+    if altered:
+        raise KbError(
+            f"{WHO}: the staged content differs from the validated content: {_listing(altered)}; "
+            "check the Git filters for these paths"
+        )
     destination_rules.require_published(root, batch, proposed)
     return publish.render_message(batch.id, batch, staged, proposed)
+
+
+def _require_records_placed(batch: curation.Batch, paths: Collection[str]) -> None:
+    """Refuse a commit that would lose the manifest or an archive, or keep a pending copy."""
+    problems = publish.misplaced_records(batch, paths)
+    if problems:
+        raise KbError(
+            f"{WHO}: the commit {_listing(problems)}; check whether Git ignores these paths"
+        )
 
 
 def _recheck_completed_members(root: Path, batch: curation.Batch) -> curation.Batch:
