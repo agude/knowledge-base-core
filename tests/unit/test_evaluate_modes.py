@@ -156,15 +156,20 @@ def test_report_without_cases_says_n_a() -> None:
 
 def test_run_cases_scores_each_mode_from_its_own_rows() -> None:
     cases, _ = evaluate.load_set(SESSION_SET)
+    assert any(not case.unanswerable for case in cases)
+
     sessions = evaluate.run_cases(SESSION_CONTENT, cases, evaluate.SESSIONS)
+    assert [outcome.case for outcome in sessions] == cases
     assert all(outcome.ranked == () for outcome in sessions)
     assert all(outcome.sessions for outcome in sessions if not outcome.case.unanswerable)
 
     curated = evaluate.run_cases(SESSION_CONTENT, cases, evaluate.CURATED)
+    assert [outcome.case for outcome in curated] == cases
     assert all(outcome.sessions == () for outcome in curated)
     assert all(outcome.session_chars == 0 for outcome in curated)
 
     combined = evaluate.run_cases(SESSION_CONTENT, cases, evaluate.COMBINED)
+    assert [outcome.case for outcome in combined] == cases
     assert all(outcome.sessions for outcome in combined if not outcome.case.unanswerable)
 
 
