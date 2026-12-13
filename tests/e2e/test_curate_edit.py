@@ -523,3 +523,29 @@ def test_a_mode_change_does_not_let_finish_renumber_and_then_refuse(git_kb: Kb) 
     assert "knowledge/infra/nas.md is unchanged since the batch started" in refused.stderr
     assert _manifest_bytes(git_kb, run) == manifest
     assert _head_and_index(git_kb) == before
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        {"locator": "knowledge/workflow.md", "heading": None},
+        {"locator": "knowledge/workflow.md#top", "heading": "Workflow"},
+    ],
+    ids=["whole-article", "lead"],
+)
+def test_a_recorded_duplicate_must_name_a_numbered_section(
+    git_kb: Kb, destination: dict[str, str | None]
+) -> None:
+    run = _batch(git_kb, "front.md")
+    _complete(git_kb, run, "front.md", "duplicate", "knowledge/workflow.md#2")
+    manifest = git_kb.content / "observations" / "batches" / f"{run}.json"
+    batch = json.loads(manifest.read_text(encoding="utf-8"))
+    batch["members"][0]["destinations"] = [destination]
+    manifest.write_text(json.dumps(batch, indent=2) + "\n", encoding="utf-8")
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert "duplicate member needs numbered section destinations" in refused.stderr
+    assert _head_and_index(git_kb) == before

@@ -37,7 +37,9 @@ def commit_articles(repository: Path, content: Path, *names: str) -> str:
     """Commit articles in a new repository and return the commit."""
     (content / "knowledge").mkdir(parents=True)
     for name in names:
-        (content / "knowledge" / name).write_text("# Article\n\nOld fact.\n", encoding="utf-8")
+        (content / "knowledge" / name).write_text(
+            "# Article\n\n## Fact\n\nOld fact.\n", encoding="utf-8"
+        )
     git(repository, "init", "-q", "-b", "main")
     git(repository, "add", "--all")
     git(repository, "commit", "-q", "-m", "Seed")
@@ -48,7 +50,9 @@ def commit_articles(repository: Path, content: Path, *names: str) -> str:
 def test_only_the_named_article_counts_as_changed(tmp_path: Path, nested: bool) -> None:
     content = tmp_path / "content" if nested else tmp_path
     base = commit_articles(tmp_path, content, "a1.md", "a[1].md")
-    (content / "knowledge" / "a1.md").write_text("# Article\n\nNew fact.\n", encoding="utf-8")
+    (content / "knowledge" / "a1.md").write_text(
+        "# Article\n\n## Fact\n\nNew fact.\n", encoding="utf-8"
+    )
     (content / "knowledge" / "new.md").write_text("# New\n", encoding="utf-8")
 
     changed = {
@@ -82,7 +86,7 @@ def completed_batch(base: str | None, disposition: curation.Disposition) -> cura
         curation.begin_archive(
             curation.make_member("one.md", b"Evidence.\n", 10),
             disposition,
-            (curation.Destination("knowledge/a1.md#top", "Article"),),
+            (curation.Destination("knowledge/a1.md#1", "Fact"),),
             None,
             "0" * 64,
         )
@@ -96,7 +100,9 @@ def test_publication_compares_the_proposed_tree_with_the_base(tmp_path: Path) ->
     base = commit_articles(tmp_path, tmp_path, "a1.md")
     unchanged = snapshot.read_index(tmp_path)
     # The worktree edit is not staged, so the proposed commit does not hold it.
-    (tmp_path / "knowledge" / "a1.md").write_text("# Article\n\nNew fact.\n", encoding="utf-8")
+    (tmp_path / "knowledge" / "a1.md").write_text(
+        "# Article\n\n## Fact\n\nNew fact.\n", encoding="utf-8"
+    )
 
     with pytest.raises(KbError, match=r"a1\.md is unchanged since the batch started"):
         destination_rules.require_published(
