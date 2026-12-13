@@ -251,7 +251,10 @@ def _shell_command(item: Mapping[str, object]) -> str | None:
     if not isinstance(call, Mapping) or call.get("status") != "success":
         return None
     value = call.get("value")
-    if not isinstance(value, Mapping) or value.get("name") not in SHELL_TOOLS:
+    if not isinstance(value, Mapping):
+        return None
+    name = value.get("name")
+    if not isinstance(name, str) or name not in SHELL_TOOLS:
         return None
     arguments = value.get("arguments")
     command = arguments.get("command") if isinstance(arguments, Mapping) else None

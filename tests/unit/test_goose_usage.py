@@ -5,6 +5,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from kb.hosts import goose
 from kb.transcripts import Store
 
@@ -175,3 +177,34 @@ def test_a_missing_database_is_an_empty_store_and_a_broken_one_is_unreadable(
     assert goose.read_store(tmp_path) == Store((), 0, 0, None, None)
     (tmp_path / goose.DATABASE).write_bytes(b"not a database")
     assert goose.read_store(tmp_path) == Store((), 1, 1, None, None)
+
+
+@pytest.mark.parametrize("name", [["shell"], {"tool": "shell"}])
+def test_a_tool_name_that_is_not_a_string_is_skipped_alone(name: object) -> None:
+    def tool_request(call_id: str, tool: object, command: str) -> dict[str, object]:
+        value = {"name": tool, "arguments": {"command": command}}
+        call = {"status": "success", "value": value}
+        return {"type": "toolRequest", "id": call_id, "toolCall": call}
+
+    rows = [
+        row(
+            "assistant",
+            tool_request("c1", name, "kb recall malformed"),
+            tool_request("c2", "shell", "kb recall alpha"),
+        ),
+        response("c2", shell_result(block("alpha output"))),
+        row("assistant", tool_request("c3", "shell", "kb recall beta"), created=CREATED + 10),
+        response("c3", shell_result(block("beta output"))),
+    ]
+
+    session = goose.parse(HEADER, rows)
+    calls = goose.kb_calls(HEADER, rows)
+
+    assert [message.commands for message in session.messages] == [
+        ("kb recall alpha",),
+        ("kb recall beta",),
+    ]
+    assert [(call.arguments, call.output) for call in calls] == [
+        (("alpha",), "alpha output"),
+        (("beta",), "beta output"),
+    ]

@@ -195,8 +195,14 @@ def _first_workspace_path(value: object) -> str:
 
 
 def _uri_to_path(uri: str) -> str:
-    """Convert a `file://` URI to a POSIX-style path, handling Windows drive letters and UNC."""
-    parsed = urlparse(uri)
+    """Convert a `file://` URI to a POSIX-style path, handling Windows drive letters and UNC.
+
+    A URI that cannot be parsed has no path.
+    """
+    try:
+        parsed = urlparse(uri)
+    except ValueError:
+        return ""
     if parsed.scheme.lower() != "file":
         return ""
     path = unquote(parsed.path)
@@ -363,7 +369,10 @@ def _sanitize(text: str) -> str:
 
 def _shell_command(call: object) -> str | None:
     """The `CommandLine` string of one `run_command` tool call, or None."""
-    if not isinstance(call, Mapping) or call.get("name") not in SHELL_TOOLS:
+    if not isinstance(call, Mapping):
+        return None
+    name = call.get("name")
+    if not isinstance(name, str) or name not in SHELL_TOOLS:
         return None
     arguments = call.get("args")
     if not isinstance(arguments, Mapping):

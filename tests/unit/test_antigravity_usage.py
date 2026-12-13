@@ -6,6 +6,8 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from kb.hosts import antigravity
 
 
@@ -212,3 +214,28 @@ def test_read_store_scans_brain_transcripts_and_attaches_project_metadata(tmp_pa
     assert len(store.calls) == 1
     assert store.calls[0].project == "/proj"
     assert store.calls[0].output == "result\n"
+
+
+@pytest.mark.parametrize("name", [["run_command"], {"tool": "run_command"}])
+def test_a_tool_name_that_is_not_a_string_is_skipped_alone(name: object) -> None:
+    malformed: dict[str, object] = {"name": name, "args": {"CommandLine": "kb recall malformed"}}
+    text = jsonl(
+        planner(1, [malformed, run_cmd("kb recall alpha")]),
+        generic(2, "Created At: t\nCommand exited with code 0.\n\nCommand output:\nignored"),
+        generic(3, "Created At: t\nCommand exited with code 0.\n\nCommand output:\nalpha output"),
+        planner(4, [run_cmd("kb recall beta")]),
+        generic(5, "Created At: t\nCommand exited with code 0.\n\nCommand output:\nbeta output"),
+    )
+
+    session = antigravity.parse(text, "conv")
+    calls = antigravity.kb_calls(text, "conv")
+
+    assert [message.commands for message in session.messages] == [
+        ("kb recall alpha",),
+        ("kb recall beta",),
+    ]
+    assert session.malformed_lines == 0
+    assert [(call.arguments, call.output) for call in calls] == [
+        (("alpha",), "alpha output"),
+        (("beta",), "beta output"),
+    ]

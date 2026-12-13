@@ -401,3 +401,31 @@ def test_read_metadata_tolerates_non_utf8_subagent_file(tmp_path: Path) -> None:
 
     assert error is None
     assert metadata["child-bad-utf8"] == antigravity.Metadata("", "parent-1")
+
+
+def test_a_workspace_uri_that_cannot_be_parsed_is_skipped_alone(tmp_path: Path) -> None:
+    root = tmp_path / "antigravity"
+    root.mkdir()
+    with closing(sqlite3.connect(root / antigravity.SUMMARIES_DB)) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE conversation_summaries (
+                conversation_id text PRIMARY KEY,
+                workspace_uris text NOT NULL,
+                parent_conversation_id text NOT NULL DEFAULT ''
+            );
+            INSERT INTO conversation_summaries VALUES
+                ('mixed', '["file://[", "file:///ok"]', ''),
+                ('only-bad', '["file://["]', ''),
+                ('healthy', '["file:///healthy"]', 'mixed');
+            """
+        )
+
+    metadata, error = antigravity.read_metadata(root)
+
+    assert error is None
+    assert metadata == {
+        "mixed": antigravity.Metadata("/ok", None),
+        "only-bad": antigravity.Metadata("", None),
+        "healthy": antigravity.Metadata("/healthy", "mixed"),
+    }
