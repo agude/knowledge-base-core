@@ -561,8 +561,8 @@ Preexisting findings in unchanged articles print under
 Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
 must still name the recorded destination locators and headings. When an edit
-renumbered a destination section and its recorded heading is still unique at
-that level in the article, finish updates the manifest and prints
+renumbered a destination section, or removed its old number, and its recorded
+heading is still unique at that level in the article, finish updates the manifest and prints
 `Renumbered destination: FILENAME: OLD -> NEW | HEADING`. Any other changed
 destination refuses publication and names the `kb curate amend` command that
 corrects it. Finish also checks every destination against the tree that it is

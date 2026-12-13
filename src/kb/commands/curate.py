@@ -607,36 +607,23 @@ def _require_completed_members(
                 f"{WHO}: completed archive {member.filename} is missing or changed; inspect manually"
             )
         if member.disposition in {"incorporated", "duplicate"}:
-            destinations = destination_rules.requested(
-                root,
-                [item.locator for item in member.destinations],
-                member.disposition,
-                member.reason,
-            )
+            resolved = destination_rules.resolve_recorded(root, batch, member)
             if member.disposition == "incorporated":
                 destination_rules.require_changed(
                     root,
                     batch,
-                    destinations,
+                    resolved,
                     "write the fact with kb edit, or "
                     + destination_rules.amend_remedy(batch, member),
                 )
-            if destinations == member.destinations:
-                continue
-            renumbered = destination_rules.renumbered(root, member)
-            if renumbered is None:
-                raise KbError(
-                    f"{WHO}: a destination heading changed for {member.filename}; "
-                    + destination_rules.amend_remedy(batch, member)
-                )
-            for old, new in zip(member.destinations, renumbered, strict=True):
+            for old, new in zip(member.destinations, resolved, strict=True):
                 if old.locator != new.locator:
                     sys.stdout.write(
                         f"Renumbered destination: {member.filename}: {old.locator} -> "
                         f"{new.locator} | {new.heading}\n"
                     )
             updated = curation.replace_member(
-                updated, dataclasses.replace(member, destinations=renumbered)
+                updated, dataclasses.replace(member, destinations=resolved)
             )
     if updated != batch:
         _replace_manifest(git_directory, _batch_path(root, batch.id), updated)

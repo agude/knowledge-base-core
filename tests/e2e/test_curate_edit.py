@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from .harness import Kb, run_git
 
 RUN_RE = re.compile(r"Created batch: ([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\n")
@@ -327,3 +329,79 @@ def test_a_new_page_and_a_duplicate_of_unchanged_text_are_published(git_kb: Kb) 
     message = run_git(git_kb.content, "log", "-1", "--format=%B")
     assert "Articles changed:\n- knowledge/new.md (added)\n\n" in message
     assert "known.md: duplicate -> knowledge/workflow.md#second\n" in message
+
+
+SUBSECTIONS = (
+    "---\ntitle: Workflow\nupdated: 2026-10-20\n---\n\n# Workflow\n\n"
+    "## First\n\n### Early\n\nEarly fact.\n\n### Late\n\nLate fact.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("article", "removed", "stored", "current", "heading", "anchor"),
+    [
+        (BATCH_ARTICLE, "## First\n\nFirst fact.\n\n", "2", "1", "Second", "second"),
+        (SUBSECTIONS, "### Early\n\nEarly fact.\n\n", "1.2", "1.1", "Late", "late"),
+    ],
+    ids=["h2", "h3"],
+)
+def test_finish_follows_a_heading_whose_old_number_is_gone(
+    git_kb: Kb, article: str, removed: str, stored: str, current: str, heading: str, anchor: str
+) -> None:
+    run = _batch(git_kb, "front.md")
+    _article(git_kb).write_text(article, encoding="utf-8")
+    _complete(git_kb, run, "front.md", "incorporated", f"knowledge/workflow.md#{stored}")
+    assert removed in article
+    _article(git_kb).write_text(article.replace(removed, ""), encoding="utf-8")
+
+    finished = git_kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    assert finished.stdout.startswith(
+        f"Renumbered destination: front.md: knowledge/workflow.md#{stored} -> "
+        f"knowledge/workflow.md#{current} | {heading}\n"
+    )
+    assert _destinations(git_kb, run, "front.md") == [
+        {"locator": f"knowledge/workflow.md#{current}", "heading": heading}
+    ]
+    message = run_git(git_kb.content, "log", "-1", "--format=%B")
+    assert f"front.md: incorporated -> knowledge/workflow.md#{anchor}\n" in message
+
+
+@pytest.mark.parametrize("problem", ["ambiguous", "other-level", "collapsed", "missing"])
+def test_finish_names_amend_for_a_destination_it_cannot_follow(git_kb: Kb, problem: str) -> None:
+    run = _batch(git_kb, "front.md")
+    article = _article(git_kb)
+    repeated = BATCH_ARTICLE.replace("## First", "## Second")
+    if problem == "collapsed":
+        article.write_text(repeated, encoding="utf-8")
+        locators = ["knowledge/workflow.md#1", "knowledge/workflow.md#2"]
+    else:
+        locators = ["knowledge/workflow.md#2"]
+    _complete(git_kb, run, "front.md", "incorporated", *locators)
+    if problem == "ambiguous":
+        article.write_text(
+            repeated.replace("# Workflow\n\n", "# Workflow\n\n## A\n\n## B\n\n"), encoding="utf-8"
+        )
+    elif problem == "other-level":
+        article.write_text(BATCH_ARTICLE.replace("## Second", "### Second"), encoding="utf-8")
+    elif problem == "collapsed":
+        article.write_text(repeated.replace("## Second\n\nFirst fact.\n\n", ""), encoding="utf-8")
+    else:
+        article.unlink()
+    manifest = _manifest_bytes(git_kb, run)
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    reason = (
+        "no such destination: knowledge/workflow.md#2"
+        if problem == "missing"
+        else "a destination heading changed for front.md"
+    )
+    assert refused.returncode == 1
+    assert refused.stderr == (
+        f"curate: {reason}; correct it with: kb curate amend {run} front.md LOCATOR...\n"
+    )
+    assert _manifest_bytes(git_kb, run) == manifest
+    assert _head_and_index(git_kb) == before

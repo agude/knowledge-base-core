@@ -7,9 +7,8 @@ writes. The manifest's shape and transitions are in kb.curation.
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import cast
 
-from kb import corpus, curation, git, locators, snapshot
+from kb import corpus, curation, git, locators, model, snapshot
 from kb.errors import KbError
 
 WHO = "curate"
@@ -37,14 +36,9 @@ def requested(
     seen: set[str] = set()
     for word in words:
         locator = locators.parse_locator(word)
-        relpath = corpus.resolve_path(root, locator.path, WHO)
+        relpath = _article_path(root, locator.path)
         if relpath is None:
             raise KbError(f"{WHO}: no such destination: {word}")
-        if not relpath.startswith("knowledge/") or not relpath.endswith(".md"):
-            raise KbError(f"{WHO}: destination must resolve under knowledge/: {relpath}")
-        path = root / relpath
-        if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
-            raise KbError(f"{WHO}: destination must name a contained Markdown file: {relpath}")
         document = corpus.read_document(root, relpath)
         fragment = locator.fragment
         heading: str | None = None
@@ -70,33 +64,69 @@ def requested(
     return tuple(destinations)
 
 
-def renumbered(root: Path, member: curation.Member) -> tuple[curation.Destination, ...] | None:
-    """Destinations re-resolved by recorded heading, or None when one cannot be found once."""
-    result: list[curation.Destination] = []
+def _article_path(root: Path, path: str) -> str | None:
+    """The content-relative article that path names, or None when nothing has that name.
+
+    Raises KbError for a path that is not a Markdown file contained in knowledge/.
+    """
+    relpath = corpus.resolve_path(root, path, WHO)
+    if relpath is None:
+        return None
+    if not relpath.startswith("knowledge/") or not relpath.endswith(".md"):
+        raise KbError(f"{WHO}: destination must resolve under knowledge/: {relpath}")
+    target = root / relpath
+    if not target.is_file() or not target.resolve().is_relative_to(root.resolve()):
+        raise KbError(f"{WHO}: destination must name a contained Markdown file: {relpath}")
+    return relpath
+
+
+def resolve_recorded(
+    root: Path, batch: curation.Batch, member: curation.Member
+) -> tuple[curation.Destination, ...]:
+    """Find each recorded destination in its article as the article is now.
+
+    A locator that still names the recorded heading is kept. Otherwise the one section at the
+    same level with that heading takes its place. Raises KbError when an article is missing, or
+    when a heading is lost or ambiguous.
+    """
+    resolved: list[curation.Destination] = []
     for destination in member.destinations:
-        locator = locators.parse_locator(destination.locator)
-        fragment = locator.fragment
-        if fragment is None or locators.NUMBERED.fullmatch(fragment) is None:
-            current = requested(
-                root, [destination.locator], cast(curation.Disposition, member.disposition), None
+        path = locators.parse_locator(destination.locator).path
+        if _article_path(root, path) != path:
+            raise KbError(
+                f"{WHO}: no such destination: {destination.locator}; {amend_remedy(batch, member)}"
             )
-            if current != (destination,):
-                return None
-            result.append(destination)
-            continue
-        if not (root / locator.path).is_file():
-            return None
-        document = corpus.read_document(root, locator.path)
-        level = 2 if "." not in fragment else 3
-        matches = [
-            item
-            for item in document.sections
-            if item.heading == destination.heading and item.level == level
-        ]
-        if len(matches) != 1:
-            return None
-        result.append(curation.Destination(f"{locator.path}#{matches[0].key}", destination.heading))
-    return tuple(result)
+        current = _find_heading(corpus.read_document(root, path), destination)
+        if current is None or current in resolved:
+            raise KbError(
+                f"{WHO}: a destination heading changed for {member.filename}; "
+                f"{amend_remedy(batch, member)}"
+            )
+        resolved.append(current)
+    return tuple(resolved)
+
+
+def _find_heading(
+    document: model.Document, destination: curation.Destination
+) -> curation.Destination | None:
+    """The destination under its current number, or None when its heading is not found once."""
+    fragment = locators.parse_locator(destination.locator).fragment
+    if fragment is None:
+        return destination
+    selection = locators.select(document, fragment)
+    if selection is not None and selection.heading == destination.heading:
+        return destination
+    if locators.NUMBERED.fullmatch(fragment) is None:
+        return None
+    level = 3 if "." in fragment else 2
+    matches = [
+        section
+        for section in document.sections
+        if section.heading == destination.heading and section.level == level
+    ]
+    if len(matches) != 1:
+        return None
+    return curation.Destination(f"{document.path}#{matches[0].key}", destination.heading)
 
 
 def require_changed(
