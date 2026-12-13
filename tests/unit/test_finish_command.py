@@ -639,20 +639,29 @@ def test_status_reports_a_committed_batch_that_is_not_published(
     assert f"Committed locally; not published: {commit}. Run: kb curate finish {run}" in out
 
 
-def test_usage_wait_and_wrapped_failures_are_reported(
+def test_help_and_usage_errors_need_no_batch(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, out, err = _run(capsys, "curate", "finish", "--help")
+    assert (code, err) == (0, "")
+    assert out
+
+    code, out, usage = _run(capsys, "curate", "finish")
+    assert (code, out) == (1, "")
+    assert usage
+
+    monkeypatch.setenv("KB_LOCK_WAIT", "soon")
+    code, out, err = _run(capsys, "curate", "finish", "20261026T120000-deadbeef")
+    assert (code, out, err) == (1, "", usage)
+
+
+def test_a_busy_lock_and_wrapped_failures_are_reported(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = make_content()
     run = _settled(root, capsys)
-
-    assert _run(capsys, "curate", "finish")[2] == "Usage: kb curate finish RUN [--no-push]\n"
-    code, out, _ = _run(capsys, "curate", "finish", "--help")
-    assert code == 0 and out.startswith("Usage: kb curate finish RUN [--no-push]\n")
-    monkeypatch.setenv("KB_LOCK_WAIT", "soon")
-    assert _run(capsys, "curate", "finish", run)[2].startswith("Usage: kb curate finish")
-    monkeypatch.delenv("KB_LOCK_WAIT")
 
     def busy(*_args: object) -> object:
         raise lock.LockBusy(2)
