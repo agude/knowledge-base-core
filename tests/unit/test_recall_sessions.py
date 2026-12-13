@@ -196,10 +196,10 @@ def test_an_answer_selects_the_uncurated_rows_once(
         words: Sequence[str],
         scope: str | None,
         documents: corpus.Documents,
-        loaded: Mapping[str, Entry],
+        pool: recall.EvidencePool,
     ) -> list[evidence.Item]:
         calls.append(words)
-        return original(context, words, scope, documents, loaded)
+        return original(context, words, scope, documents, pool)
 
     monkeypatch.setattr(recall, "_uncurated", counting)
     recall.answer(context, ["backup"], 3, None)
