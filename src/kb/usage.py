@@ -1,6 +1,7 @@
-"""Read-only usage report for kb calls in the raw Claude Code, Codex, and Goose session stores.
+"""Read-only usage report for kb calls in the raw Claude Code, Codex, Goose, and Antigravity stores.
 
 python -m kb.usage [--list] [--claude-root PATH] [--codex-root PATH] [--goose-root PATH]
+    [--antigravity-root PATH]
 
 Each kb recall output is parsed by its block structure into the locators it shows, tagged
 curated or session. A recall whose output is not usable is counted as excluded, with its reason,
@@ -22,7 +23,7 @@ from kb import args, platform
 from kb.commands import recall
 from kb.errors import KbError
 from kb.evidence import EVIDENCE_HEADING
-from kb.hosts import claude, codex, goose
+from kb.hosts import antigravity, claude, codex, goose
 from kb.transcripts import KbCall, Store
 
 # The From sessions block shipped in commit a739708 (committer 2026-11-01T20:32:06-08:00).
@@ -40,18 +41,19 @@ UNKNOWN_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 PRIVATE_FIELDS = frozenset({"recall_chars", "recall_outputs"})
 USAGE = (
     "Usage: python -m kb.usage [--list] [--claude-root PATH] [--codex-root PATH]"
-    " [--goose-root PATH]"
+    " [--goose-root PATH] [--antigravity-root PATH]"
 )
 SUMMARY = (
-    "Report kb call usage from the raw Claude Code, Codex, and Goose session stores. Read-only.\n"
+    "Report kb call usage from the raw Claude Code, Codex, Goose, and Antigravity session stores."
+    " Read-only.\n"
     "--list prints each recall with its later calls, for hand checking. It shows query text.\n"
-    "The roots default to CLAUDE_CONFIG_DIR/projects, CODEX_HOME/sessions, and\n"
-    "Goose's sessions directory."
+    "The roots default to CLAUDE_CONFIG_DIR/projects, CODEX_HOME/sessions,\n"
+    "Goose's sessions directory, and ANTIGRAVITY_APP_DATA_DIR."
 )
 SPEC = args.Spec(
     usage="",
     summary=SUMMARY,
-    valued=frozenset({"--claude-root", "--codex-root", "--goose-root"}),
+    valued=frozenset({"--claude-root", "--codex-root", "--goose-root", "--antigravity-root"}),
     switches=frozenset({"--list"}),
 )
 
@@ -335,11 +337,12 @@ def _store_root(environ: Mapping[str, str], name: str, default: str) -> Path:
 
 
 def _roots(values: Mapping[str, str], environ: Mapping[str, str]) -> dict[str, Path]:
-    """The Claude, Codex, and Goose session roots, from the flags or the host environment."""
+    """The Claude, Codex, Goose, and Antigravity roots, from flags or the host environment."""
     roots = {
         "claude-code": _store_root(environ, "CLAUDE_CONFIG_DIR", ".claude") / "projects",
         "codex": _store_root(environ, "CODEX_HOME", ".codex") / "sessions",
         "goose": platform.goose_sessions(environ, sys.platform, Path.home()),
+        "antigravity": _store_root(environ, "ANTIGRAVITY_APP_DATA_DIR", ".gemini/antigravity"),
     }
     if "--claude-root" in values:
         roots["claude-code"] = Path(values["--claude-root"])
@@ -347,6 +350,8 @@ def _roots(values: Mapping[str, str], environ: Mapping[str, str]) -> dict[str, P
         roots["codex"] = Path(values["--codex-root"])
     if "--goose-root" in values:
         roots["goose"] = Path(values["--goose-root"])
+    if "--antigravity-root" in values:
+        roots["antigravity"] = Path(values["--antigravity-root"])
     return roots
 
 
@@ -368,6 +373,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         "claude-code": claude.read_store(roots["claude-code"]),
         "codex": codex.read_store(roots["codex"]),
         "goose": goose.read_store(roots["goose"]),
+        "antigravity": antigravity.read_store(roots["antigravity"]),
     }
     report = analyze(_calls(stores))
     sys.stdout.write(render_list(report) if "--list" in parsed.switches else render(stores, report))

@@ -41,6 +41,7 @@ def environ(tmp_path: Path, transcript: Path) -> dict[str, str]:
         "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
         "CODEX_HOME": str(tmp_path / "codex"),
         "GOOSE_PATH_ROOT": str(tmp_path / "goose"),
+        "ANTIGRAVITY_APP_DATA_DIR": str(tmp_path / "antigravity"),
     }
 
 
@@ -347,3 +348,46 @@ def test_a_cached_codex_segment_plan_keeps_its_threads_curation_rule(
     plans = {plan.session.id: plan for plan in hydrated.plans if plan.session.app == "codex"}
     assert plans[segment].messages[0].text == "Continue."
     assert triage.for_session(plans[segment].session) == "curation"
+
+
+def test_a_cached_antigravity_plan_hydrates_with_its_external_project_and_updates_metadata(
+    root: Path, environ: dict[str, str], tmp_path: Path
+) -> None:
+    ag_root = tmp_path / "antigravity"
+    log = ag_root / "brain" / "conv-1" / ".system_generated" / "logs" / "transcript_full.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(
+        json.dumps(
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-10-25T09:00:00Z",
+                "content": "<USER_REQUEST>\nHello Antigravity.\n</USER_REQUEST>",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    sync.scan_transcripts(environ, root, store=True)
+
+    # Add subagent metadata after the transcript was cached without modifying transcript_full.jsonl.
+    sub_dir = ag_root / "brain" / "parent-1" / ".system_generated" / "subagents"
+    sub_dir.mkdir(parents=True)
+    (sub_dir / "conv-1.json").write_text(
+        json.dumps({"conversationId": "conv-1", "workspaceUris": ["file:///work/ag"]}),
+        encoding="utf-8",
+    )
+    rescanned = sync.scan_transcripts(environ, root, store=True)
+    selection = harvest.select_candidates(
+        rescanned.candidates, harvest.HarvestState({}, {}), LATER, None
+    )
+    hydrated, failures = sync._hydrated(selection, rescanned.candidates)
+
+    assert failures == ()
+    ag_plans = [plan for plan in hydrated.plans if plan.session.app == "antigravity"]
+    assert len(ag_plans) == 1
+    assert ag_plans[0].session.project == "/work/ag"
+    assert ag_plans[0].session.parent_session == "parent-1"
+    assert ag_plans[0].messages[0].text == "Hello Antigravity."

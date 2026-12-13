@@ -303,14 +303,26 @@ def test_a_recall_without_later_calls_says_none() -> None:
 
 def test_roots_come_from_flags_or_the_host_environment(tmp_path: Path) -> None:
     roots = usage._roots(
-        {"--claude-root": str(tmp_path), "--goose-root": str(tmp_path / "goose")},
+        {
+            "--claude-root": str(tmp_path),
+            "--goose-root": str(tmp_path / "goose"),
+            "--antigravity-root": str(tmp_path / "ag"),
+        },
         {"CODEX_HOME": str(tmp_path / "codex")},
     )
     assert roots["claude-code"] == tmp_path
     assert roots["codex"] == tmp_path / "codex" / "sessions"
     assert roots["goose"] == tmp_path / "goose"
-    roots = usage._roots({}, {"GOOSE_PATH_ROOT": str(tmp_path / "root")})
+    assert roots["antigravity"] == tmp_path / "ag"
+    roots = usage._roots(
+        {},
+        {
+            "GOOSE_PATH_ROOT": str(tmp_path / "root"),
+            "ANTIGRAVITY_APP_DATA_DIR": str(tmp_path / "ag-env"),
+        },
+    )
     assert roots["goose"] == tmp_path / "root" / "data" / "sessions"
+    assert roots["antigravity"] == tmp_path / "ag-env"
 
 
 def test_the_default_roots_follow_the_host_home_directories(tmp_path: Path) -> None:
@@ -335,12 +347,26 @@ def test_the_main_reads_the_named_roots_and_prints_the_report(
     goose_root = tmp_path / "goose"
     goose_root.mkdir()
     (goose_root / "sessions.db").write_bytes(b"not a database")
-    roots = ["--claude-root", str(claude_root), "--codex-root", str(codex_root)]
-    assert usage.main([*roots, "--goose-root", str(goose_root)]) == 0
+    ag_root = tmp_path / "antigravity"
+    ag_log = ag_root / "brain" / "conv-1" / ".system_generated" / "logs" / "transcript_full.jsonl"
+    ag_log.parent.mkdir(parents=True)
+    ag_log.write_text("", encoding="utf-8")
+    roots = [
+        "--claude-root",
+        str(claude_root),
+        "--codex-root",
+        str(codex_root),
+        "--goose-root",
+        str(goose_root),
+        "--antigravity-root",
+        str(ag_root),
+    ]
+    assert usage.main(roots) == 0
     out = capsys.readouterr().out
     assert "claude-code: 1 files, 0 unreadable, 0 kb calls" in out
     assert "codex: 0 files, 0 unreadable, 0 kb calls" in out
     assert "goose: 1 files, 1 unreadable, 0 kb calls" in out
+    assert "antigravity: 1 files, 0 unreadable, 0 kb calls" in out
     assert "recall excluded by reason: none" in out
 
 

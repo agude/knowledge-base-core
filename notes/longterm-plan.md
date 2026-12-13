@@ -479,6 +479,17 @@ stores. Sessions that Goose ran through Claude Code or the Codex CLI are
 skipped, because those agents keep their own transcripts. Goose still needs an
 instruction block and allow rules.
 
+Antigravity has a transcript parser. `kb.hosts.antigravity` reads
+`$ANTIGRAVITY_APP_DATA_DIR/brain/<id>/.system_generated/logs/transcript_full.jsonl`
+(default `~/.gemini/antigravity`) into the neutral session model, reading
+workspace paths and subagent parent links read only from
+`conversation_summaries.db` with `.system_generated/subagents/*.json` as a
+fallback. Sync, the transcript cache, doctor's capture check, and the usage
+report read it beside Claude Code, Codex, and Goose. Antigravity already
+discovers the packaged skills installed in `~/.agents/skills/`; global
+instructions (`~/.gemini/GEMINI.md`) and allow rules remain optional dotfiles
+work.
+
 Add macOS when a macOS machine needs the system: a launchd entry, a CI job,
 and the macOS checks in `kb doctor`.
 
@@ -516,7 +527,7 @@ average their lengths separately, and evidence uses BM25+ with delta 1.0.
 Measurements and evaluation results are in `notes/evidence.md`.
 
 The usage report (`just usage`) counts kb calls from the raw Claude Code,
-Codex, and Goose stores. Output counts only when it belongs to one kb call;
+Codex, Goose, and Antigravity stores. Output counts only when it belongs to one kb call;
 every excluded call is counted by reason. Most Codex recalls run inside
 multi-command exec scripts and are excluded. Decoding positional batch
 results was rejected (user, 2026-11-02): it recovers about 43 recalls and

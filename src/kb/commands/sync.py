@@ -36,7 +36,7 @@ from kb.args import Spec
 from kb.config import content_root
 from kb.content_paths import fixed_directory
 from kb.errors import KbError
-from kb.hosts import claude, codex, goose
+from kb.hosts import antigravity, claude, codex, goose
 from kb.platform import config_file, goose_sessions
 from kb.remote import RemoteStatus as RemoteStatus
 from kb.transcript_observation import (
@@ -63,8 +63,8 @@ DISAGREEING_PATHS = "the paths do not agree on the commit outcome"
 SPEC = Spec(
     usage="sync [--status] [--no-push] [--dry-run]",
     summary=(
-        "Harvest finished Claude Code, Codex, and Goose transcripts, commit the observations, and "
-        "sync the content repository with origin."
+        "Harvest finished Claude Code, Codex, Goose, and Antigravity transcripts, commit the "
+        "observations, and sync the content repository with origin."
     ),
     switches=frozenset({"--status", "--no-push", "--dry-run"}),
 )
@@ -467,11 +467,11 @@ def _dry_run(
 def scan_transcripts(
     environ: Mapping[str, str], root: Path | None = None, *, store: bool = False
 ) -> ScanResult:
-    """Read isolated Claude, Codex, and Goose transcripts once and parse their snapshots.
+    """Read isolated Claude, Codex, Goose, and Antigravity transcripts once and parse snapshots.
 
-    With root, a Claude or Codex transcript whose size and modification time match the cache
-    reuses its stored session, which has no message text (see kb.transcript_cache). The cache
-    is written only when store is true, so a read-only command leaves the content root alone.
+    With root, a Claude, Codex, or Antigravity transcript whose size and modification time match
+    the cache reuses its stored session, which has no message text (see kb.transcript_cache). The
+    cache is written only when store is true, so a read-only command leaves the content root alone.
     """
     cache = None if root is None else transcript_cache.Cache.load(root)
     candidates: list[harvest.Candidate] = []
@@ -504,6 +504,24 @@ def scan_transcripts(
         failures.append(Failure("goose", f"cannot read session database: {error}"))
     else:
         candidates.extend(harvest.Candidate(item.session, item.updated) for item in snapshots)
+    antigravity_root = _store_root(environ, "ANTIGRAVITY_APP_DATA_DIR", ".gemini/antigravity")
+    antigravity_meta, antigravity_error = antigravity.read_metadata(antigravity_root)
+    if antigravity_error is not None:
+        failures.append(
+            Failure("antigravity", f"cannot read conversation summaries: {antigravity_error}")
+        )
+    for session_id, path in antigravity.transcript_paths(antigravity_root):
+        metadata = antigravity_meta.get(session_id, antigravity.NO_METADATA)
+        _read_candidate(
+            path,
+            failures,
+            candidates,
+            "antigravity",
+            metadata.parent_session,
+            project=metadata.project,
+            session_id=session_id,
+            cache=cache,
+        )
     if cache is not None and store:
         cache.save()
     return ScanResult(_with_thread_context(candidates), tuple(failures))
@@ -574,6 +592,8 @@ def _read_candidate(
     app: App,
     parent_session: str | None = None,
     *,
+    project: str = "",
+    session_id: str | None = None,
     cache: transcript_cache.Cache | None = None,
 ) -> None:
     """Read one transcript and add its parsed session or a redacted failure reason.
@@ -583,17 +603,25 @@ def _read_candidate(
     so a file that changes during the read has a stale stored identity and is parsed again by
     the next scan.
     """
-    label = _session_label(path)
+    label = session_id or _session_label(path)
     source: Path | None = None
     try:
         status = path.stat()
         modified = datetime.fromtimestamp(status.st_mtime, UTC)
         session = None if cache is None else cache.session(str(path), status)
         if session is None:
-            session = _parse_transcript(path, app, parent_session)
+            session = _parse_transcript(
+                path, app, parent_session, project=project, session_id=session_id
+            )
             if cache is not None:
                 cache.add(str(path), status, session)
         else:
+            if app == "antigravity" and (
+                session.project != project or session.parent_session != parent_session
+            ):
+                session = replace(session, project=project, parent_session=parent_session)
+                if cache is not None:
+                    cache.add(str(path), status, session)
             source = path
     except UnicodeDecodeError:
         failures.append(Failure(label, "transcript is not UTF-8"))
@@ -607,14 +635,28 @@ def _read_candidate(
     candidates.append(harvest.Candidate(session, modified, source))
 
 
-def _parse_transcript(path: Path, app: App, parent_session: str | None) -> Session:
-    """Parse one Claude or Codex transcript file, with its message text.
+def _parse_transcript(
+    path: Path,
+    app: App,
+    parent_session: str | None,
+    *,
+    project: str = "",
+    session_id: str | None = None,
+) -> Session:
+    """Parse one Claude, Codex, or Antigravity transcript file, with its message text.
 
     Raises UnicodeDecodeError or OSError when the file cannot be read.
     """
     text = path.read_text(encoding="utf-8")
     if app == "claude-code":
         return claude.parse(text, path.stem, parent_session)
+    if app == "antigravity":
+        return antigravity.parse(
+            text,
+            session_id or antigravity.session_id_for_path(path),
+            parent_session,
+            project,
+        )
     return codex.parse(text, path.name)
 
 
@@ -643,7 +685,13 @@ def _hydrated(
             continue
         label = plan.session.id or "unknown"
         try:
-            full = _parse_transcript(source, plan.session.app, plan.session.parent_session)
+            full = _parse_transcript(
+                source,
+                plan.session.app,
+                plan.session.parent_session,
+                project=plan.session.project,
+                session_id=plan.session.id,
+            )
         except UnicodeDecodeError:
             failures.append(Failure(label, "transcript is not UTF-8"))
             continue
@@ -657,9 +705,12 @@ def _hydrated(
             failures.append(Failure(label, "transcript changed after it was scanned"))
             continue
         messages = tuple(by_id[message.id] for message in plan.messages)
-        # The scanned session carries its thread's context, which one file does not hold.
+        # The scanned session carries external and thread metadata, which one file may not hold.
         full = replace(
-            full, invoked=plan.session.invoked, parent_session=plan.session.parent_session
+            full,
+            invoked=plan.session.invoked,
+            parent_session=plan.session.parent_session,
+            project=full.project or plan.session.project,
         )
         plans.append(harvest.HarvestPlan(full, plan.part, messages, plan.forked_from))
     return replace(selection, plans=tuple(plans)), tuple(failures)

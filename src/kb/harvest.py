@@ -273,7 +273,7 @@ def _valid_record(record: HarvestRecord, hosts: frozenset[str]) -> bool:
     return (
         record.source == "session-transcript"
         and record.host in hosts
-        and record.app in ("claude-code", "codex", "goose")
+        and record.app in ("claude-code", "codex", "goose", "antigravity")
         and isinstance(record.session, str)
         and bool(record.session)
         and isinstance(record.part, int)

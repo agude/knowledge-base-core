@@ -4,7 +4,7 @@
 articles and source documents, and the observations and questions behind them.
 `recall`, `read`, `map`, `questions`, and `evidence` are read-only. `kb observe`
 records an observation, `kb gap` records an open question, and `kb sync` can
-record finished Claude Code, Codex, and Goose transcripts. `kb lint`,
+record finished Claude Code, Codex, Goose, and Antigravity transcripts. `kb lint`,
 `kb edit`, and `kb resolve` provide curator checks and explicit
 updates.
 `kb curate` runs resumable batches: `start` synchronizes with `origin`, and
@@ -747,7 +747,7 @@ follows the recovery rule stated in `src/kb/commit.py`.
 
 ### `kb sync`
 
-`kb sync` harvests finished Claude Code, Codex, and Goose transcripts, commits
+`kb sync` harvests finished Claude Code, Codex, Goose, and Antigravity transcripts, commits
 the resulting observations, then fetches and rebases from `origin` and pushes
 local commits. Transcript harvesting is **off** until `harvest_since` is set in
 `config.toml`; `kb` does not install or enable the timer.
@@ -787,11 +787,17 @@ otherwise `$XDG_DATA_HOME/goose/sessions` (default
 Windows. The database is opened read only, and a missing database means there
 are no Goose sessions. A Goose session whose provider runs Claude Code or the
 Codex CLI (`claude-code`, `claude-acp`, `codex`, or `codex-acp`) is skipped,
-because that agent keeps its own transcript.
+because that agent keeps its own transcript. Antigravity transcripts are read
+from `$ANTIGRAVITY_APP_DATA_DIR/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`
+(default `~/.gemini/antigravity`), with workspace paths and subagent parent
+links read from `conversation_summaries.db` (opened read only) and
+`.system_generated/subagents/*.json`.
 
 Harvest keeps user text, assistant text, and shell commands. It drops tool
-output, reasoning, injected context, user `<system-reminder>` spans, and Goose
-messages and text blocks that Goose does not show the user. A session is ready
+output, reasoning, injected context, user `<system-reminder>` spans, Goose
+messages and text blocks that Goose does not show the user, and Antigravity
+`SYSTEM_MESSAGE` records, canceled planner steps, and outer prompt metadata
+envelopes. A session is ready
 after it has been idle for 60 minutes and its transcript ends on a complete
 line. Idle time uses the newest record timestamp or file modification time,
 whichever is later. For a Goose session, the session's `updated_at` stands in
@@ -808,8 +814,8 @@ reads them. Each carries `triage: <rule>` in its front matter, in the same
 commit as the rest of the run:
 
 - `delegated`: the session has a parent. This is a Claude Code subagent, a
-  Codex subagent thread, or a Goose subagent. The parent session holds the
-  delegated task and its result.
+  Codex subagent thread, a Goose subagent, or an Antigravity subagent. The
+  parent session holds the delegated task and its result.
 - `curation`: the user invoked the `curate` skill in the session, so it is a
   curation run. Every part of the session is filed this way.
 
@@ -1082,8 +1088,9 @@ not make an untrusted pickle safe to load.
 
 - `capture` reports Claude Code's `cleanupPeriodDays`, which defaults to 30.
   Codex retention is reported as `unknown`, because its configuration documents
-  no retention setting. Goose's sessions directory is checked with the other
-  transcript roots, and its ready sessions count toward the old ones.
+  no retention setting. Goose's sessions directory and Antigravity's `brain`
+  directory are checked with the other transcript roots, and their ready
+  sessions count toward the old ones.
 - `scheduler` asks `systemctl --user` for the unit-file and active states of
   `kb-sync.timer`. For a linked timer, it checks for `kb-sync-session.timer`
   and `kb-sync-session.target` in `~/.config/systemd/user/` and verifies that

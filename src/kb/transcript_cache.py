@@ -1,8 +1,8 @@
 """The transcript cache: each transcript's parsed session, reused while its file is unchanged.
 
-kb sync and kb curate triage parse every Claude and Codex transcript on each run, and most of
-them have not changed since the last run. This module keeps each parsed session with its file's
-size and modification time, and a scan reuses a stored session only while both still match.
+kb sync and kb curate triage parse every Claude, Codex, and Antigravity transcript on each run, and
+most of them have not changed since the last run. This module keeps each parsed session with its
+file's size and modification time, and a scan reuses a stored session only while both still match.
 
 A stored session keeps everything that harvest selection reads, and no message text or commands.
 Harvest reads the text again from the transcript for each session that it writes, so the secrets
@@ -31,7 +31,7 @@ from kb.transcripts import Message, Session
 
 FORMAT = 1
 CACHE_FILE = "transcripts.pickle"
-CACHED_APPS = ("claude-code", "codex")
+CACHED_APPS = ("claude-code", "codex", "antigravity")
 ROLES = ("user", "assistant")
 
 

@@ -297,7 +297,17 @@ def _capture(context: Context, root: Path | None) -> Check:
     claude_store = _store(context.environ, "CLAUDE_CONFIG_DIR", context.home / ".claude")
     codex_store = _store(context.environ, "CODEX_HOME", context.home / ".codex")
     goose_store = goose_sessions(context.environ, context.platform, context.home)
-    roots = (claude_store / "projects", codex_store / "sessions", goose_store)
+    antigravity_store = _store(
+        context.environ,
+        "ANTIGRAVITY_APP_DATA_DIR",
+        context.home / ".gemini" / "antigravity",
+    )
+    roots = (
+        claude_store / "projects",
+        codex_store / "sessions",
+        goose_store,
+        antigravity_store / "brain",
+    )
     unreadable = [
         str(path) for path in roots if path.exists() and not os.access(path, os.R_OK | os.X_OK)
     ]

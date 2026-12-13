@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -39,6 +40,9 @@ NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
 START = NOW - timedelta(hours=3)
 GOOSE_SCRIPT = (
     Path(__file__).resolve().parents[1] / "fixtures" / "transcripts" / "goose" / "sessions.sql"
+)
+ANTIGRAVITY_FIXTURE = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "transcripts" / "antigravity"
 )
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -513,6 +517,50 @@ def test_scan_transcripts_reads_goose_sessions_and_reports_an_unreadable_databas
     assert failed.candidates == ()
     assert [(failure.session, failure.reason) for failure in failed.failures] == [
         ("goose", "cannot read session database: file is not a database")
+    ]
+
+
+def test_scan_transcripts_reads_antigravity_sessions_and_reports_a_bad_database(
+    tmp_path: Path,
+) -> None:
+    ag_root = tmp_path / "antigravity"
+    shutil.copytree(ANTIGRAVITY_FIXTURE / "brain", ag_root / "brain")
+    with closing(sqlite3.connect(ag_root / "conversation_summaries.db")) as connection:
+        connection.executescript(
+            (ANTIGRAVITY_FIXTURE / "summaries.sql").read_text(encoding="utf-8")
+        )
+    environ = {"ANTIGRAVITY_APP_DATA_DIR": str(ag_root)}
+
+    result = sync.scan_transcripts(environ)
+
+    assert result.failures == ()
+    assert [
+        (c.session.app, c.session.id, c.session.project, c.session.parent_session)
+        for c in result.candidates
+    ] == [
+        ("antigravity", "ag-main-1", "/fixture/antigravity-project", None),
+        ("antigravity", "ag-sub-1", "/fixture/antigravity-project", "ag-main-1"),
+    ]
+    (ag_root / "conversation_summaries.db").write_bytes(b"not a database\n" * 100)
+    bad = sync.scan_transcripts(environ)
+    assert [(f.session, f.reason) for f in bad.failures] == [
+        ("antigravity", "cannot read conversation summaries: file is not a database")
+    ]
+    assert len(bad.candidates) == 2
+    assert {c.session.id: c.session.parent_session for c in bad.candidates} == {
+        "ag-main-1": None,
+        "ag-sub-1": "ag-main-1",
+    }
+
+    (ag_root / "conversation_summaries.db").unlink()
+    bad_utf8 = (
+        ag_root / "brain" / "ag-bad-utf8" / ".system_generated" / "logs" / "transcript_full.jsonl"
+    )
+    bad_utf8.parent.mkdir(parents=True)
+    bad_utf8.write_bytes(b"\xff\xfe")
+    utf8_result = sync.scan_transcripts(environ)
+    assert [(f.session, f.reason) for f in utf8_result.failures] == [
+        ("ag-bad-utf8", "transcript is not UTF-8")
     ]
 
 

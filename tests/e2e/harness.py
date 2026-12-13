@@ -119,6 +119,11 @@ class Kb:
         return self.home / ".goose"
 
     @property
+    def antigravity_app_data_dir(self) -> Path:
+        """The isolated Antigravity app data root passed to kb subprocesses."""
+        return self.home / ".gemini" / "antigravity"
+
+    @property
     def config_file(self) -> Path:
         """The isolated config file read through XDG_CONFIG_HOME."""
         return self.home / "xdg" / "kb" / "config.toml"
@@ -138,6 +143,7 @@ class Kb:
             "CLAUDE_CONFIG_DIR": str(self.claude_config_dir),
             "CODEX_HOME": str(self.codex_home),
             "GOOSE_PATH_ROOT": str(self.goose_root),
+            "ANTIGRAVITY_APP_DATA_DIR": str(self.antigravity_app_data_dir),
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
             "PYTHONIOENCODING": "utf-8",
