@@ -804,9 +804,11 @@ from `$ANTIGRAVITY_APP_DATA_DIR/brain/<conversation-id>/.system_generated/logs/t
 links read from `conversation_summaries.db` (opened read only) and
 `.system_generated/subagents/*.json`.
 
-Reading either database leaves its directory unchanged. When a crash left a
-write-ahead log without its index, kb reads a temporary private copy of the
-database and the log.
+Reading either database leaves its directory unchanged and returns only
+committed rows. When a crash left a write-ahead log without its index, kb reads
+a temporary private copy of the database and the log. A database that is locked,
+or that its host changes during the read, is reported as unreadable, and the
+next run reads it again.
 
 Harvest keeps user text, assistant text, and shell commands. It drops tool
 output, reasoning, injected context, user `<system-reminder>` spans, Goose
