@@ -121,6 +121,18 @@ SPEC = Spec(
 
 
 @dataclass(frozen=True)
+class LateChange:
+    """A change to one file of a commit, made only once the staged set is validated.
+
+    undo restores the file when no commit results.
+    """
+
+    path: str
+    apply: Callable[[], None]
+    undo: Callable[[], None]
+
+
+@dataclass(frozen=True)
 class QueueEntry:
     """One eligible pending observation, its parsed document, and its metadata warnings."""
 
@@ -567,14 +579,15 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         raise KbError("\n".join(lines))
     for line in verdict.preexisting_lines():
         sys.stdout.write(f"{line}\n")
-    _save_renumbering(root, git_directory, recorded, batch)
     commit = commit_set(
         root,
         git_directory,
         [change.path for change in changes],
         "publication",
         lambda staged: _publication_message(root, batch, staged),
+        _renumbering(root, git_directory, recorded, batch),
     )
+    _report_renumbering(recorded, batch)
     if no_push:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
         return 0
@@ -624,13 +637,23 @@ def _recheck_completed_members(root: Path, batch: curation.Batch) -> curation.Ba
     return updated
 
 
-def _save_renumbering(
+def _renumbering(
     root: Path, git_directory: Path, recorded: curation.Batch, current: curation.Batch
-) -> None:
-    """Replace the manifest when destinations moved, then report each new number."""
+) -> LateChange | None:
+    """The manifest update for moved destinations, or None when none moved."""
     if current == recorded:
-        return
-    _replace_manifest(git_directory, _batch_path(root, current.id), current)
+        return None
+    manifest = _batch_path(root, current.id)
+    original = manifest.read_bytes()
+    return LateChange(
+        path=f"{BATCHES}/{current.id}.json",
+        apply=lambda: _replace_manifest(git_directory, manifest, current),
+        undo=lambda: _replace_manifest_bytes(git_directory, manifest, original),
+    )
+
+
+def _report_renumbering(recorded: curation.Batch, current: curation.Batch) -> None:
+    """Print each committed destination whose section number moved."""
     for old_member, new_member in zip(recorded.members, current.members, strict=True):
         for old, new in zip(old_member.destinations, new_member.destinations, strict=True):
             if old.locator != new.locator:
@@ -753,34 +776,25 @@ def commit_set(
     paths: Sequence[str],
     name: str,
     render: Callable[[Sequence[publish.Change]], str],
+    late_change: LateChange | None = None,
 ) -> str:
     """Stage exactly these paths, commit them, and reconcile every failure before success.
 
     name labels the set in errors, such as "publication". render builds the message from the
     staged changes, where Git detects renames that the worktree status reports as a deletion
-    and an addition. Returns the new HEAD.
+    and an addition. render can refuse the staged set by raising KbError. late_change is applied
+    and staged after render, and it is undone when no commit results. Its path must be in the
+    set. Returns the new HEAD.
     """
     unstage_failed = f"{WHO}: cannot unstage the {name} set; inspect Git status"
     previous_head = head_commit(root)
-    pathspec = _write_scratch_file(git_directory, _nul_terminated(paths))
     text: Path | None = None
     commit_attempted = False
     expected_tree = ""
     subject = ""
     reported: str | None = None
     try:
-        staged = git.run(
-            root,
-            "--literal-pathspecs",
-            "add",
-            "--all",
-            f"--pathspec-from-file={pathspec}",
-            "--pathspec-file-nul",
-            optional_locks=False,
-        )
-        if staged.returncode != 0:
-            detail = staged.stderr.rstrip("\n")
-            raise KbError(f"{WHO}: cannot stage the {name} set: {detail}")
+        _stage(root, git_directory, paths, name)
         names = _git_output(
             root,
             "diff",
@@ -824,6 +838,9 @@ def commit_set(
         subject = message.splitlines()[0]
         _scan_message(git_directory, message)
         text = _write_scratch_file(git_directory, message.encode("utf-8"))
+        if late_change is not None:
+            late_change.apply()
+            _stage(root, git_directory, [late_change.path], name)
         expected_tree = _git_output(
             root, "write-tree", message=f"cannot snapshot the staged {name} set"
         ).strip()
@@ -872,11 +889,38 @@ def commit_set(
             raise KbError(
                 f"{unstage_failed}: {unstage_error}; original failure: {error}"
             ) from error
+        if late_change is not None:
+            try:
+                late_change.undo()
+            except (OSError, KbError) as undo_error:
+                raise KbError(
+                    f"{WHO}: cannot restore the {name} files: {undo_error}; "
+                    f"original failure: {error}"
+                ) from error
         raise
     finally:
-        pathspec.unlink(missing_ok=True)
         if text is not None:
             text.unlink(missing_ok=True)
+
+
+def _stage(root: Path, git_directory: Path, paths: Sequence[str], name: str) -> None:
+    """Stage exactly these paths. A deleted path must still be in the index."""
+    pathspec = _write_scratch_file(git_directory, _nul_terminated(paths))
+    try:
+        staged = git.run(
+            root,
+            "--literal-pathspecs",
+            "add",
+            "--all",
+            f"--pathspec-from-file={pathspec}",
+            "--pathspec-file-nul",
+            optional_locks=False,
+        )
+    finally:
+        pathspec.unlink(missing_ok=True)
+    if staged.returncode != 0:
+        detail = staged.stderr.rstrip("\n")
+        raise KbError(f"{WHO}: cannot stage the {name} set: {detail}")
 
 
 def _scan_message(git_directory: Path, message: str) -> None:
@@ -1410,8 +1454,13 @@ def _batch_path(root: Path, run_id: str) -> Path:
 
 
 def _replace_manifest(git_directory: Path, target: Path, batch: curation.Batch) -> None:
+    """Atomically replace one existing manifest with a batch's current state."""
+    _replace_manifest_bytes(git_directory, target, curation.render_batch(batch).encode("utf-8"))
+
+
+def _replace_manifest_bytes(git_directory: Path, target: Path, content: bytes) -> None:
     """Atomically replace one existing manifest from the common Git scratch directory."""
-    temporary = _write_scratch_file(git_directory, curation.render_batch(batch).encode("utf-8"))
+    temporary = _write_scratch_file(git_directory, content)
     try:
         if target.is_symlink() or not target.is_file():
             raise KbError(f"{WHO}: batch manifest is missing or unsafe: {target.name}")

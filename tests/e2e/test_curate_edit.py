@@ -409,7 +409,16 @@ def test_finish_names_amend_for_a_destination_it_cannot_follow(git_kb: Kb, probl
     assert _head_and_index(git_kb) == before
 
 
-@pytest.mark.parametrize("blocker", ["unrelated-file", "lint-error", "ignored-destination"])
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        "unrelated-file",
+        "lint-error",
+        "ignored-destination",
+        "filtered-heading",
+        "content-hook",
+    ],
+)
 def test_a_refused_finish_leaves_a_moved_destination_as_recorded(git_kb: Kb, blocker: str) -> None:
     exclude = git_kb.content / ".git" / "info" / "exclude"
     exclude.parent.mkdir(exist_ok=True)
@@ -422,10 +431,17 @@ def test_a_refused_finish_leaves_a_moved_destination_as_recorded(git_kb: Kb, blo
     moved = BATCH_ARTICLE.replace("## First", "## Zeroth\n\nText.\n\n## First")
     _article(git_kb).write_text(moved, encoding="utf-8")
     extra = git_kb.content / "extra.txt"
+    hook = git_kb.content / ".git" / "hooks" / "pre-commit"
     if blocker == "unrelated-file":
         extra.write_text("Unrelated.\n", encoding="utf-8")
     elif blocker == "lint-error":
         _article(git_kb).write_text(moved + "\n[Gone](missing.md)\n", encoding="utf-8")
+    elif blocker == "filtered-heading":
+        _rename_second_when_staged(git_kb)
+    elif blocker == "content-hook":
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
     manifest = _manifest_bytes(git_kb, run)
     before = _head_and_index(git_kb)
 
@@ -439,6 +455,10 @@ def test_a_refused_finish_leaves_a_moved_destination_as_recorded(git_kb: Kb, blo
     extra.unlink(missing_ok=True)
     _article(git_kb).write_text(moved, encoding="utf-8")
     exclude.write_text("", encoding="utf-8")
+    if blocker == "filtered-heading":
+        run_git(git_kb.content, "config", "--unset", "filter.rename.clean")
+    elif blocker == "content-hook":
+        hook.unlink()
     finished = git_kb("curate", "finish", run, "--no-push")
 
     assert finished.returncode == 0, finished.stderr
@@ -480,3 +500,26 @@ def test_finish_refuses_a_heading_that_the_staged_article_lacks(
     run_git(git_kb.content, "config", "--unset", "filter.rename.clean")
     finished = git_kb("curate", "finish", run, "--no-push")
     assert finished.returncode == 0, finished.stderr
+
+
+def test_a_mode_change_does_not_let_finish_renumber_and_then_refuse(git_kb: Kb) -> None:
+    run = _batch(git_kb, "front.md", "known.md")
+    nas = git_kb.content / "knowledge" / "infra" / "nas.md"
+    original = nas.read_bytes()
+    nas.write_bytes(original + b"\nWritten in the batch.\n")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/infra/nas.md")
+    _complete(git_kb, run, "known.md", "duplicate", "knowledge/workflow.md#2")
+    nas.write_bytes(original)
+    nas.chmod(0o755)
+    _article(git_kb).write_text(
+        BATCH_ARTICLE.replace("## First", "## Zeroth\n\nText.\n\n## First"), encoding="utf-8"
+    )
+    manifest = _manifest_bytes(git_kb, run)
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert "knowledge/infra/nas.md is unchanged since the batch started" in refused.stderr
+    assert _manifest_bytes(git_kb, run) == manifest
+    assert _head_and_index(git_kb) == before

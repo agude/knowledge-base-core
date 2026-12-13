@@ -16,7 +16,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from kb import curation, lock, remote, secrets
+from kb import commit, curation, lock, remote, secrets
 from kb.commands import curate
 from kb.errors import KbError
 
@@ -905,3 +905,42 @@ def test_complete_writes_nothing_when_git_cannot_compare_with_the_base(
     assert manifest.read_bytes() == before
     assert (root / "observations/pending/one.md").is_file()
     assert not (root / "observations/archived/one.md").exists()
+
+
+@pytest.mark.parametrize("failing", ["unstage", "restore"])
+def test_a_failed_rollback_of_a_renumbered_manifest_is_reported(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    run = _start(capsys, "one.md")
+    article = root / "knowledge/workflow.md"
+    article.write_text(ARTICLE + "\nWritten in the batch.\n", encoding="utf-8")
+    locator = "knowledge/workflow.md#1"
+    words = ("complete", run, "one.md", "--disposition", "incorporated", locator)
+    code, _, err = _run(capsys, *words)
+    assert code == 0, err
+    moved = ARTICLE.replace("## 1. Fact", "## Zeroth\n\nText.\n\n## 1. Fact")
+    article.write_text(moved, encoding="utf-8")
+    _patch_git(monkeypatch, commit=_completed(1, "commit rejected"))
+    if failing == "unstage":
+        monkeypatch.setattr(commit, "unstage", lambda *_args, **_kwargs: "index is locked")
+    else:
+
+        def fail(*_args: object) -> None:
+            raise OSError("disk gone")
+
+        original = curate._replace_manifest_bytes
+        calls: Iterator[Callable[..., None]] = iter([original, fail])
+        monkeypatch.setattr(curate, "_replace_manifest_bytes", lambda *values: next(calls)(*values))
+
+    code, out, err = _run(capsys, "finish", run, "--no-push")
+
+    assert code == 1
+    assert "Renumbered destination" not in out
+    assert "commit rejected" in err
+    expected = "index is locked" if failing == "unstage" else "cannot restore the publication files"
+    assert expected in err

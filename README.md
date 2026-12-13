@@ -564,7 +564,8 @@ must still name the recorded destination locators and headings. When an edit
 renumbered a destination section, or removed its old number, and its recorded
 heading is still unique at that level in the article, finish prints
 `Renumbered destination: FILENAME: OLD -> NEW | HEADING` and updates the
-manifest. It does this only after every check passes, so a refusal leaves the
+manifest. It updates the manifest after it validates the staged files, and it
+restores the recorded manifest when the commit fails, so a refusal leaves the
 manifest unchanged. Any other changed
 destination refuses publication and names the `kb curate amend` command that
 corrects it. Finish also checks every destination against the tree that it is
