@@ -72,6 +72,23 @@ def test_a_new_file_mode_is_not_a_changed_article(tmp_path: Path) -> None:
     assert not destination_rules._changed_since(tmp_path, base, "knowledge/a1.md")
 
 
+def test_an_article_stored_with_crlf_is_unchanged_under_autocrlf(tmp_path: Path) -> None:
+    article = tmp_path / "knowledge" / "a1.md"
+    article.parent.mkdir()
+    article.write_bytes(b"# Article\r\n\r\nOld fact.\r\n")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "core.autocrlf", "false")
+    git(tmp_path, "add", "--all")
+    git(tmp_path, "commit", "-q", "-m", "Seed")
+    base = git(tmp_path, "rev-parse", "HEAD")
+    git(tmp_path, "config", "core.autocrlf", "true")
+
+    assert not destination_rules._changed_since(tmp_path, base, "knowledge/a1.md")
+
+    article.write_bytes(b"# Article\r\n\r\nNew fact.\r\n")
+    assert destination_rules._changed_since(tmp_path, base, "knowledge/a1.md")
+
+
 def test_an_unavailable_base_is_an_error_and_not_a_new_article(tmp_path: Path) -> None:
     commit_articles(tmp_path, tmp_path, "a1.md")
 

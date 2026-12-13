@@ -233,8 +233,8 @@ def _unchanged_error(relpath: str, remedy: str) -> KbError:
 def _changed_since(root: Path, base: str, relpath: str) -> bool:
     """Whether Git would store other bytes for relpath than base holds, or base lacks it.
 
-    The worktree file is hashed through Git's filters, so a new file mode or line ending alone
-    is not a change. Raises KbError when Git cannot answer, as when base is unavailable.
+    A new file mode or line ending alone is not a change. Raises KbError when Git cannot answer,
+    as when base is unavailable.
     """
     blob = _base_blob(root, base, relpath)
     if blob is None:
@@ -242,7 +242,24 @@ def _changed_since(root: Path, base: str, relpath: str) -> bool:
     hashed = git.run(root, "hash-object", "--", relpath)
     if hashed.returncode != 0:
         raise _comparison_error(relpath, hashed.stderr)
-    return hashed.stdout.strip() != blob
+    if hashed.stdout.strip() == blob:
+        return False
+    # hash-object always normalizes line endings under core.autocrlf, but Git keeps CRLF in a file
+    # that it already stores with CRLF. Only diff and add know that, so a different hash is checked.
+    result = git.run(
+        root,
+        "--literal-pathspecs",
+        "-c",
+        "core.fileMode=false",
+        "diff",
+        "--quiet",
+        base,
+        "--",
+        relpath,
+    )
+    if result.returncode not in (0, 1):
+        raise _comparison_error(relpath, result.stderr)
+    return result.returncode == 1
 
 
 def _base_blob(root: Path, base: str, relpath: str) -> str | None:
