@@ -15,7 +15,18 @@ from pathlib import Path
 
 import pytest
 
-from kb import archive, config, curation, curation_view, dates, lock, model, remote, secrets
+from kb import (
+    archive,
+    config,
+    curation,
+    curation_view,
+    dates,
+    destination_rules,
+    lock,
+    model,
+    remote,
+    secrets,
+)
 from kb.commands import curate
 from kb.commands import sync as sync_command
 from kb.context import Context
@@ -701,7 +712,7 @@ def test_requested_destinations_rejects_invalid_outcome_inputs(
     _write_destination(root)
 
     with pytest.raises(KbError, match=message):
-        curate._requested_destinations(root, destinations, disposition, reason)
+        destination_rules.requested(root, destinations, disposition, reason)
 
 
 def test_requested_destinations_canonicalizes_aliases_and_checks_containment(
@@ -709,7 +720,7 @@ def test_requested_destinations_canonicalizes_aliases_and_checks_containment(
 ) -> None:
     root, _content, _batch = _completion_fixture(tmp_path)
     _write_destination(root)
-    destinations = curate._requested_destinations(
+    destinations = destination_rules.requested(
         root,
         ["topic.md#1", "knowledge/topic.md#1"],
         "incorporated",
@@ -723,7 +734,7 @@ def test_requested_destinations_canonicalizes_aliases_and_checks_containment(
     escaped = root / "knowledge" / "escaped.md"
     escaped.symlink_to(outside)
     with pytest.raises(KbError, match="outside the content repository"):
-        curate._requested_destinations(root, ["knowledge/escaped.md"], "incorporated", None)
+        destination_rules.requested(root, ["knowledge/escaped.md"], "incorporated", None)
 
 
 def test_complete_rejects_missing_member_changed_input_and_preexisting_archive(
@@ -876,7 +887,7 @@ def test_complete_rejects_conflicting_retries_and_preserves_recovery_commands(
 def test_complete_archiving_intent_refuses_destination_heading_drift(tmp_path: Path) -> None:
     root, original, batch = _completion_fixture(tmp_path)
     destination = _write_destination(root)
-    requested = curate._requested_destinations(root, ["knowledge/topic.md#1"], "incorporated", None)
+    requested = destination_rules.requested(root, ["knowledge/topic.md#1"], "incorporated", None)
     member = batch.members[0]
     archived = archive.render(
         original.decode(), "incorporated", member.original_sha256, RUN, requested, None
@@ -908,7 +919,7 @@ def test_complete_archiving_intent_refuses_destination_heading_drift(tmp_path: P
 def test_resume_archive_detects_heading_drift_and_completed_file_conflicts(tmp_path: Path) -> None:
     root, _original, batch = _completion_fixture(tmp_path)
     destination = _write_destination(root)
-    destination_locator = curate._requested_destinations(
+    destination_locator = destination_rules.requested(
         root, ["knowledge/topic.md#1"], "incorporated", None
     )
     member = batch.members[0]
