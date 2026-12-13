@@ -167,7 +167,7 @@ def test_parse_drops_non_explicit_user_input_and_canceled_steps_and_retains_mixe
 def test_parse_deduplicates_retried_step_indices_and_uses_synthetic_ids_when_missing() -> None:
     records = (
         user_record("First try.", step_index=58, created_at="2026-10-25T09:00:00Z"),
-        user_record("Retried copy.", step_index=58, created_at="2026-10-25T09:00:20Z"),
+        user_record("First try.", step_index=58, created_at="2026-10-25T09:00:20Z"),
         user_record("No index text.", step_index=None, created_at="2026-10-25T09:01:00Z"),
         planner_record(
             step_index=None,
@@ -185,6 +185,7 @@ def test_parse_deduplicates_retried_step_indices_and_uses_synthetic_ids_when_mis
     assert session.duplicate_ids == 1
     assert [m.text for m in session.messages[:2]] == ["First try.", "No index text."]
     assert session.messages[0].id == "ids-step-58"
+    assert session.messages[0].timestamp == datetime(2026, 10, 25, 9, 0, tzinfo=UTC)
     assert len(session.messages[1].id) == 16
     assert session.messages[2].id.startswith("cmd-")
     assert session.messages[2].id.endswith("-1")
@@ -429,3 +430,31 @@ def test_a_workspace_uri_that_cannot_be_parsed_is_skipped_alone(tmp_path: Path) 
         "only-bad": antigravity.Metadata("", None),
         "healthy": antigravity.Metadata("/healthy", "mixed"),
     }
+
+
+def test_a_rewound_conversation_keeps_the_edited_prompt_and_its_replies() -> None:
+    before = (
+        user_record("Original prompt.", step_index=0),
+        planner_record(content="Original reply.", step_index=1),
+    )
+    after = (
+        user_record("Edited prompt.", step_index=0),
+        planner_record(content="Edited reply.", step_index=1),
+        user_record("Edited prompt.", step_index=0),
+        planner_record(content="Third reply.", step_index=1),
+    )
+
+    original = antigravity.parse(jsonl(*before), "conv")
+    rewound = antigravity.parse(jsonl(*before, *after), "conv")
+
+    assert [message.text for message in rewound.messages] == [
+        "Original prompt.",
+        "Original reply.",
+        "Edited prompt.",
+        "Edited reply.",
+        "Third reply.",
+    ]
+    assert rewound.duplicate_ids == 1
+    assert len({message.id for message in rewound.messages}) == 5
+    # Harvest owns messages by ID, so appended records must not change earlier IDs.
+    assert rewound.messages[:2] == original.messages

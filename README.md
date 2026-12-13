@@ -845,6 +845,9 @@ missing, shell calls use the host's tool-call identity where available. A
 synthetic command identity includes the app, original timestamp, role, retained
 text, and ordered commands in an unambiguous encoding. Repeated identical calls
 without host IDs receive stable occurrence IDs within that identity group.
+An Antigravity message is identified by its conversation and step index. When a
+rewound conversation reuses an index, a retry with the same content is the same
+message, and different content receives its own identity.
 Appending records does not renumber earlier calls. Text-only synthetic IDs and
 Goose identities retain their previous rules.
 

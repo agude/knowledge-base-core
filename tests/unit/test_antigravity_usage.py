@@ -239,3 +239,31 @@ def test_a_tool_name_that_is_not_a_string_is_skipped_alone(name: object) -> None
         (("alpha",), "alpha output"),
         (("beta",), "beta output"),
     ]
+
+
+def test_an_abandoned_call_does_not_take_the_output_of_a_rewound_step() -> None:
+    text = jsonl(
+        planner(1, [run_cmd("kb recall abandoned")]),
+        planner(1, [run_cmd("git status")], created_at="2026-11-03T10:01:00Z"),
+        generic(2, "Created At: t\nCommand exited with code 0.\n\nCommand output:\nclean\n"),
+    )
+
+    calls = antigravity.kb_calls(text, "conv")
+
+    assert [(call.arguments, call.excluded) for call in calls] == [(("abandoned",), "missing")]
+
+
+@pytest.mark.parametrize(
+    ("tail", "output"),
+    [("\nCommand output:\nno match\n", "no match\n"), ("\nCommand output:", ""), ("", "")],
+)
+def test_a_sandbox_notice_before_the_output_is_not_part_of_it(tail: str, output: str) -> None:
+    notice = "There were sandbox errors that may or may not be related to the failure."
+    text = jsonl(
+        planner(1, [run_cmd("kb read knowledge/missing.md")]),
+        generic(2, f"Created At: t\nCommand exited with code 1.\n\n{notice}\n{tail}"),
+    )
+
+    calls = antigravity.kb_calls(text, "conv")
+
+    assert [(call.output, call.excluded) for call in calls] == [(output, None)]

@@ -6,11 +6,12 @@ per-conversation workspace URIs and parent links live in `<app_data_dir>/convers
 (with subagent parent links also recorded under `.system_generated/subagents/*.json`).
 """
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -70,6 +71,10 @@ LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 TRUNCATED_PREFIX = "The tool's output was truncated"
 BACKGROUND_PREFIX = "Tool is running as a background task"
 COMMAND_OUTPUT_MARKER = "\nCommand output:"
+# A failed command's result can hold this one-line notice before its output.
+SANDBOX_NOTICE = "\nThere were sandbox errors "
+# A retained message's role, text, and commands.
+StepContent = tuple[Role, str, tuple[str, ...]]
 
 
 @dataclass(frozen=True)
@@ -227,6 +232,7 @@ def parse(
     """Parse one Antigravity `transcript_full.jsonl` snapshot without reading the filesystem."""
     lines, complete = complete_lines(text)
     messages: list[Message] = []
+    step_contents: dict[str, StepContent] = {}
     latest_timestamp: datetime | None = None
     malformed = 0
     invoked: list[str] = []
@@ -249,7 +255,7 @@ def parse(
         if invalid:
             malformed += 1
         if message is not None:
-            messages.append(message)
+            messages.append(_with_branch_id(message, step_contents))
             if message.role == "user":
                 add_invoked(invoked, _invoked_names(message.text))
 
@@ -267,6 +273,20 @@ def parse(
         duplicate_ids=duplicates,
         invoked=tuple(invoked),
     )
+
+
+def _with_branch_id(message: Message, step_contents: dict[str, StepContent]) -> Message:
+    """The message, with its own ID when its step index already held different content.
+
+    Antigravity appends to the log and reuses step indices when the user rewinds a conversation.
+    A retry that repeats the content keeps the ID, so it is dropped as a duplicate. An edited
+    prompt and the replies to it are new messages. step_contents holds each ID's first content.
+    """
+    content = (message.role, message.text, message.commands)
+    if step_contents.setdefault(message.id, content) == content:
+        return message
+    material = json.dumps(content, ensure_ascii=True).encode("utf-8")
+    return replace(message, id=f"{message.id}-{hashlib.sha256(material).hexdigest()[:16]}")
 
 
 def _message(record: Mapping[str, object], session_id: str) -> tuple[Message | None, bool]:
@@ -445,6 +465,9 @@ def _scan(text: str, session_id: str | None, project: str = "") -> Scan:
             if isinstance(raw_index, int) and not isinstance(raw_index, bool) and raw_index >= 0
             else None
         )
+        if step_type in ("USER_INPUT", "PLANNER_RESPONSE") and step_number is not None:
+            # A rewind reuses step indices, so an abandoned call must not take a later result.
+            pending = {index: call for index, call in pending.items() if index < step_number}
         if step_type == "PLANNER_RESPONSE" and record.get("status") != "CANCELED":
             raw_calls = record.get("tool_calls")
             if not isinstance(raw_calls, list):
@@ -482,6 +505,8 @@ def _output(record: Mapping[str, object]) -> tuple[str | None, str | None]:
     first_line, separator, rest = body.partition("\n")
     if not EXIT_CODE_LINE.fullmatch(first_line):
         return None, "unsupported"
+    if rest.startswith(SANDBOX_NOTICE):
+        rest = rest[1:].partition("\n")[2]
     if not separator or not rest:
         return "", None
     if rest == COMMAND_OUTPUT_MARKER:
