@@ -103,25 +103,25 @@ def _read(target: Path, version: str) -> dict[str, Stored]:
     """The stored sessions, or {} when the file is missing, unreadable, or from other code.
 
     An entry of the wrong shape, including a session that holds message text, makes the whole
-    file unusable, so the caller parses every transcript and replaces it.
+    file unusable, so the caller parses every transcript and replaces it. Validation runs inside
+    the decoding boundary, because a pickled object can lack any attribute.
     """
     try:
         with target.open("rb") as handle:
             data = pickle.load(handle)
+        if (
+            not isinstance(data, dict)
+            or data["format"] != FORMAT
+            or data["fingerprint"] != version
+            or not isinstance(data["entries"], dict)
+        ):
+            return {}
+        stored: dict[str, Stored] = data["entries"]
+        if not all(isinstance(key, str) and _valid_stored(value) for key, value in stored.items()):
+            return {}
+        return stored
     except Exception:
         return {}
-    if (
-        not isinstance(data, dict)
-        or data.get("format") != FORMAT
-        or data.get("fingerprint") != version
-        or not isinstance(data.get("entries"), dict)
-    ):
-        return {}
-    entries = data["entries"]
-    if not all(isinstance(key, str) and _valid_stored(value) for key, value in entries.items()):
-        return {}
-    stored: dict[str, Stored] = entries
-    return stored
 
 
 def _valid_stored(value: object) -> bool:
@@ -145,12 +145,14 @@ def _valid_session(session: object) -> bool:
         and _optional(session.parent_session, str)
         and _optional(session.forked_from, str)
         and _optional(session.continues, str)
-        and _optional(session.latest_timestamp, datetime)
+        and (session.latest_timestamp is None or _is_aware(session.latest_timestamp))
         and isinstance(session.snapshot_complete, bool)
         and isinstance(session.malformed_lines, int)
         and isinstance(session.duplicate_ids, int)
         and isinstance(session.skip_harvest, bool)
+        and isinstance(session.invoked, tuple)
         and all(isinstance(name, str) for name in session.invoked)
+        and isinstance(session.messages, tuple)
         and all(_valid_message(message) for message in session.messages)
     )
 
@@ -160,7 +162,7 @@ def _valid_message(message: object) -> bool:
     return (
         isinstance(message, Message)
         and isinstance(message.id, str)
-        and isinstance(message.timestamp, datetime)
+        and _is_aware(message.timestamp)
         and message.role in ROLES
         and message.text == ""
         and message.commands == ()
@@ -168,6 +170,11 @@ def _valid_message(message: object) -> bool:
         and isinstance(message.synthetic_command, bool)
         and isinstance(message.legacy_duplicate, bool)
     )
+
+
+def _is_aware(value: object) -> bool:
+    """Whether value is a datetime with a UTC offset, which comparisons and rendering need."""
+    return isinstance(value, datetime) and value.utcoffset() is not None
 
 
 def _optional(value: object, kind: type) -> bool:

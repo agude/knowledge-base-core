@@ -4,7 +4,8 @@ import json
 import os
 import pickle
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 from kb import harvest, token_cache, transcript_cache, triage
 from kb.commands import curate_triage, sync
 from kb.hosts import claude
+from kb.transcripts import Session
 
 LINE = (
     '{"type":"user","uuid":"u","timestamp":"2026-10-26T09:00:00Z",'
@@ -391,3 +393,70 @@ def test_a_cached_antigravity_plan_hydrates_with_its_external_project_and_update
     assert ag_plans[0].session.project == "/work/ag"
     assert ag_plans[0].session.parent_session == "parent-1"
     assert ag_plans[0].messages[0].text == "Hello Antigravity."
+
+
+def damaged(session: Session, field: str, value: object) -> Session:
+    """A copy of session whose field holds value, or lacks the field when value is MISSING."""
+    copy = replace(session)
+    if value is MISSING:
+        object.__delattr__(copy, field)
+    else:
+        object.__setattr__(copy, field, value)
+    return copy
+
+
+def damaged_message(session: Session, field: str, value: object) -> Session:
+    message = replace(session.messages[0])
+    object.__setattr__(message, field, value)
+    return replace(session, messages=(message,))
+
+
+MISSING = object()
+NAIVE = datetime(2026, 10, 26, 9, 0)
+DAMAGE: dict[str, Callable[[Session], Session]] = {
+    "invoked-none": lambda session: damaged(session, "invoked", None),
+    "invoked-string": lambda session: damaged(session, "invoked", "curate"),
+    "invoked-list": lambda session: damaged(session, "invoked", ["curate"]),
+    "messages-none": lambda session: damaged(session, "messages", None),
+    "messages-list": lambda session: damaged(session, "messages", list(session.messages)),
+    "messages-of-strings": lambda session: damaged(session, "messages", ("text",)),
+    "missing-attribute": lambda session: damaged(session, "project", MISSING),
+    "naive-latest-timestamp": lambda session: damaged(session, "latest_timestamp", NAIVE),
+    "naive-message-timestamp": lambda session: damaged_message(session, "timestamp", NAIVE),
+    "message-text": lambda session: damaged_message(session, "text", "private-marker"),
+    "message-commands": lambda session: damaged_message(session, "commands", ("private-marker",)),
+    "unhashable-role": lambda session: damaged_message(session, "role", ["user"]),
+}
+
+
+@pytest.mark.parametrize("damage", DAMAGE.values(), ids=DAMAGE.keys())
+def test_an_entry_with_a_malformed_field_is_a_miss_and_a_storing_scan_replaces_it(
+    root: Path,
+    environ: dict[str, str],
+    transcript: Path,
+    parses: list[str],
+    damage: Callable[[Session], Session],
+) -> None:
+    uncached = sync.scan_transcripts(environ)
+    session = transcript_cache.without_text(uncached.candidates[0].session)
+    status = transcript.stat()
+    write_entries(
+        root,
+        {
+            str(transcript): transcript_cache.Stored(
+                status.st_size, status.st_mtime_ns, damage(session)
+            )
+        },
+    )
+    stored = cache_file(root).read_bytes()
+    parses.clear()
+
+    read_only = sync.scan_transcripts(environ, root)
+
+    assert read_only == uncached
+    assert parses == ["main"]
+    assert cache_file(root).read_bytes() == stored
+
+    assert sync.scan_transcripts(environ, root, store=True) == uncached
+    assert stored_entries(root)[str(transcript)].session == session
+    assert b"private-marker" not in cache_file(root).read_bytes()
