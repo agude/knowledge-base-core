@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import addressing, config, curation, dates, model, transcripts
-from kb.commands import sync
+from kb import addressing, config, curation, dates, model, transcript_scan, transcripts
 from kb.errors import KbError
 
 BOUNDS = ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"]
@@ -67,7 +66,7 @@ def test_bad_timestamp_sessions_do_not_abort_scan(tmp_path: Path) -> None:
             "message": {"role": "user", "content": "Healthy request."},
         }
         (project / f"session-{index}.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
-    result = sync.scan_transcripts(
+    result = transcript_scan.scan_transcripts(
         {
             "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
             "CODEX_HOME": str(tmp_path / "codex"),

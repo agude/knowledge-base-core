@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import __version__, harvest, remote, sync_state, token_cache
+from kb import __version__, harvest, remote, sync_state, token_cache, transcript_scan
 from kb.commands import sync
 from kb.errors import KbError
 from kb.transcripts import Message, Session
@@ -125,7 +125,9 @@ def test_a_skipped_session_records_an_error_with_its_line(
     candidate = harvest.Candidate(make_session(), START)
     skipped = "sync: skipped session session: possible secrets remain"
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(
@@ -148,7 +150,9 @@ def test_an_exception_during_the_run_records_an_error_and_is_raised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stub_steps(monkeypatch)
-    monkeypatch.setattr(sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((), ()))
+    monkeypatch.setattr(
+        transcript_scan, "scan_transcripts", lambda *_, **__: transcript_scan.ScanResult((), ())
+    )
     monkeypatch.setattr(
         sync,
         "_head_records",
@@ -203,7 +207,9 @@ def test_backlog_reads_head_and_selects_without_fetching_origin(
 ) -> None:
     candidate = harvest.Candidate(make_session(), START)
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(remote, "fetch_status", lambda _: pytest.fail("the backlog fetched origin"))

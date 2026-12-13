@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import args, config, corpus, lock, machine, model, triage
+from kb import args, config, corpus, lock, machine, model, transcript_scan, triage
 from kb.args import Spec
 from kb.commands import curate
 from kb.commands import sync as sync_command
@@ -145,7 +145,7 @@ def _curation_sessions(
     root: Path, store: bool
 ) -> tuple[frozenset[tuple[str | None, str | None]], tuple[tuple[str, str], ...]]:
     """The (app, session) keys of this host's curation runs, and the transcripts not read."""
-    scanned = sync_command.scan_transcripts(os.environ, root, store=store)
+    scanned = transcript_scan.scan_transcripts(os.environ, root, store=store)
     runs = frozenset(
         (candidate.session.app, candidate.session.id)
         for candidate in scanned.candidates
