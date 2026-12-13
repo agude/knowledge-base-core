@@ -10,17 +10,12 @@ from .harness import Kb
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 
 
-def test_help_flag_prints_usage(kb: Kb) -> None:
-    result = kb("--help")
+@pytest.mark.parametrize("words", [(), ("-h",), ("--help",)], ids=["none", "short", "long"])
+def test_no_arguments_and_both_help_flags_print_usage(kb: Kb, words: tuple[str, ...]) -> None:
+    result = kb(*words)
     assert result.returncode == 0
-    assert result.stdout.startswith("Usage: kb")
+    assert result.stdout.startswith("Usage: kb COMMAND [ARGS...]\n")
     assert result.stderr == ""
-
-
-def test_no_arguments_prints_usage(kb: Kb) -> None:
-    result = kb()
-    assert result.returncode == 0
-    assert result.stdout.startswith("Usage: kb")
 
 
 def test_help_lists_the_agent_commands(kb: Kb) -> None:

@@ -10,15 +10,17 @@ from kb.errors import KbError
 
 def top_help() -> str:
     """The help that `kb` prints with no command, listing each registered command."""
-    lines = ["Usage: kb COMMAND [ARGS...]", "", "Read and search the knowledge base.", ""]
-    if registry.COMMANDS:
-        width = max(len(command.name) for command in registry.COMMANDS)
-        lines.append("Commands:")
-        lines.extend(
-            f"  {command.name.ljust(width)}  {command.summary}" for command in registry.COMMANDS
-        )
-        lines.append("")
-    lines.append("Run `kb COMMAND --help` for one command's options.")
+    width = max(len(command.name) for command in registry.COMMANDS)
+    lines = [
+        "Usage: kb COMMAND [ARGS...]",
+        "",
+        "Read and search the knowledge base.",
+        "",
+        "Commands:",
+        *(f"  {command.name.ljust(width)}  {command.summary}" for command in registry.COMMANDS),
+        "",
+        "Run `kb COMMAND --help` for one command's options.",
+    ]
     return "\n".join(lines) + "\n"
 
 

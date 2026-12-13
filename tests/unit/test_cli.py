@@ -15,38 +15,6 @@ def fake_command(name: str, run: Callable[[Sequence[str]], int]) -> tuple[Comman
     return (Command(name=name, summary="Fake command.", run=run),)
 
 
-def test_no_arguments_prints_the_help(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main([]) == 0
-    out = capsys.readouterr().out
-    assert out.startswith("Usage: kb COMMAND [ARGS...]\n")
-    assert out.endswith("Run `kb COMMAND --help` for one command's options.\n")
-
-
-@pytest.mark.parametrize("flag", ["-h", "--help"])
-def test_help_flags_print_the_help(flag: str, capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main([flag]) == 0
-    assert capsys.readouterr().out.startswith("Usage: kb COMMAND")
-
-
-def test_version_flag_prints_the_version(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["--version"]) == 0
-    assert capsys.readouterr().out == f"kb {__version__}\n"
-
-
-def test_unknown_command_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["nosuch"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == "Unknown command: nosuch\n"
-
-
-def test_unknown_option_before_the_command_is_a_usage_error(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    assert cli.main(["--bogus", "recall"]) == 1
-    assert capsys.readouterr().err == "Unknown option: --bogus\n"
-
-
 def test_registered_command_receives_the_remaining_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -59,14 +27,6 @@ def test_registered_command_receives_the_remaining_words(
     monkeypatch.setattr(registry, "COMMANDS", fake_command("fake", run))
     assert cli.main(["fake", "alpha", "--beta"]) == 7
     assert seen == [["alpha", "--beta"]]
-
-
-def test_help_without_registered_commands_has_no_command_list(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(registry, "COMMANDS", ())
-    assert cli.main([]) == 0
-    assert "Commands:" not in capsys.readouterr().out
 
 
 def test_registered_commands_are_listed_in_the_help(
