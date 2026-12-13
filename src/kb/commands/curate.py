@@ -553,9 +553,12 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     if committed is not None:
         return _resume_publication(root, committed, branch, no_push=no_push)
     _require_index_clean(root)
-    batch = _require_completed_members(root, git_directory, batch)
+    recorded = batch
+    batch = _recheck_completed_members(root, batch)
     changes = _publication_changes(root, batch)
-    verdict = publish.validate(root, changes, baseline=snapshot.read_head(root, WHO))
+    baseline = snapshot.read_head(root, WHO)
+    destination_rules.require_present(batch, publish.proposed_paths(baseline.files, changes))
+    verdict = publish.validate(root, changes, baseline=baseline)
     for finding in verdict.warnings:
         sys.stdout.write(f"{finding}\n")
     if verdict.blocking:
@@ -564,6 +567,7 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         raise KbError("\n".join(lines))
     for line in verdict.preexisting_lines():
         sys.stdout.write(f"{line}\n")
+    _save_renumbering(root, git_directory, recorded, batch)
     commit = commit_set(
         root,
         git_directory,
@@ -586,13 +590,11 @@ def _publication_message(
     return publish.render_message(batch.id, batch, staged, proposed)
 
 
-def _require_completed_members(
-    root: Path, git_directory: Path, batch: curation.Batch
-) -> curation.Batch:
+def _recheck_completed_members(root: Path, batch: curation.Batch) -> curation.Batch:
     """Recheck completed archives and recorded destinations before staging a new commit.
 
-    A destination section whose number changed but whose heading is still unique in its
-    article is renumbered in the manifest, and the change is reported.
+    Returns the batch with each moved destination section under its current number. Nothing is
+    written, so a later refusal leaves the manifest as it was.
     """
     updated = batch
     for member in batch.members:
@@ -616,18 +618,26 @@ def _require_completed_members(
                     "write the fact with kb edit, or "
                     + destination_rules.amend_remedy(batch, member),
                 )
-            for old, new in zip(member.destinations, resolved, strict=True):
-                if old.locator != new.locator:
-                    sys.stdout.write(
-                        f"Renumbered destination: {member.filename}: {old.locator} -> "
-                        f"{new.locator} | {new.heading}\n"
-                    )
             updated = curation.replace_member(
                 updated, dataclasses.replace(member, destinations=resolved)
             )
-    if updated != batch:
-        _replace_manifest(git_directory, _batch_path(root, batch.id), updated)
     return updated
+
+
+def _save_renumbering(
+    root: Path, git_directory: Path, recorded: curation.Batch, current: curation.Batch
+) -> None:
+    """Replace the manifest when destinations moved, then report each new number."""
+    if current == recorded:
+        return
+    _replace_manifest(git_directory, _batch_path(root, current.id), current)
+    for old_member, new_member in zip(recorded.members, current.members, strict=True):
+        for old, new in zip(old_member.destinations, new_member.destinations, strict=True):
+            if old.locator != new.locator:
+                sys.stdout.write(
+                    f"Renumbered destination: {new_member.filename}: {old.locator} -> "
+                    f"{new.locator} | {new.heading}\n"
+                )
 
 
 def _resume_publication(root: Path, commit: str, branch: str, *, no_push: bool) -> int:

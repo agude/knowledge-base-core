@@ -109,10 +109,10 @@ def test_finish_renumbers_a_destination_whose_heading_moved(git_kb: Kb) -> None:
     finished = git_kb("curate", "finish", run, "--no-push")
 
     assert finished.returncode == 0, finished.stderr
-    assert finished.stdout.startswith(
+    assert (
         "Renumbered destination: front.md: knowledge/workflow.md#2 -> "
         "knowledge/workflow.md#3 | Second\n"
-    )
+    ) in finished.stdout
     assert _destinations(git_kb, run, "front.md") == [
         {"locator": "knowledge/workflow.md#3", "heading": "Second"}
     ]
@@ -357,10 +357,10 @@ def test_finish_follows_a_heading_whose_old_number_is_gone(
     finished = git_kb("curate", "finish", run, "--no-push")
 
     assert finished.returncode == 0, finished.stderr
-    assert finished.stdout.startswith(
+    assert (
         f"Renumbered destination: front.md: knowledge/workflow.md#{stored} -> "
         f"knowledge/workflow.md#{current} | {heading}\n"
-    )
+    ) in finished.stdout
     assert _destinations(git_kb, run, "front.md") == [
         {"locator": f"knowledge/workflow.md#{current}", "heading": heading}
     ]
@@ -405,3 +405,43 @@ def test_finish_names_amend_for_a_destination_it_cannot_follow(git_kb: Kb, probl
     )
     assert _manifest_bytes(git_kb, run) == manifest
     assert _head_and_index(git_kb) == before
+
+
+@pytest.mark.parametrize("blocker", ["unrelated-file", "lint-error", "ignored-destination"])
+def test_a_refused_finish_leaves_a_moved_destination_as_recorded(git_kb: Kb, blocker: str) -> None:
+    exclude = git_kb.content / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("knowledge/ignored.md\n", encoding="utf-8")
+    run = _batch(git_kb, "front.md", "other.md")
+    (git_kb.content / "knowledge" / "ignored.md").write_text(ARTICLE, encoding="utf-8")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/workflow.md#2")
+    other = "knowledge/ignored.md" if blocker == "ignored-destination" else "knowledge/workflow.md"
+    _complete(git_kb, run, "other.md", "incorporated", other)
+    moved = BATCH_ARTICLE.replace("## First", "## Zeroth\n\nText.\n\n## First")
+    _article(git_kb).write_text(moved, encoding="utf-8")
+    extra = git_kb.content / "extra.txt"
+    if blocker == "unrelated-file":
+        extra.write_text("Unrelated.\n", encoding="utf-8")
+    elif blocker == "lint-error":
+        _article(git_kb).write_text(moved + "\n[Gone](missing.md)\n", encoding="utf-8")
+    manifest = _manifest_bytes(git_kb, run)
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert "Renumbered destination" not in refused.stdout
+    assert _manifest_bytes(git_kb, run) == manifest
+    assert _head_and_index(git_kb) == before
+
+    extra.unlink(missing_ok=True)
+    _article(git_kb).write_text(moved, encoding="utf-8")
+    exclude.write_text("", encoding="utf-8")
+    finished = git_kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    assert finished.stdout.count("Renumbered destination: front.md: ") == 1
+    assert _destinations(git_kb, run, "front.md") == [
+        {"locator": "knowledge/workflow.md#3", "heading": "Second"}
+    ]
+    assert run_git(git_kb.content, "rev-list", "--count", f"{before[0].strip()}..HEAD") == "1\n"

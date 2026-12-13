@@ -108,6 +108,12 @@ def vanished_paths(changes: Iterable[Change]) -> frozenset[str]:
     return frozenset(found)
 
 
+def proposed_paths(current: Iterable[str], changes: Sequence[Change]) -> frozenset[str]:
+    """The paths of the tree that results from applying changes to the current paths."""
+    written = {change.path for change in changes if change.status != "D"}
+    return (frozenset(current) | written) - vanished_paths(changes)
+
+
 def topology_change(changes: Iterable[Change]) -> bool:
     """Whether an existing path under knowledge/ or sources/, or an archive, is removed or moved.
 

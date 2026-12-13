@@ -562,8 +562,10 @@ Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
 must still name the recorded destination locators and headings. When an edit
 renumbered a destination section, or removed its old number, and its recorded
-heading is still unique at that level in the article, finish updates the manifest and prints
-`Renumbered destination: FILENAME: OLD -> NEW | HEADING`. Any other changed
+heading is still unique at that level in the article, finish prints
+`Renumbered destination: FILENAME: OLD -> NEW | HEADING` and updates the
+manifest. It does this only after every check passes, so a refusal leaves the
+manifest unchanged. Any other changed
 destination refuses publication and names the `kb curate amend` command that
 corrects it. Finish also checks every destination against the tree that it is
 about to commit. Each destination article must be in that tree, so a file that

@@ -5,7 +5,7 @@ its article was edited, and checks that the batch changed an incorporated articl
 writes. The manifest's shape and transitions are in kb.curation.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from kb import corpus, curation, git, locators, model, snapshot
@@ -148,25 +148,34 @@ def require_changed(
             raise _unchanged_error(relpath, remedy)
 
 
-def require_published(root: Path, batch: curation.Batch, proposed: snapshot.GitFiles) -> None:
-    """Refuse a commit whose message would name a destination that its tree does not support.
+def require_present(batch: curation.Batch, paths: Collection[str]) -> None:
+    """Refuse a destination article that is not among the paths of the proposed commit.
 
-    proposed holds the files of the commit. Every destination article must be one of them, and
-    an incorporated article must differ there from the batch's base commit. The worktree cannot
-    answer this, because it also holds files that Git ignores.
+    The worktree cannot answer this, because it also holds files that Git ignores.
     """
     for member in batch.members:
-        if member.status != "complete":
-            continue
         for relpath in _articles(member.destinations):
-            if relpath not in proposed.files:
+            if relpath not in paths:
                 raise KbError(
                     f"{WHO}: {relpath} is a destination of {member.filename}, but the commit "
                     f"does not contain it; check whether Git ignores it, or "
                     f"{amend_remedy(batch, member)}"
                 )
-            if member.disposition != "incorporated" or batch.base_commit is None:
-                continue
+
+
+def require_published(root: Path, batch: curation.Batch, proposed: snapshot.GitFiles) -> None:
+    """Refuse a commit whose message would name a destination that its tree does not support.
+
+    proposed holds the files of the commit. Every destination article must be one of them, and
+    an incorporated article must differ there from the batch's base commit.
+    """
+    require_present(batch, proposed.files)
+    if batch.base_commit is None:
+        return
+    for member in batch.members:
+        if member.disposition != "incorporated":
+            continue
+        for relpath in _articles(member.destinations):
             if _base_content(root, batch.base_commit, relpath) == proposed.files[relpath][1]:
                 raise _unchanged_error(relpath, amend_remedy(batch, member))
 
