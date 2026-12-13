@@ -864,3 +864,35 @@ def test_an_uncertain_curate_commit_reports_the_exact_recovery_text(
         "files and index were preserved; inspect Git status and HEAD before retrying: "
         "HEAD inspection unavailable\n"
     )
+
+
+@pytest.mark.parametrize("failing", ["ls-tree", "diff"])
+def test_complete_writes_nothing_when_git_cannot_compare_with_the_base(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    run = _start(capsys, "one.md")
+    (root / "knowledge/workflow.md").write_text(ARTICLE + "\nNew.\n", encoding="utf-8")
+    manifest = root / "observations/batches" / f"{run}.json"
+    before = manifest.read_bytes()
+    _patch_git(monkeypatch, **{failing: _completed(128, "injected failure\n")})
+
+    code, out, err = _run(
+        capsys,
+        "complete",
+        run,
+        "one.md",
+        "--disposition",
+        "incorporated",
+        "knowledge/workflow.md",
+    )
+
+    assert (code, out) == (1, "")
+    assert "cannot compare knowledge/workflow.md with the batch base: injected failure" in err
+    assert manifest.read_bytes() == before
+    assert (root / "observations/pending/one.md").is_file()
+    assert not (root / "observations/archived/one.md").exists()

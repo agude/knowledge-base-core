@@ -118,10 +118,28 @@ def require_changed(
 
 
 def _changed_since(root: Path, base: str, relpath: str) -> bool:
-    """Whether the worktree copy of relpath differs from base, or base lacks it."""
-    if git.run(root, "cat-file", "-e", f"{base}:./{relpath}").returncode != 0:
+    """Whether the worktree copy of relpath differs from base, or base lacks it.
+
+    Raises KbError when Git cannot answer, as when base is unavailable.
+    """
+    if _base_blob(root, base, relpath) is None:
         return True
-    result = git.run(root, "diff", "--quiet", base, "--", relpath)
+    result = git.run(root, "--literal-pathspecs", "diff", "--quiet", base, "--", relpath)
     if result.returncode not in (0, 1):
-        raise KbError(f"{WHO}: cannot compare {relpath} with the batch base: {result.stderr}")
+        raise _comparison_error(relpath, result.stderr)
     return result.returncode == 1
+
+
+def _base_blob(root: Path, base: str, relpath: str) -> str | None:
+    """The object ID of relpath in base, or None when Git reports that base has no such path."""
+    listing = git.run(root, "--literal-pathspecs", "ls-tree", "-z", base, "--", relpath)
+    if listing.returncode != 0:
+        raise _comparison_error(relpath, listing.stderr)
+    if not listing.stdout:
+        return None
+    metadata, _, _name = listing.stdout.partition("\t")
+    return metadata.split()[2]
+
+
+def _comparison_error(relpath: str, detail: str) -> KbError:
+    return KbError(f"{WHO}: cannot compare {relpath} with the batch base: {detail.strip()}")

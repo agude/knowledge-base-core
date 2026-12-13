@@ -1,0 +1,64 @@
+"""Tests for the destination rules against real Git repositories."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from kb import destination_rules
+from kb.errors import KbError
+
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_AUTHOR_NAME": "Destination Test",
+    "GIT_AUTHOR_EMAIL": "destination@example.invalid",
+    "GIT_COMMITTER_NAME": "Destination Test",
+    "GIT_COMMITTER_EMAIL": "destination@example.invalid",
+}
+
+
+def git(root: Path, *words: str) -> str:
+    result = subprocess.run(
+        ["git", *words],
+        cwd=root,
+        env={**os.environ, **GIT_ENV},
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def commit_articles(repository: Path, content: Path, *names: str) -> str:
+    """Commit articles in a new repository and return the commit."""
+    (content / "knowledge").mkdir(parents=True)
+    for name in names:
+        (content / "knowledge" / name).write_text("# Article\n\nOld fact.\n", encoding="utf-8")
+    git(repository, "init", "-q", "-b", "main")
+    git(repository, "add", "--all")
+    git(repository, "commit", "-q", "-m", "Seed")
+    return git(repository, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["repository-root", "subdirectory"])
+def test_only_the_named_article_counts_as_changed(tmp_path: Path, nested: bool) -> None:
+    content = tmp_path / "content" if nested else tmp_path
+    base = commit_articles(tmp_path, content, "a1.md", "a[1].md")
+    (content / "knowledge" / "a1.md").write_text("# Article\n\nNew fact.\n", encoding="utf-8")
+    (content / "knowledge" / "new.md").write_text("# New\n", encoding="utf-8")
+
+    changed = {
+        name: destination_rules._changed_since(content, base, f"knowledge/{name}")
+        for name in ("a1.md", "a[1].md", "new.md")
+    }
+
+    assert changed == {"a1.md": True, "a[1].md": False, "new.md": True}
+
+
+def test_an_unavailable_base_is_an_error_and_not_a_new_article(tmp_path: Path) -> None:
+    commit_articles(tmp_path, tmp_path, "a1.md")
+
+    with pytest.raises(KbError, match=r"cannot compare knowledge/a1\.md with the batch base: \S"):
+        destination_rules._changed_since(tmp_path, "f" * 40, "knowledge/a1.md")
