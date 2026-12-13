@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
-from kb import corpus, curation, git, locators
+from kb import corpus, curation, git, locators, snapshot
 from kb.errors import KbError
 
 WHO = "curate"
@@ -100,21 +100,59 @@ def renumbered(root: Path, member: curation.Member) -> tuple[curation.Destinatio
 
 
 def require_changed(
-    root: Path, batch: curation.Batch, destinations: Sequence[curation.Destination]
+    root: Path,
+    batch: curation.Batch,
+    destinations: Sequence[curation.Destination],
+    remedy: str,
 ) -> None:
     """Refuse an incorporated outcome whose destination article the batch has not changed.
 
     An incorporated fact was written in this batch, so each destination article differs from
-    the batch's base commit. A fact the article already held is a duplicate instead.
+    the batch's base commit. A fact the article already held is a duplicate instead. A batch
+    from before base commits were recorded is not checked. remedy ends the error message.
     """
     if batch.base_commit is None:
         return
-    for relpath in sorted({item.locator.split("#", 1)[0] for item in destinations}):
+    for relpath in _articles(destinations):
         if not _changed_since(root, batch.base_commit, relpath):
-            raise KbError(
-                f"{WHO}: {relpath} is unchanged since the batch started; write the fact with "
-                "kb edit first, or settle it as a duplicate"
-            )
+            raise _unchanged_error(relpath, remedy)
+
+
+def require_published(root: Path, batch: curation.Batch, proposed: snapshot.GitFiles) -> None:
+    """Refuse a commit whose message would name a destination that its tree does not support.
+
+    proposed holds the files of the commit. Every destination article must be one of them, and
+    an incorporated article must differ there from the batch's base commit. The worktree cannot
+    answer this, because it also holds files that Git ignores.
+    """
+    for member in batch.members:
+        if member.status != "complete":
+            continue
+        for relpath in _articles(member.destinations):
+            if relpath not in proposed.files:
+                raise KbError(
+                    f"{WHO}: {relpath} is a destination of {member.filename}, but the commit "
+                    f"does not contain it; check whether Git ignores it, or "
+                    f"{amend_remedy(batch, member)}"
+                )
+            if member.disposition != "incorporated" or batch.base_commit is None:
+                continue
+            if _base_content(root, batch.base_commit, relpath) == proposed.files[relpath][1]:
+                raise _unchanged_error(relpath, amend_remedy(batch, member))
+
+
+def amend_remedy(batch: curation.Batch, member: curation.Member) -> str:
+    """The instruction that corrects a completed member's destinations."""
+    return f"correct it with: kb curate amend {batch.id} {member.filename} LOCATOR..."
+
+
+def _articles(destinations: Sequence[curation.Destination]) -> list[str]:
+    """The distinct article paths that destinations name, sorted."""
+    return sorted({item.locator.split("#", 1)[0] for item in destinations})
+
+
+def _unchanged_error(relpath: str, remedy: str) -> KbError:
+    return KbError(f"{WHO}: {relpath} is unchanged since the batch started; {remedy}")
 
 
 def _changed_since(root: Path, base: str, relpath: str) -> bool:
@@ -139,6 +177,17 @@ def _base_blob(root: Path, base: str, relpath: str) -> str | None:
         return None
     metadata, _, _name = listing.stdout.partition("\t")
     return metadata.split()[2]
+
+
+def _base_content(root: Path, base: str, relpath: str) -> bytes | None:
+    """The bytes of relpath in base, or None when base has no such path."""
+    blob = _base_blob(root, base, relpath)
+    if blob is None:
+        return None
+    content = git.run_bytes(root, "cat-file", "blob", blob)
+    if content.returncode != 0:
+        raise _comparison_error(relpath, content.stderr.decode("utf-8", errors="replace"))
+    return content.stdout
 
 
 def _comparison_error(relpath: str, detail: str) -> KbError:

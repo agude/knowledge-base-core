@@ -569,12 +569,21 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         git_directory,
         [change.path for change in changes],
         "publication",
-        lambda staged: publish.render_message(batch.id, batch, staged, snapshot.read_index(root)),
+        lambda staged: _publication_message(root, batch, staged),
     )
     if no_push:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
         return 0
     return _publish(root, commit, branch, new_commit=True)
+
+
+def _publication_message(
+    root: Path, batch: curation.Batch, staged: Sequence[publish.Change]
+) -> str:
+    """The commit message, after a check that the staged tree supports the outcomes it names."""
+    proposed = snapshot.read_index(root)
+    destination_rules.require_published(root, batch, proposed)
+    return publish.render_message(batch.id, batch, staged, proposed)
 
 
 def _require_completed_members(
@@ -604,13 +613,21 @@ def _require_completed_members(
                 member.disposition,
                 member.reason,
             )
+            if member.disposition == "incorporated":
+                destination_rules.require_changed(
+                    root,
+                    batch,
+                    destinations,
+                    "write the fact with kb edit, or "
+                    + destination_rules.amend_remedy(batch, member),
+                )
             if destinations == member.destinations:
                 continue
             renumbered = destination_rules.renumbered(root, member)
             if renumbered is None:
                 raise KbError(
-                    f"{WHO}: a destination heading changed for {member.filename}; correct it "
-                    f"with: kb curate amend {batch.id} {member.filename} LOCATOR..."
+                    f"{WHO}: a destination heading changed for {member.filename}; "
+                    + destination_rules.amend_remedy(batch, member)
                 )
             for old, new in zip(member.destinations, renumbered, strict=True):
                 if old.locator != new.locator:
@@ -1131,7 +1148,12 @@ def _complete(
     if original is None or not _matches_bytes(member, original):
         raise KbError(f"{WHO}: input is changed or missing")
     if disposition == "incorporated":
-        destination_rules.require_changed(root, batch, destinations)
+        destination_rules.require_changed(
+            root,
+            batch,
+            destinations,
+            "write the fact with kb edit first, or settle it as a duplicate",
+        )
     if _member_file_bytes(root, ARCHIVED, member.filename) is not None:
         raise KbError(f"{WHO}: archive already exists: {ARCHIVED}/{member.filename}")
     _refuse_inbound_pending_references(root, member.filename)
@@ -1298,6 +1320,13 @@ def _amend(
     destinations = destination_rules.requested(
         root, destination_words, cast(curation.Disposition, member.disposition), None
     )
+    if member.disposition == "incorporated":
+        destination_rules.require_changed(
+            root,
+            batch,
+            destinations,
+            "write the fact with kb edit first, or name an article that the batch changed",
+        )
     amended = dataclasses.replace(member, destinations=destinations)
     _replace_manifest(
         git_directory, _batch_path(root, batch.id), curation.replace_member(batch, amended)

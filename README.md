@@ -528,7 +528,9 @@ If completion stops after saving its archive intent, repeat the exact
 
 `amend RUN FILENAME LOCATOR...` replaces the destinations of a completed
 incorporated or duplicate member in the batch manifest and prints
-`Amended: FILENAME -> LOCATORS`. A committed batch cannot be amended.
+`Amended: FILENAME -> LOCATORS`. A committed batch cannot be amended. Amend
+applies the same rule as `complete`: every destination article of an
+incorporated member must differ from the batch's base commit.
 
 `defer` keeps an unchanged pending file for a later batch. `drop` records a
 reason when another writer removed or changed that file; it leaves the file as
@@ -563,7 +565,12 @@ renumbered a destination section and its recorded heading is still unique at
 that level in the article, finish updates the manifest and prints
 `Renumbered destination: FILENAME: OLD -> NEW | HEADING`. Any other changed
 destination refuses publication and names the `kb curate amend` command that
-corrects it. Missing or changed archives refuse publication without changing
+corrects it. Finish also checks every destination against the tree that it is
+about to commit. Each destination article must be in that tree, so a file that
+Git ignores refuses publication, and each incorporated article must differ there
+from the batch's base commit. Batches without a recorded base commit skip the
+comparison. The check proves that the article changed, not that it states the
+fact. Missing or changed archives refuse publication without changing
 files or staging. A retry after the publication commit already exists publishes that
 commit instead of creating another.
 

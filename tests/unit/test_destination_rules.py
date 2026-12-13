@@ -2,11 +2,12 @@
 
 import os
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from kb import destination_rules
+from kb import curation, destination_rules, snapshot
 from kb.errors import KbError
 
 GIT_ENV = {
@@ -62,3 +63,50 @@ def test_an_unavailable_base_is_an_error_and_not_a_new_article(tmp_path: Path) -
 
     with pytest.raises(KbError, match=r"cannot compare knowledge/a1\.md with the batch base: \S"):
         destination_rules._changed_since(tmp_path, "f" * 40, "knowledge/a1.md")
+
+
+def completed_batch(base: str | None, disposition: curation.Disposition) -> curation.Batch:
+    """A batch whose one member is complete with knowledge/a1.md as its destination."""
+    now = datetime(2026, 10, 26, tzinfo=UTC)
+    member = curation.finish_archive(
+        curation.begin_archive(
+            curation.make_member("one.md", b"Evidence.\n", 10),
+            disposition,
+            (curation.Destination("knowledge/a1.md#1", "Fact"),),
+            None,
+            "0" * 64,
+        )
+    )
+    return curation.make_batch(
+        "20261026T000000-00000000", now, 100, [member], synchronized=False, base_commit=base
+    )
+
+
+def test_publication_compares_the_proposed_tree_with_the_base(tmp_path: Path) -> None:
+    base = commit_articles(tmp_path, tmp_path, "a1.md")
+    unchanged = snapshot.read_index(tmp_path)
+    # The worktree edit is not staged, so the proposed commit does not hold it.
+    (tmp_path / "knowledge" / "a1.md").write_text("# Article\n\nNew fact.\n", encoding="utf-8")
+
+    with pytest.raises(KbError, match=r"a1\.md is unchanged since the batch started"):
+        destination_rules.require_published(
+            tmp_path, completed_batch(base, "incorporated"), unchanged
+        )
+    destination_rules.require_published(tmp_path, completed_batch(base, "duplicate"), unchanged)
+    destination_rules.require_published(tmp_path, completed_batch(None, "incorporated"), unchanged)
+
+    git(tmp_path, "add", "--all")
+    destination_rules.require_published(
+        tmp_path, completed_batch(base, "incorporated"), snapshot.read_index(tmp_path)
+    )
+
+
+@pytest.mark.parametrize("base_recorded", [True, False])
+def test_publication_needs_every_destination_in_the_proposed_tree(
+    tmp_path: Path, base_recorded: bool
+) -> None:
+    commit = commit_articles(tmp_path, tmp_path, "other.md")
+    batch = completed_batch(commit if base_recorded else None, "duplicate")
+
+    with pytest.raises(KbError, match=r"a1\.md is a destination of one\.md, but the commit"):
+        destination_rules.require_published(tmp_path, batch, snapshot.read_index(tmp_path))

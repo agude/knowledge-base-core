@@ -227,3 +227,103 @@ def test_amend_refuses_members_that_are_not_completed_with_destinations(git_kb: 
     assert pending.stderr == message
     assert ephemeral.stderr == message
     assert usage.stderr == "Usage: kb curate amend RUN FILENAME LOCATOR...\n"
+
+
+def _complete(kb: Kb, run: str, filename: str, disposition: str, *locators: str) -> None:
+    result = kb("curate", "complete", run, filename, "--disposition", disposition, *locators)
+    assert result.returncode == 0, result.stderr
+
+
+def _manifest_bytes(kb: Kb, run: str) -> bytes:
+    return (kb.content / "observations" / "batches" / f"{run}.json").read_bytes()
+
+
+def _head_and_index(kb: Kb) -> tuple[str, str]:
+    return (
+        run_git(kb.content, "rev-parse", "HEAD"),
+        run_git(kb.content, "ls-files", "--stage"),
+    )
+
+
+def test_finish_refuses_an_incorporation_whose_edit_was_lost(git_kb: Kb) -> None:
+    run = _batch(git_kb, "front.md")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/workflow.md#2")
+    _article(git_kb).write_text(ARTICLE, encoding="utf-8")
+    manifest = _manifest_bytes(git_kb, run)
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert refused.stderr == (
+        "curate: knowledge/workflow.md is unchanged since the batch started; write the fact "
+        f"with kb edit, or correct it with: kb curate amend {run} front.md LOCATOR...\n"
+    )
+    assert _head_and_index(git_kb) == before
+    assert _manifest_bytes(git_kb, run) == manifest
+
+    _article(git_kb).write_text(BATCH_ARTICLE, encoding="utf-8")
+    finished = git_kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    assert run_git(git_kb.content, "show", "HEAD:knowledge/workflow.md") == BATCH_ARTICLE
+
+
+def test_amend_refuses_an_unchanged_article_for_an_incorporated_member(git_kb: Kb) -> None:
+    run = _batch(git_kb, "front.md")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/workflow.md#2")
+    manifest = _manifest_bytes(git_kb, run)
+
+    for locators in (
+        ["knowledge/infra/nas.md"],
+        ["knowledge/infra/nas.md#top"],
+        ["knowledge/workflow.md#1", "knowledge/infra/nas.md"],
+    ):
+        refused = git_kb("curate", "amend", run, "front.md", *locators)
+        assert refused.returncode == 1
+        assert refused.stderr == (
+            "curate: knowledge/infra/nas.md is unchanged since the batch started; write the fact "
+            "with kb edit first, or name an article that the batch changed\n"
+        )
+        assert _manifest_bytes(git_kb, run) == manifest
+
+    amended = git_kb("curate", "amend", run, "front.md", "knowledge/workflow.md#1")
+    assert amended.returncode == 0, amended.stderr
+
+
+def test_finish_refuses_a_destination_that_git_ignores(git_kb: Kb) -> None:
+    exclude = git_kb.content / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("knowledge/ignored.md\n", encoding="utf-8")
+    run = _batch(git_kb, "front.md")
+    (git_kb.content / "knowledge" / "ignored.md").write_text(ARTICLE, encoding="utf-8")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/ignored.md")
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert "knowledge/ignored.md is a destination of front.md" in refused.stderr
+    assert f"kb curate amend {run} front.md LOCATOR..." in refused.stderr
+    assert _head_and_index(git_kb) == before
+
+    exclude.write_text("", encoding="utf-8")
+    finished = git_kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    assert run_git(git_kb.content, "show", "HEAD:knowledge/ignored.md") == ARTICLE
+
+
+def test_a_new_page_and_a_duplicate_of_unchanged_text_are_published(git_kb: Kb) -> None:
+    run = _batch(git_kb, "front.md", "known.md")
+    _article(git_kb).write_text(ARTICLE, encoding="utf-8")
+    (git_kb.content / "knowledge" / "new.md").write_text(ARTICLE, encoding="utf-8")
+    _complete(git_kb, run, "front.md", "incorporated", "knowledge/new.md")
+    _complete(git_kb, run, "known.md", "duplicate", "knowledge/workflow.md#2")
+
+    finished = git_kb("curate", "finish", run, "--no-push")
+
+    assert finished.returncode == 0, finished.stderr
+    message = run_git(git_kb.content, "log", "-1", "--format=%B")
+    assert "Articles changed:\n- knowledge/new.md (added)\n\n" in message
+    assert "known.md: duplicate -> knowledge/workflow.md#second\n" in message
