@@ -154,6 +154,18 @@ def require_changed(
             raise _unchanged_error(relpath, remedy)
 
 
+def require_incorporated(root: Path, batch: curation.Batch) -> None:
+    """Apply require_changed to every incorporated member, comparing each article once."""
+    changed: set[str] = set()
+    for member in batch.members:
+        if member.disposition != "incorporated":
+            continue
+        unchecked = [item for item in member.destinations if _article(item) not in changed]
+        remedy = f"write the fact with kb edit, or {amend_remedy(batch, member)}"
+        require_changed(root, batch, unchecked, remedy)
+        changed.update(_articles(unchecked))
+
+
 def require_present(batch: curation.Batch, paths: Collection[str]) -> None:
     """Refuse a destination article that is not among the paths of the proposed commit.
 

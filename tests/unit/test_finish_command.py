@@ -944,3 +944,55 @@ def test_a_failed_rollback_of_a_renumbered_manifest_is_reported(
     assert "commit rejected" in err
     expected = "index is locked" if failing == "unstage" else "cannot restore the publication files"
     assert expected in err
+
+
+def test_finish_validates_the_batch_and_compares_an_article_once_for_many_members(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = make_content(origin=False)
+    article = root / "knowledge/workflow.md"
+    real_validate = curation.validate_batch
+    fake = git_fakes.install(monkeypatch)
+    real_git = fake.real_run
+    validations = 0
+    comparisons = 0
+
+    def count_validation(batch: curation.Batch) -> None:
+        nonlocal validations
+        validations += 1
+        real_validate(batch)
+
+    def count_comparison(worktree: Path, *words: str) -> CompletedProcess[str]:
+        nonlocal comparisons
+        comparisons += "ls-tree" in words
+        return real_git(worktree, *words)
+
+    monkeypatch.setattr(curation, "validate_batch", count_validation)
+    fake.wrap(count_comparison)
+    counts: list[tuple[int, int]] = []
+    for size in (1, 5):
+        names = [f"batch-{size}-{number}.md" for number in range(size)]
+        for name in names:
+            _observe(root, name)
+        run = _start(capsys, *names)
+        article.write_text(ARTICLE + f"\nWritten for {size}.\n", encoding="utf-8")
+        for name in names:
+            code, _, err = _run(
+                capsys,
+                "complete",
+                run,
+                name,
+                "--disposition",
+                "incorporated",
+                "knowledge/workflow.md#1",
+            )
+            assert code == 0, err
+        validations = comparisons = 0
+        code, _, err = _run(capsys, "finish", run, "--no-push")
+        assert code == 0, err
+        counts.append((validations, comparisons))
+
+    assert counts[0][1] > 0
+    assert counts[0] == counts[1]

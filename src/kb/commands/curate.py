@@ -609,32 +609,29 @@ def _recheck_completed_members(root: Path, batch: curation.Batch) -> curation.Ba
     Returns the batch with each moved destination section under its current number. Nothing is
     written, so a later refusal leaves the manifest as it was.
     """
-    updated = batch
+    members: list[curation.Member] = []
     for member in batch.members:
-        if member.status != "complete":
-            continue
-        if _member_file_exists(root, PENDING, member.filename):
-            raise KbError(
-                f"{WHO}: completed member {member.filename} still has a pending copy; inspect manually"
-            )
-        if not _matches_snapshot(root, ARCHIVED, member, archive=True):
-            raise KbError(
-                f"{WHO}: completed archive {member.filename} is missing or changed; inspect manually"
-            )
-        if member.disposition in {"incorporated", "duplicate"}:
+        if member.status == "complete":
+            _recheck_archive(root, member)
             resolved = destination_rules.resolve_recorded(root, batch, member)
-            if member.disposition == "incorporated":
-                destination_rules.require_changed(
-                    root,
-                    batch,
-                    resolved,
-                    "write the fact with kb edit, or "
-                    + destination_rules.amend_remedy(batch, member),
-                )
-            updated = curation.replace_member(
-                updated, dataclasses.replace(member, destinations=resolved)
-            )
+            member = dataclasses.replace(member, destinations=resolved)
+        members.append(member)
+    # One replacement: each Batch validates all of its members.
+    updated = dataclasses.replace(batch, members=tuple(members))
+    destination_rules.require_incorporated(root, updated)
     return updated
+
+
+def _recheck_archive(root: Path, member: curation.Member) -> None:
+    """Refuse a completed member with a pending copy, or whose archive is missing or changed."""
+    if _member_file_exists(root, PENDING, member.filename):
+        raise KbError(
+            f"{WHO}: completed member {member.filename} still has a pending copy; inspect manually"
+        )
+    if not _matches_snapshot(root, ARCHIVED, member, archive=True):
+        raise KbError(
+            f"{WHO}: completed archive {member.filename} is missing or changed; inspect manually"
+        )
 
 
 def _renumbering(
