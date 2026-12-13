@@ -37,7 +37,7 @@ from kb.config import content_root
 from kb.content_paths import fixed_directory
 from kb.errors import KbError
 from kb.hosts import antigravity, claude, codex, goose
-from kb.platform import config_file, goose_sessions
+from kb.platform import config_file, transcript_roots
 from kb.remote import RemoteStatus as RemoteStatus
 from kb.transcript_observation import (
     ContentLine,
@@ -476,8 +476,8 @@ def scan_transcripts(
     cache = None if root is None else transcript_cache.Cache.load(root)
     candidates: list[harvest.Candidate] = []
     failures: list[Failure] = []
-    claude_root = _store_root(environ, "CLAUDE_CONFIG_DIR", ".claude") / "projects"
-    for project in sorted(claude_root.glob("*")):
+    roots = transcript_roots(environ, sys.platform, Path.home())
+    for project in sorted(roots.claude.glob("*")):
         if not project.is_dir():
             continue
         for path in sorted(project.glob("*.jsonl")):
@@ -494,23 +494,20 @@ def scan_transcripts(
                     session_directory.name,
                     cache=cache,
                 )
-    codex_root = _store_root(environ, "CODEX_HOME", ".codex") / "sessions"
-    for path in sorted(codex_root.rglob("rollout-*.jsonl")):
+    for path in sorted(roots.codex.rglob("rollout-*.jsonl")):
         _read_candidate(path, failures, candidates, "codex", cache=cache)
-    goose_root = goose_sessions(environ, sys.platform, Path.home())
     try:
-        snapshots = goose.read(goose_root)
+        snapshots = goose.read(roots.goose)
     except goose.DatabaseError as error:
         failures.append(Failure("goose", f"cannot read session database: {error}"))
     else:
         candidates.extend(harvest.Candidate(item.session, item.updated) for item in snapshots)
-    antigravity_root = _store_root(environ, "ANTIGRAVITY_APP_DATA_DIR", ".gemini/antigravity")
-    antigravity_meta, antigravity_error = antigravity.read_metadata(antigravity_root)
+    antigravity_meta, antigravity_error = antigravity.read_metadata(roots.antigravity)
     if antigravity_error is not None:
         failures.append(
             Failure("antigravity", f"cannot read conversation summaries: {antigravity_error}")
         )
-    for session_id, path in antigravity.transcript_paths(antigravity_root):
+    for session_id, path in antigravity.transcript_paths(roots.antigravity):
         metadata = antigravity_meta.get(session_id, antigravity.NO_METADATA)
         _read_candidate(
             path,
@@ -714,12 +711,6 @@ def _hydrated(
         )
         plans.append(harvest.HarvestPlan(full, plan.part, messages, plan.forked_from))
     return replace(selection, plans=tuple(plans)), tuple(failures)
-
-
-def _store_root(environ: Mapping[str, str], name: str, default: str) -> Path:
-    """The configured transcript root or its host-specific home-directory default."""
-    value = environ.get(name, "")
-    return Path(value).expanduser() if value else Path.home() / default
 
 
 def _session_label(path: Path) -> str:

@@ -37,7 +37,13 @@ from kb.commands import curate, sync
 from kb.commands.setup import existing_hook
 from kb.diagnosis import Check, State
 from kb.errors import KbError
-from kb.platform import config_file, goose_sessions, scheduler_commands
+from kb.platform import (
+    claude_home,
+    codex_home,
+    config_file,
+    scheduler_commands,
+    transcript_roots,
+)
 
 SPEC = Spec(
     usage="doctor",
@@ -294,20 +300,9 @@ def _session_gate(home: Path) -> bool:
 def _capture(context: Context, root: Path | None) -> Check:
     """Whether harvesting is enabled, the transcript roots are readable, and no transcript ages out."""
     harvest_since = config.read_harvest_since(context.configuration)
-    claude_store = _store(context.environ, "CLAUDE_CONFIG_DIR", context.home / ".claude")
-    codex_store = _store(context.environ, "CODEX_HOME", context.home / ".codex")
-    goose_store = goose_sessions(context.environ, context.platform, context.home)
-    antigravity_store = _store(
-        context.environ,
-        "ANTIGRAVITY_APP_DATA_DIR",
-        context.home / ".gemini" / "antigravity",
-    )
-    roots = (
-        claude_store / "projects",
-        codex_store / "sessions",
-        goose_store,
-        antigravity_store / "brain",
-    )
+    claude_store = claude_home(context.environ, context.home)
+    stores = transcript_roots(context.environ, context.platform, context.home)
+    roots = (stores.claude, stores.codex, stores.goose, stores.antigravity / "brain")
     unreadable = [
         str(path) for path in roots if path.exists() and not os.access(path, os.R_OK | os.X_OK)
     ]
@@ -357,10 +352,8 @@ def _instructions(context: Context, root: Path | None) -> Check:
         raise KbError("no content root, so the canonical block cannot be rendered")
     canonical = setup_rules.instruction_block(str(root))
     without_policy = setup_rules.instruction_block_without_policy()
-    claude_file = (
-        _store(context.environ, "CLAUDE_CONFIG_DIR", context.home / ".claude") / "CLAUDE.md"
-    )
-    codex_file = _store(context.environ, "CODEX_HOME", context.home / ".codex") / "AGENTS.md"
+    claude_file = claude_home(context.environ, context.home) / "CLAUDE.md"
+    codex_file = codex_home(context.environ, context.home) / "AGENTS.md"
     return diagnosis.instructions_check(
         {
             "claude": diagnosis.instruction_problem(
@@ -375,7 +368,7 @@ def _instructions(context: Context, root: Path | None) -> Check:
 
 def _skills(context: Context) -> Check:
     """Whether Claude Code and Codex have both packaged skills installed and unchanged."""
-    claude_store = _store(context.environ, "CLAUDE_CONFIG_DIR", context.home / ".claude")
+    claude_store = claude_home(context.environ, context.home)
     hosts = (
         ("Claude Code", claude_store / "skills"),
         ("Codex", context.home / ".agents" / "skills"),
@@ -400,8 +393,8 @@ def _skills(context: Context) -> Check:
 
 def _allow_rules(context: Context) -> Check:
     """Whether each host approves every working-agent command and no broader kb command."""
-    claude_store = _store(context.environ, "CLAUDE_CONFIG_DIR", context.home / ".claude")
-    codex_store = _store(context.environ, "CODEX_HOME", context.home / ".codex")
+    claude_store = claude_home(context.environ, context.home)
+    codex_store = codex_home(context.environ, context.home)
     return diagnosis.allow_rules_check(
         {
             "claude": diagnosis.claude_allow_problems(
@@ -457,12 +450,6 @@ def _read_text(path: Path) -> str | None:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return None
-
-
-def _store(environ: Mapping[str, str], name: str, default: Path) -> Path:
-    """A host store root: the directory named in the environment, or the default."""
-    value = environ.get(name, "")
-    return Path(value).expanduser() if value else default
 
 
 def _stdout(command: Sequence[str]) -> str:

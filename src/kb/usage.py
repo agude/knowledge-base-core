@@ -331,18 +331,14 @@ def _calls(stores: Mapping[str, Store]) -> list[KbCall]:
     return sorted(calls, key=lambda call: (call.timestamp is None, call.timestamp or UNKNOWN_EPOCH))
 
 
-def _store_root(environ: Mapping[str, str], name: str, default: str) -> Path:
-    value = environ.get(name, "")
-    return Path(value).expanduser() if value else Path.home() / default
-
-
 def _roots(values: Mapping[str, str], environ: Mapping[str, str]) -> dict[str, Path]:
     """The Claude, Codex, Goose, and Antigravity roots, from flags or the host environment."""
+    defaults = platform.transcript_roots(environ, sys.platform, Path.home())
     roots = {
-        "claude-code": _store_root(environ, "CLAUDE_CONFIG_DIR", ".claude") / "projects",
-        "codex": _store_root(environ, "CODEX_HOME", ".codex") / "sessions",
-        "goose": platform.goose_sessions(environ, sys.platform, Path.home()),
-        "antigravity": _store_root(environ, "ANTIGRAVITY_APP_DATA_DIR", ".gemini/antigravity"),
+        "claude-code": defaults.claude,
+        "codex": defaults.codex,
+        "goose": defaults.goose,
+        "antigravity": defaults.antigravity,
     }
     if "--claude-root" in values:
         roots["claude-code"] = Path(values["--claude-root"])

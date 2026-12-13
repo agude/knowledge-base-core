@@ -117,3 +117,33 @@ def test_macos_asks_launchd_about_the_launch_agent() -> None:
 
 def test_other_platforms_have_no_scheduler_query() -> None:
     assert platform.scheduler_commands("freebsd14") is None
+
+
+@pytest.mark.parametrize("name", [platform.LINUX, platform.MACOS, platform.WINDOWS])
+def test_transcript_roots_default_to_each_hosts_home_directory(name: str) -> None:
+    assert platform.transcript_roots({}, name, HOME) == platform.TranscriptRoots(
+        claude=HOME / ".claude" / "projects",
+        codex=HOME / ".codex" / "sessions",
+        goose=platform.goose_sessions({}, name, HOME),
+        antigravity=HOME / ".gemini" / "antigravity",
+    )
+
+
+def test_each_transcript_root_follows_its_own_environment_variable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    environ = {
+        "CLAUDE_CONFIG_DIR": "/claude",
+        "CODEX_HOME": "~/codex",
+        "GOOSE_PATH_ROOT": "/goose",
+        "ANTIGRAVITY_APP_DATA_DIR": "/antigravity",
+    }
+
+    assert platform.transcript_roots(environ, "linux", HOME) == platform.TranscriptRoots(
+        claude=Path("/claude/projects"),
+        codex=tmp_path / "codex" / "sessions",
+        goose=Path("/goose/data/sessions"),
+        antigravity=Path("/antigravity"),
+    )
