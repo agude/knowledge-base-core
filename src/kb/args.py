@@ -83,17 +83,32 @@ def parse(spec: Spec, args: Sequence[str]) -> Parsed:
     return parsed
 
 
+def ascii_int(value: str) -> int | None:
+    """The integer that ASCII digits spell, or None for any other text.
+
+    Python refuses to convert a number with more digits than its limit, so that is None too.
+    """
+    if not value.isascii() or not value.isdigit():
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def positive_int(value: str, option: str) -> int:
     """The value as an integer greater than zero, or KbError."""
-    if value.isascii() and value.isdigit() and int(value) > 0:
-        return int(value)
+    number = ascii_int(value)
+    if number is not None and number > 0:
+        return number
     raise KbError(f"Option {option} must be a positive integer")
 
 
 def choice_int(value: str, option: str, choices: Collection[int]) -> int:
     """The value as one of choices, or KbError listing them."""
-    if value.isascii() and value.isdigit() and int(value) in choices:
-        return int(value)
+    number = ascii_int(value)
+    if number is not None and number in choices:
+        return number
     ordered = [str(choice) for choice in sorted(choices)]
     if len(ordered) == 2:
         listing = " or ".join(ordered)

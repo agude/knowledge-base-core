@@ -13,7 +13,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
 
-from kb import git
+from kb import args, git
 from kb.errors import KbError
 from kb.platform import WINDOWS
 
@@ -108,9 +108,10 @@ def parse_wait(value: str | None) -> int:
     """KB_LOCK_WAIT in seconds: the default when unset or empty, else a non-negative integer."""
     if not value:
         return DEFAULT_WAIT
-    if value.isascii() and value.isdigit():
-        return int(value)
-    raise InvalidWait(value)
+    seconds = args.ascii_int(value)
+    if seconds is None:
+        raise InvalidWait(value)
+    return seconds
 
 
 def git_dir(content: Path, command: str) -> Path:

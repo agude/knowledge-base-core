@@ -167,9 +167,9 @@ def _start_command(words: Sequence[str]) -> int:
     raw_budget = parsed.values.get("--max-bytes")
     if raw_budget is None:
         raise START_SPEC.usage_error()
-    if not raw_budget.isascii() or not raw_budget.isdigit():
+    max_bytes = args.ascii_int(raw_budget)
+    if max_bytes is None:
         raise KbError(f"{WHO}: --max-bytes must be a nonnegative ASCII decimal integer")
-    max_bytes = int(raw_budget)
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:

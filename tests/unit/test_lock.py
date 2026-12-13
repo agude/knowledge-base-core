@@ -104,7 +104,9 @@ def test_wait_is_a_non_negative_integer() -> None:
     assert lock.parse_wait("12") == 12
 
 
-@pytest.mark.parametrize("value", ["1.5", "-1", "x", " 3", "+3", "٣"])
+@pytest.mark.parametrize(
+    "value", ["1.5", "-1", "x", " 3", "+3", "٣", pytest.param("9" * 5000, id="oversized")]
+)
 def test_any_other_wait_is_refused(value: str) -> None:
     with pytest.raises(InvalidWait):
         lock.parse_wait(value)

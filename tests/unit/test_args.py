@@ -80,14 +80,17 @@ def test_positive_int_accepts_digits_above_zero(text: str, value: int) -> None:
     assert args.positive_int(text, "--limit") == value
 
 
-@pytest.mark.parametrize("text", ["0", "-1", "+3", "x", "", "٣"])
+@pytest.mark.parametrize(
+    "text", ["0", "-1", "+3", "x", "", "٣", pytest.param("9" * 5000, id="oversized")]
+)
 def test_positive_int_rejects_everything_else(text: str) -> None:
     with pytest.raises(KbError, match=r"^Option --limit must be a positive integer$"):
         args.positive_int(text, "--limit")
 
 
-def test_choice_int_accepts_a_listed_value() -> None:
-    assert args.choice_int("2", "--depth", (1, 2, 3)) == 2
+@pytest.mark.parametrize("text", ["2", "02"])
+def test_choice_int_accepts_a_listed_value(text: str) -> None:
+    assert args.choice_int(text, "--depth", (1, 2, 3)) == 2
 
 
 def test_choice_int_lists_three_choices() -> None:
@@ -100,6 +103,7 @@ def test_choice_int_lists_two_choices() -> None:
         args.choice_int("x", "--flag", (1, 2))
 
 
-def test_choice_int_rejects_non_ascii_digits() -> None:
-    with pytest.raises(KbError):
-        args.choice_int("٢", "--depth", (1, 2, 3))
+@pytest.mark.parametrize("text", ["٢", "+2", "-2", pytest.param("9" * 5000, id="oversized")])
+def test_choice_int_rejects_signs_non_ascii_digits_and_oversized_numbers(text: str) -> None:
+    with pytest.raises(KbError, match=r"^Option --depth must be 1, 2, or 3$"):
+        args.choice_int(text, "--depth", (1, 2, 3))

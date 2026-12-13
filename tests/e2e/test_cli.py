@@ -3,6 +3,8 @@
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from .harness import Kb
 
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
@@ -45,3 +47,23 @@ def test_unknown_option_before_the_command_is_a_usage_error(kb: Kb) -> None:
     result = kb("--bogus")
     assert result.returncode == 1
     assert result.stderr == "Unknown option: --bogus\n"
+
+
+@pytest.mark.parametrize(
+    ("words", "error"),
+    [
+        (("recall", "nas", "--limit"), "Option --limit must be a positive integer"),
+        (("map", "--depth"), "Option --depth must be 1, 2, or 3"),
+        (
+            ("curate", "start", "--no-sync", "--max-bytes"),
+            "curate: --max-bytes must be a nonnegative ASCII decimal integer",
+        ),
+    ],
+    ids=["limit", "depth", "max-bytes"],
+)
+def test_a_number_with_too_many_digits_is_an_option_error(
+    kb: Kb, words: tuple[str, ...], error: str
+) -> None:
+    result = kb(*words, "9" * 5000)
+
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", f"{error}\n")
