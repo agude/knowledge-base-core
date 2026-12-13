@@ -110,13 +110,10 @@ def _find_heading(
     document: model.Document, destination: curation.Destination
 ) -> curation.Destination | None:
     """The destination under its current number, or None when its heading is not found once."""
+    if _names_heading(document, destination):
+        return destination
     fragment = locators.parse_locator(destination.locator).fragment
-    if fragment is None:
-        return destination
-    selection = locators.select(document, fragment)
-    if selection is not None and selection.heading == destination.heading:
-        return destination
-    if locators.NUMBERED.fullmatch(fragment) is None:
+    if fragment is None or locators.NUMBERED.fullmatch(fragment) is None:
         return None
     level = 3 if "." in fragment else 2
     matches = [
@@ -127,6 +124,15 @@ def _find_heading(
     if len(matches) != 1:
         return None
     return curation.Destination(f"{document.path}#{matches[0].key}", destination.heading)
+
+
+def _names_heading(document: model.Document, destination: curation.Destination) -> bool:
+    """Whether the locator selects the recorded heading. A whole article has no heading."""
+    fragment = locators.parse_locator(destination.locator).fragment
+    if fragment is None:
+        return True
+    selection = locators.select(document, fragment)
+    return selection is not None and selection.heading == destination.heading
 
 
 def require_changed(
@@ -166,18 +172,32 @@ def require_present(batch: curation.Batch, paths: Collection[str]) -> None:
 def require_published(root: Path, batch: curation.Batch, proposed: snapshot.GitFiles) -> None:
     """Refuse a commit whose message would name a destination that its tree does not support.
 
-    proposed holds the files of the commit. Every destination article must be one of them, and
-    an incorporated article must differ there from the batch's base commit.
+    proposed holds the files of the commit, which Git filters can make differ from the worktree.
+    Every destination article must be one of them and hold the recorded heading, and an
+    incorporated article must differ there from the batch's base commit.
     """
     require_present(batch, proposed.files)
-    if batch.base_commit is None:
-        return
+    documents: dict[str, model.Document] = {}
+    changed: set[str] = set()
     for member in batch.members:
-        if member.disposition != "incorporated":
-            continue
-        for relpath in _articles(member.destinations):
-            if _base_content(root, batch.base_commit, relpath) == proposed.files[relpath][1]:
+        for destination in member.destinations:
+            relpath = _article(destination)
+            content = proposed.files[relpath][1]
+            if relpath not in documents:
+                documents[relpath] = model.parse(relpath, corpus.decode_text(content))
+            if not _names_heading(documents[relpath], destination):
+                raise KbError(
+                    f"{WHO}: the commit would not hold {destination.locator} under the heading "
+                    f'"{destination.heading}"; check the Git filters for {relpath}, or '
+                    f"{amend_remedy(batch, member)}"
+                )
+            if member.disposition != "incorporated" or relpath in changed:
+                continue
+            if batch.base_commit is None:
+                continue
+            if _base_content(root, batch.base_commit, relpath) == content:
                 raise _unchanged_error(relpath, amend_remedy(batch, member))
+            changed.add(relpath)
 
 
 def amend_remedy(batch: curation.Batch, member: curation.Member) -> str:
@@ -187,7 +207,11 @@ def amend_remedy(batch: curation.Batch, member: curation.Member) -> str:
 
 def _articles(destinations: Sequence[curation.Destination]) -> list[str]:
     """The distinct article paths that destinations name, sorted."""
-    return sorted({item.locator.split("#", 1)[0] for item in destinations})
+    return sorted({_article(item) for item in destinations})
+
+
+def _article(destination: curation.Destination) -> str:
+    return locators.parse_locator(destination.locator).path
 
 
 def _unchanged_error(relpath: str, remedy: str) -> KbError:
@@ -195,16 +219,18 @@ def _unchanged_error(relpath: str, remedy: str) -> KbError:
 
 
 def _changed_since(root: Path, base: str, relpath: str) -> bool:
-    """Whether the worktree copy of relpath differs from base, or base lacks it.
+    """Whether Git would store other bytes for relpath than base holds, or base lacks it.
 
-    Raises KbError when Git cannot answer, as when base is unavailable.
+    The worktree file is hashed through Git's filters, so a new file mode or line ending alone
+    is not a change. Raises KbError when Git cannot answer, as when base is unavailable.
     """
-    if _base_blob(root, base, relpath) is None:
+    blob = _base_blob(root, base, relpath)
+    if blob is None:
         return True
-    result = git.run(root, "--literal-pathspecs", "diff", "--quiet", base, "--", relpath)
-    if result.returncode not in (0, 1):
-        raise _comparison_error(relpath, result.stderr)
-    return result.returncode == 1
+    hashed = git.run(root, "hash-object", "--", relpath)
+    if hashed.returncode != 0:
+        raise _comparison_error(relpath, hashed.stderr)
+    return hashed.stdout.strip() != blob
 
 
 def _base_blob(root: Path, base: str, relpath: str) -> str | None:

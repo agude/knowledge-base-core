@@ -2,6 +2,8 @@
 
 import json
 import re
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -445,3 +447,36 @@ def test_a_refused_finish_leaves_a_moved_destination_as_recorded(git_kb: Kb, blo
         {"locator": "knowledge/workflow.md#3", "heading": "Second"}
     ]
     assert run_git(git_kb.content, "rev-list", "--count", f"{before[0].strip()}..HEAD") == "1\n"
+
+
+def _rename_second_when_staged(kb: Kb) -> None:
+    """Install a clean filter that commits the heading Second as Other."""
+    script = "import sys; sys.stdout.write(sys.stdin.read().replace('## Second', '## Other'))"
+    command = shlex.join([Path(sys.executable).as_posix(), "-c", script])
+    run_git(kb.content, "config", "filter.rename.clean", command)
+    attributes = kb.content / ".git" / "info" / "attributes"
+    attributes.parent.mkdir(exist_ok=True)
+    attributes.write_text("knowledge/workflow.md filter=rename\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("disposition", ["incorporated", "duplicate"])
+def test_finish_refuses_a_heading_that_the_staged_article_lacks(
+    git_kb: Kb, disposition: str
+) -> None:
+    run = _batch(git_kb, "front.md")
+    _complete(git_kb, run, "front.md", disposition, "knowledge/workflow.md#2")
+    _rename_second_when_staged(git_kb)
+    manifest = _manifest_bytes(git_kb, run)
+    before = _head_and_index(git_kb)
+
+    refused = git_kb("curate", "finish", run, "--no-push")
+
+    assert refused.returncode == 1
+    assert 'would not hold knowledge/workflow.md#2 under the heading "Second"' in refused.stderr
+    assert f"kb curate amend {run} front.md LOCATOR..." in refused.stderr
+    assert _manifest_bytes(git_kb, run) == manifest
+    assert _head_and_index(git_kb) == before
+
+    run_git(git_kb.content, "config", "--unset", "filter.rename.clean")
+    finished = git_kb("curate", "finish", run, "--no-push")
+    assert finished.returncode == 0, finished.stderr

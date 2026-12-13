@@ -875,7 +875,7 @@ def test_an_uncertain_curate_commit_reports_the_exact_recovery_text(
     )
 
 
-@pytest.mark.parametrize("failing", ["ls-tree", "diff"])
+@pytest.mark.parametrize("failing", ["ls-tree", "hash-object"])
 def test_complete_writes_nothing_when_git_cannot_compare_with_the_base(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],

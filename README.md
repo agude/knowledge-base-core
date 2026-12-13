@@ -568,9 +568,10 @@ manifest. It does this only after every check passes, so a refusal leaves the
 manifest unchanged. Any other changed
 destination refuses publication and names the `kb curate amend` command that
 corrects it. Finish also checks every destination against the tree that it is
-about to commit. Each destination article must be in that tree, so a file that
-Git ignores refuses publication, and each incorporated article must differ there
-from the batch's base commit. Batches without a recorded base commit skip the
+about to commit. Each destination article must be in that tree and hold the
+recorded heading, so a file that Git ignores refuses publication, and so does a
+Git filter that rewrites the heading. Each incorporated article must differ
+there from the batch's base commit; a new file mode alone is not a change. Batches without a recorded base commit skip the
 comparison. The check proves that the article changed, not that it states the
 fact. Missing or changed archives refuse publication without changing
 files or staging. A retry after the publication commit already exists publishes that

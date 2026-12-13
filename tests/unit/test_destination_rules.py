@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -58,6 +59,15 @@ def test_only_the_named_article_counts_as_changed(tmp_path: Path, nested: bool) 
     assert changed == {"a1.md": True, "a[1].md": False, "new.md": True}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no executable bit")
+def test_a_new_file_mode_is_not_a_changed_article(tmp_path: Path) -> None:
+    base = commit_articles(tmp_path, tmp_path, "a1.md")
+    (tmp_path / "knowledge" / "a1.md").chmod(0o755)
+    assert "M knowledge/a1.md" in git(tmp_path, "status", "--porcelain")
+
+    assert not destination_rules._changed_since(tmp_path, base, "knowledge/a1.md")
+
+
 def test_an_unavailable_base_is_an_error_and_not_a_new_article(tmp_path: Path) -> None:
     commit_articles(tmp_path, tmp_path, "a1.md")
 
@@ -72,7 +82,7 @@ def completed_batch(base: str | None, disposition: curation.Disposition) -> cura
         curation.begin_archive(
             curation.make_member("one.md", b"Evidence.\n", 10),
             disposition,
-            (curation.Destination("knowledge/a1.md#1", "Fact"),),
+            (curation.Destination("knowledge/a1.md#top", "Article"),),
             None,
             "0" * 64,
         )
