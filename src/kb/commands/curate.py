@@ -121,15 +121,12 @@ SPEC = Spec(
 
 
 @dataclass(frozen=True)
-class LateChange:
-    """A change to one file of a commit, made only once the staged set is validated.
-
-    undo restores the file when no commit results.
-    """
+class Rewrite:
+    """New content for one file of a commit, which is put back when no commit results."""
 
     path: str
-    apply: Callable[[], None]
-    undo: Callable[[], None]
+    original: bytes
+    replacement: bytes
 
 
 @dataclass(frozen=True)
@@ -585,7 +582,7 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         [change.path for change in changes],
         "publication",
         lambda staged: _publication_message(root, batch, staged),
-        _renumbering(root, git_directory, recorded, batch),
+        _renumbering(root, recorded, batch),
     )
     _report_renumbering(recorded, batch)
     if no_push:
@@ -634,18 +631,15 @@ def _recheck_archive(root: Path, member: curation.Member) -> None:
         )
 
 
-def _renumbering(
-    root: Path, git_directory: Path, recorded: curation.Batch, current: curation.Batch
-) -> LateChange | None:
+def _renumbering(root: Path, recorded: curation.Batch, current: curation.Batch) -> Rewrite | None:
     """The manifest update for moved destinations, or None when none moved."""
     if current == recorded:
         return None
-    manifest = _batch_path(root, current.id)
-    original = manifest.read_bytes()
-    return LateChange(
-        path=f"{BATCHES}/{current.id}.json",
-        apply=lambda: _replace_manifest(git_directory, manifest, current),
-        undo=lambda: _replace_manifest_bytes(git_directory, manifest, original),
+    original = _batch_path(root, current.id).read_bytes()
+    if curation.load_batch(original.decode("utf-8")) != recorded:
+        raise KbError(f"{WHO}: the manifest of batch {current.id} changed while finish ran")
+    return Rewrite(
+        f"{BATCHES}/{current.id}.json", original, curation.render_batch(current).encode("utf-8")
     )
 
 
@@ -773,15 +767,15 @@ def commit_set(
     paths: Sequence[str],
     name: str,
     render: Callable[[Sequence[publish.Change]], str],
-    late_change: LateChange | None = None,
+    rewrite: Rewrite | None = None,
 ) -> str:
     """Stage exactly these paths, commit them, and reconcile every failure before success.
 
     name labels the set in errors, such as "publication". render builds the message from the
     staged changes, where Git detects renames that the worktree status reports as a deletion
-    and an addition. render can refuse the staged set by raising KbError. late_change is applied
-    and staged after render, and it is undone when no commit results. Its path must be in the
-    set. Returns the new HEAD.
+    and an addition. render can refuse the staged set by raising KbError. rewrite
+    replaces one file of the set before staging, so render sees the complete staged set. The file
+    is put back when no commit results. Returns the new HEAD.
     """
     unstage_failed = f"{WHO}: cannot unstage the {name} set; inspect Git status"
     previous_head = head_commit(root)
@@ -790,7 +784,13 @@ def commit_set(
     expected_tree = ""
     subject = ""
     reported: str | None = None
+    rewritten = False
     try:
+        if rewrite is not None:
+            if (root / rewrite.path).read_bytes() != rewrite.original:
+                raise KbError(f"{WHO}: {rewrite.path} changed while this command ran")
+            rewritten = True
+            _replace_manifest_bytes(git_directory, root / rewrite.path, rewrite.replacement)
         _stage(root, git_directory, paths, name)
         names = _git_output(
             root,
@@ -835,9 +835,6 @@ def commit_set(
         subject = message.splitlines()[0]
         _scan_message(git_directory, message)
         text = _write_scratch_file(git_directory, message.encode("utf-8"))
-        if late_change is not None:
-            late_change.apply()
-            _stage(root, git_directory, [late_change.path], name)
         expected_tree = _git_output(
             root, "write-tree", message=f"cannot snapshot the staged {name} set"
         ).strip()
@@ -886,9 +883,9 @@ def commit_set(
             raise KbError(
                 f"{unstage_failed}: {unstage_error}; original failure: {error}"
             ) from error
-        if late_change is not None:
+        if rewrite is not None and rewritten:
             try:
-                late_change.undo()
+                _undo_rewrite(root, git_directory, rewrite)
             except (OSError, KbError) as undo_error:
                 raise KbError(
                     f"{WHO}: cannot restore the {name} files: {undo_error}; "
@@ -898,6 +895,18 @@ def commit_set(
     finally:
         if text is not None:
             text.unlink(missing_ok=True)
+
+
+def _undo_rewrite(root: Path, git_directory: Path, rewrite: Rewrite) -> None:
+    """Put the original content back, unless another writer changed the file since."""
+    target = root / rewrite.path
+    content = target.read_bytes()
+    if content == rewrite.replacement:
+        _replace_manifest_bytes(git_directory, target, rewrite.original)
+    elif content != rewrite.original:
+        sys.stderr.write(
+            f"{WHO}: warning: {rewrite.path} changed while this command ran; left as it is\n"
+        )
 
 
 def _stage(root: Path, git_directory: Path, paths: Sequence[str], name: str) -> None:

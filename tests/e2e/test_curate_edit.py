@@ -456,7 +456,7 @@ def test_a_refused_finish_leaves_a_moved_destination_as_recorded(git_kb: Kb, blo
     _article(git_kb).write_text(moved, encoding="utf-8")
     exclude.write_text("", encoding="utf-8")
     if blocker == "filtered-heading":
-        run_git(git_kb.content, "config", "--unset", "filter.rename.clean")
+        run_git(git_kb.content, "config", "--unset", "filter.replace.clean")
     elif blocker == "content-hook":
         hook.unlink()
     finished = git_kb("curate", "finish", run, "--no-push")
@@ -469,14 +469,18 @@ def test_a_refused_finish_leaves_a_moved_destination_as_recorded(git_kb: Kb, blo
     assert run_git(git_kb.content, "rev-list", "--count", f"{before[0].strip()}..HEAD") == "1\n"
 
 
-def _rename_second_when_staged(kb: Kb) -> None:
-    """Install a clean filter that commits the heading Second as Other."""
-    script = "import sys; sys.stdout.write(sys.stdin.read().replace('## Second', '## Other'))"
+def _replace_when_staged(kb: Kb, path: str, old: str, new: str) -> None:
+    """Install a clean filter that commits path with old replaced by new."""
+    script = f"import sys; sys.stdout.write(sys.stdin.read().replace({old!r}, {new!r}))"
     command = shlex.join([Path(sys.executable).as_posix(), "-c", script])
-    run_git(kb.content, "config", "filter.rename.clean", command)
+    run_git(kb.content, "config", "filter.replace.clean", command)
     attributes = kb.content / ".git" / "info" / "attributes"
     attributes.parent.mkdir(exist_ok=True)
-    attributes.write_text("knowledge/workflow.md filter=rename\n", encoding="utf-8")
+    attributes.write_text(f"{path} filter=replace\n", encoding="utf-8")
+
+
+def _rename_second_when_staged(kb: Kb) -> None:
+    _replace_when_staged(kb, "knowledge/workflow.md", "## Second", "## Other")
 
 
 @pytest.mark.parametrize("disposition", ["incorporated", "duplicate"])
@@ -497,7 +501,7 @@ def test_finish_refuses_a_heading_that_the_staged_article_lacks(
     assert _manifest_bytes(git_kb, run) == manifest
     assert _head_and_index(git_kb) == before
 
-    run_git(git_kb.content, "config", "--unset", "filter.rename.clean")
+    run_git(git_kb.content, "config", "--unset", "filter.replace.clean")
     finished = git_kb("curate", "finish", run, "--no-push")
     assert finished.returncode == 0, finished.stderr
 

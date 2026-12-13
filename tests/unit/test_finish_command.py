@@ -16,7 +16,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from kb import commit, curation, lock, remote, secrets
+from kb import commit, curation, destination_rules, lock, remote, secrets
 from kb.commands import curate
 from kb.errors import KbError
 
@@ -996,3 +996,46 @@ def test_finish_validates_the_batch_and_compares_an_article_once_for_many_member
 
     assert counts[0][1] > 0
     assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize("when", ["before-the-rewrite", "after-the-rewrite"])
+def test_rollback_keeps_a_manifest_that_another_writer_changed(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    run = _start(capsys, "one.md")
+    article = root / "knowledge/workflow.md"
+    article.write_text(ARTICLE + "\nWritten in the batch.\n", encoding="utf-8")
+    locator = "knowledge/workflow.md#1"
+    words = ("complete", run, "one.md", "--disposition", "incorporated", locator)
+    code, _, err = _run(capsys, *words)
+    assert code == 0, err
+    moved = ARTICLE.replace("## 1. Fact", "## Zeroth\n\nText.\n\n## 1. Fact")
+    article.write_text(moved, encoding="utf-8")
+    manifest = root / "observations/batches" / f"{run}.json"
+    edited = manifest.read_bytes() + b"\n"
+    module, name = (
+        (curate, "head_commit")
+        if when == "before-the-rewrite"
+        else (destination_rules, "require_published")
+    )
+    original = getattr(module, name)
+
+    def edit_the_manifest(*arguments: object) -> object:
+        manifest.write_bytes(edited)
+        if when == "after-the-rewrite":
+            raise KbError("injected refusal")
+        return original(*arguments)
+
+    monkeypatch.setattr(module, name, edit_the_manifest)
+
+    code, _, err = _run(capsys, "finish", run, "--no-push")
+
+    assert code == 1
+    assert f"{run}.json changed while this command ran" in err
+    assert manifest.read_bytes() == edited
+    assert git(root, "diff", "--cached", "--name-only") == ""
