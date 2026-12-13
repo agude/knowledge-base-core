@@ -804,6 +804,10 @@ from `$ANTIGRAVITY_APP_DATA_DIR/brain/<conversation-id>/.system_generated/logs/t
 links read from `conversation_summaries.db` (opened read only) and
 `.system_generated/subagents/*.json`.
 
+Reading either database leaves its directory unchanged. When a crash left a
+write-ahead log without its index, kb reads a temporary private copy of the
+database and the log.
+
 Harvest keeps user text, assistant text, and shell commands. It drops tool
 output, reasoning, injected context, user `<system-reminder>` spans, Goose
 messages and text blocks that Goose does not show the user, and Antigravity

@@ -10,12 +10,12 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from kb.hosts.sqlite_reader import read_transaction
 from kb.shellcalls import Invocation, invocations, sole_invocation
 from kb.transcripts import (
     App,
@@ -127,14 +127,7 @@ def _read_summaries_db(database: Path) -> tuple[dict[str, Metadata], str | None]
         return {}, "this Python has no sqlite3 module"
     metadata: dict[str, Metadata] = {}
     try:
-        # When Antigravity is closed there is no -wal sidecar; immutable=1 prevents SQLite from
-        # creating -wal/-shm files during read-only scans and lets read-only directories work.
-        # When -wal exists (Antigravity is running), mode=ro reads live WAL frames too.
-        has_wal = Path(f"{database}-wal").exists()
-        query = "mode=ro" if has_wal else "mode=ro&immutable=1"
-        uri = f"{database.resolve().as_uri()}?{query}"
-        with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as connection:
-            connection.execute("BEGIN")
+        with read_transaction(database) as connection:
             for row in connection.execute(SUMMARIES_QUERY):
                 conversation_id, workspace_uris, parent_id = row
                 if not isinstance(conversation_id, str) or not conversation_id:
