@@ -4,6 +4,8 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 from kb.hosts import claude
 
 SESSION = "s1"
@@ -166,3 +168,28 @@ def test_a_powershell_kb_call_is_read_like_a_bash_call() -> None:
 def test_a_tool_that_is_not_a_shell_records_no_kb_call() -> None:
     text = lines(bash_use("t1", "kb recall alpha", tool="Read"), result("t1", "output"))
     assert claude.kb_calls(text, SESSION) == ()
+
+
+@pytest.mark.parametrize("name", [["Bash"], {"tool": "Bash"}])
+def test_a_tool_name_that_is_not_a_string_is_skipped_alone(name: object) -> None:
+    malformed = {"type": "tool_use", "id": "t1", "name": name, "input": {"command": "kb map"}}
+    mixed = bash_use("t2", "kb recall alpha")
+    message = mixed["message"]
+    assert isinstance(message, dict)
+    message["content"].insert(0, malformed)
+    text = lines(
+        mixed, result("t2", "alpha output"), bash_use("t3", "kb recall beta"), result("t3", "beta")
+    )
+
+    session = claude.parse(text, SESSION)
+    calls = claude.kb_calls(text, SESSION)
+
+    assert [message.commands for message in session.messages] == [
+        ("kb recall alpha",),
+        ("kb recall beta",),
+    ]
+    assert session.malformed_lines == 0
+    assert [(call.arguments, call.output) for call in calls] == [
+        (("alpha",), "alpha output"),
+        (("beta",), "beta"),
+    ]

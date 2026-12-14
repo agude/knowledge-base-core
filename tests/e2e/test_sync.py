@@ -75,6 +75,19 @@ def install_goose(kb: Kb) -> Path:
     return database
 
 
+def install_antigravity(kb: Kb) -> Path:
+    """Copy Antigravity fixture transcripts and build conversation_summaries.db in the store."""
+    root = kb.antigravity_app_data_dir
+    shutil.copytree(FIXTURE_TRANSCRIPTS / "antigravity" / "brain", root / "brain")
+    for log in (root / "brain").glob("*/.system_generated/logs/transcript_full.jsonl"):
+        set_mtime(log, "2026-10-25T09:04:00Z")
+    database = root / "conversation_summaries.db"
+    script = (FIXTURE_TRANSCRIPTS / "antigravity" / "summaries.sql").read_text(encoding="utf-8")
+    with closing(sqlite3.connect(database)) as connection:
+        connection.executescript(script)
+    return root
+
+
 def set_mtime(path: Path, timestamp: str) -> None:
     """Set a fixture's mtime to a fixed UTC instant for readiness checks."""
     value = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
@@ -415,6 +428,42 @@ def test_goose_main_and_subagent_sessions_are_harvested_once_from_the_database(
     assert field(agent, "parent_session") == "20261025_1"
     assert field(agent, "triage") == "delegated"
     assert "The subagent fixture is done." in agent
+    again = remote_git_kb("sync")
+    assert again.returncode == 0, again.stderr
+    assert "Harvested: 0 session transcript(s)" in again.stdout
+
+
+def test_antigravity_main_and_subagent_sessions_are_harvested_once(remote_git_kb: Kb) -> None:
+    install_antigravity(remote_git_kb)
+    config(remote_git_kb)
+
+    result = remote_git_kb("sync")
+
+    assert result.returncode == 0, result.stderr
+    assert "Harvested: 2 session transcript(s) (1 archived by triage)\n" in result.stdout
+    main = observation_text(observation_for(remote_git_kb, "ag-main-1"))
+    agent = observation_text(observation_for(remote_git_kb, "ag-sub-1", directory="archived"))
+    assert field(main, "app") == "antigravity"
+    assert field(main, "project") == "/fixture/antigravity-project"
+    assert field(main, "first_message") == "ag-main-1-step-0"
+    assert field(main, "last_message") == "ag-main-1-step-5"
+    assert "Summarize this Antigravity fixture." in main
+    assert "echo antigravity-fixture-command" in main
+    assert "The Antigravity main session is done." in main
+    for dropped in (
+        "<USER_REQUEST>",
+        "<ADDITIONAL_METADATA>",
+        "Drop this settings change notice.",
+        "Private reasoning must not be retained.",
+        "Fixture tool output must not be retained.",
+        "File output must not be retained.",
+        "<SYSTEM_MESSAGE>",
+        "Canceled planner response must not be retained.",
+    ):
+        assert dropped not in main
+    assert field(agent, "parent_session") == "ag-main-1"
+    assert field(agent, "triage") == "delegated"
+    assert "The Antigravity subagent fixture is done." in agent
     again = remote_git_kb("sync")
     assert again.returncode == 0, again.stderr
     assert "Harvested: 0 session transcript(s)" in again.stdout

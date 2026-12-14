@@ -42,7 +42,7 @@ def test_duplicate_archive_records_batch_without_outcome_scalars() -> None:
         "duplicate",
         HASH,
         RUN,
-        [curation.Destination("knowledge/network.md", None)],
+        [curation.Destination("knowledge/network.md#1", "Network")],
     )
 
     assert "\ndisposition:" not in rendered

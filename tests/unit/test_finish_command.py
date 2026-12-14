@@ -16,7 +16,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from kb import curation, lock, remote, secrets
+from kb import commit, curation, destination_rules, lock, remote, secrets
 from kb.commands import curate
 from kb.errors import KbError
 
@@ -639,20 +639,29 @@ def test_status_reports_a_committed_batch_that_is_not_published(
     assert f"Committed locally; not published: {commit}. Run: kb curate finish {run}" in out
 
 
-def test_usage_wait_and_wrapped_failures_are_reported(
+def test_help_and_usage_errors_need_no_batch(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, out, err = _run(capsys, "curate", "finish", "--help")
+    assert (code, err) == (0, "")
+    assert out
+
+    code, out, usage = _run(capsys, "curate", "finish")
+    assert (code, out) == (1, "")
+    assert usage
+
+    monkeypatch.setenv("KB_LOCK_WAIT", "soon")
+    code, out, err = _run(capsys, "curate", "finish", "20261026T120000-deadbeef")
+    assert (code, out, err) == (1, "", usage)
+
+
+def test_a_busy_lock_and_wrapped_failures_are_reported(
     make_content: Callable[..., Path],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = make_content()
     run = _settled(root, capsys)
-
-    assert _run(capsys, "curate", "finish")[2] == "Usage: kb curate finish RUN [--no-push]\n"
-    code, out, _ = _run(capsys, "curate", "finish", "--help")
-    assert code == 0 and out.startswith("Usage: kb curate finish RUN [--no-push]\n")
-    monkeypatch.setenv("KB_LOCK_WAIT", "soon")
-    assert _run(capsys, "curate", "finish", run)[2].startswith("Usage: kb curate finish")
-    monkeypatch.delenv("KB_LOCK_WAIT")
 
     def busy(*_args: object) -> object:
         raise lock.LockBusy(2)
@@ -864,3 +873,169 @@ def test_an_uncertain_curate_commit_reports_the_exact_recovery_text(
         "files and index were preserved; inspect Git status and HEAD before retrying: "
         "HEAD inspection unavailable\n"
     )
+
+
+@pytest.mark.parametrize("failing", ["ls-tree", "hash-object", "diff"])
+def test_complete_writes_nothing_when_git_cannot_compare_with_the_base(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    run = _start(capsys, "one.md")
+    (root / "knowledge/workflow.md").write_text(ARTICLE + "\nNew.\n", encoding="utf-8")
+    manifest = root / "observations/batches" / f"{run}.json"
+    before = manifest.read_bytes()
+    _patch_git(monkeypatch, **{failing: _completed(128, "injected failure\n")})
+
+    code, out, err = _run(
+        capsys,
+        "complete",
+        run,
+        "one.md",
+        "--disposition",
+        "incorporated",
+        "knowledge/workflow.md",
+    )
+
+    assert (code, out) == (1, "")
+    assert "cannot compare knowledge/workflow.md with the batch base: injected failure" in err
+    assert manifest.read_bytes() == before
+    assert (root / "observations/pending/one.md").is_file()
+    assert not (root / "observations/archived/one.md").exists()
+
+
+@pytest.mark.parametrize("failing", ["unstage", "restore"])
+def test_a_failed_rollback_of_a_renumbered_manifest_is_reported(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    run = _start(capsys, "one.md")
+    article = root / "knowledge/workflow.md"
+    article.write_text(ARTICLE + "\nWritten in the batch.\n", encoding="utf-8")
+    locator = "knowledge/workflow.md#1"
+    words = ("complete", run, "one.md", "--disposition", "incorporated", locator)
+    code, _, err = _run(capsys, *words)
+    assert code == 0, err
+    moved = ARTICLE.replace("## 1. Fact", "## Zeroth\n\nText.\n\n## 1. Fact")
+    article.write_text(moved, encoding="utf-8")
+    _patch_git(monkeypatch, commit=_completed(1, "commit rejected"))
+    if failing == "unstage":
+        monkeypatch.setattr(commit, "unstage", lambda *_args, **_kwargs: "index is locked")
+    else:
+
+        def fail(*_args: object) -> None:
+            raise OSError("disk gone")
+
+        original = curate._replace_manifest_bytes
+        calls: Iterator[Callable[..., None]] = iter([original, fail])
+        monkeypatch.setattr(curate, "_replace_manifest_bytes", lambda *values: next(calls)(*values))
+
+    code, out, err = _run(capsys, "finish", run, "--no-push")
+
+    assert code == 1
+    assert "Renumbered destination" not in out
+    assert "commit rejected" in err
+    expected = "index is locked" if failing == "unstage" else "cannot restore the publication files"
+    assert expected in err
+
+
+def test_finish_validates_the_batch_and_compares_an_article_once_for_many_members(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = make_content(origin=False)
+    article = root / "knowledge/workflow.md"
+    real_validate = curation.validate_batch
+    fake = git_fakes.install(monkeypatch)
+    real_git = fake.real_run
+    validations = 0
+    comparisons = 0
+
+    def count_validation(batch: curation.Batch) -> None:
+        nonlocal validations
+        validations += 1
+        real_validate(batch)
+
+    def count_comparison(worktree: Path, *words: str) -> CompletedProcess[str]:
+        nonlocal comparisons
+        comparisons += "ls-tree" in words
+        return real_git(worktree, *words)
+
+    monkeypatch.setattr(curation, "validate_batch", count_validation)
+    fake.wrap(count_comparison)
+    counts: list[tuple[int, int]] = []
+    for size in (1, 5):
+        names = [f"batch-{size}-{number}.md" for number in range(size)]
+        for name in names:
+            _observe(root, name)
+        run = _start(capsys, *names)
+        article.write_text(ARTICLE + f"\nWritten for {size}.\n", encoding="utf-8")
+        for name in names:
+            code, _, err = _run(
+                capsys,
+                "complete",
+                run,
+                name,
+                "--disposition",
+                "incorporated",
+                "knowledge/workflow.md#1",
+            )
+            assert code == 0, err
+        validations = comparisons = 0
+        code, _, err = _run(capsys, "finish", run, "--no-push")
+        assert code == 0, err
+        counts.append((validations, comparisons))
+
+    assert counts[0][1] > 0
+    assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize("when", ["before-the-rewrite", "after-the-rewrite"])
+def test_rollback_keeps_a_manifest_that_another_writer_changed(
+    make_content: Callable[..., Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    run = _start(capsys, "one.md")
+    article = root / "knowledge/workflow.md"
+    article.write_text(ARTICLE + "\nWritten in the batch.\n", encoding="utf-8")
+    locator = "knowledge/workflow.md#1"
+    words = ("complete", run, "one.md", "--disposition", "incorporated", locator)
+    code, _, err = _run(capsys, *words)
+    assert code == 0, err
+    moved = ARTICLE.replace("## 1. Fact", "## Zeroth\n\nText.\n\n## 1. Fact")
+    article.write_text(moved, encoding="utf-8")
+    manifest = root / "observations/batches" / f"{run}.json"
+    edited = manifest.read_bytes() + b"\n"
+    module, name = (
+        (curate, "head_commit")
+        if when == "before-the-rewrite"
+        else (destination_rules, "require_published")
+    )
+    original = getattr(module, name)
+
+    def edit_the_manifest(*arguments: object) -> object:
+        manifest.write_bytes(edited)
+        if when == "after-the-rewrite":
+            raise KbError("injected refusal")
+        return original(*arguments)
+
+    monkeypatch.setattr(module, name, edit_the_manifest)
+
+    code, _, err = _run(capsys, "finish", run, "--no-push")
+
+    assert code == 1
+    assert f"{run}.json changed while this command ran" in err
+    assert manifest.read_bytes() == edited
+    assert git(root, "diff", "--cached", "--name-only") == ""

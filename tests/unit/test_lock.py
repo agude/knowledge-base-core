@@ -4,6 +4,7 @@ import errno
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import cast
@@ -104,7 +105,19 @@ def test_wait_is_a_non_negative_integer() -> None:
     assert lock.parse_wait("12") == 12
 
 
-@pytest.mark.parametrize("value", ["1.5", "-1", "x", " 3", "+3", "٣"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1.5",
+        "-1",
+        "x",
+        " 3",
+        "+3",
+        "٣",
+        pytest.param("9" * 5000, id="oversized"),
+        pytest.param("9" * 400, id="beyond-float"),
+    ],
+)
 def test_any_other_wait_is_refused(value: str) -> None:
     with pytest.raises(InvalidWait):
         lock.parse_wait(value)
@@ -310,3 +323,9 @@ def test_write_lock_refuses_when_the_kernel_lock_stays_busy(tmp_path: Path) -> N
     git.mkdir()
     with pytest.raises(LockBusy), lock.write_lock(git, 0, FakeBackend(busy=1)):
         pass
+
+
+def test_the_largest_accepted_wait_can_be_added_to_the_clock() -> None:
+    largest = lock.parse_wait(str(int(sys.float_info.max)))
+
+    assert time.monotonic() + largest > time.monotonic()

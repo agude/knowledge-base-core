@@ -162,7 +162,7 @@ def _content(value: object, role: Role) -> tuple[list[str], list[str], list[str]
         block_text = block.get("text")
         if block_type == "text" and isinstance(block_text, str):
             texts.append(block_text)
-        elif role == "assistant" and block_type == "tool_use" and block.get("name") in SHELL_TOOLS:
+        elif role == "assistant" and _is_shell_use(block):
             command = _shell_command(block.get("input"))
             if command is not None:
                 commands.append(command)
@@ -291,4 +291,6 @@ def _kb_call(call: _ToolCall, found: Invocation, session_id: str | None, project
 
 
 def _is_shell_use(block: Mapping[str, object]) -> bool:
-    return block.get("type") == "tool_use" and block.get("name") in SHELL_TOOLS
+    """Whether a content block calls a shell tool. A name that is not a string names no tool."""
+    name = block.get("name")
+    return block.get("type") == "tool_use" and isinstance(name, str) and name in SHELL_TOOLS

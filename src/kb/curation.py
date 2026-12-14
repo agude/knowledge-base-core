@@ -563,6 +563,11 @@ def _validate_outcome_fields(member: Member) -> None:
     if member.disposition in {"incorporated", "duplicate"}:
         if not member.destinations or member.reason is not None:
             raise StateError(f"{member.disposition} member needs destinations and no reason")
+        if member.disposition == "duplicate" and not all(
+            _SECTION.fullmatch(parse_locator(item.locator).fragment or "")
+            for item in member.destinations
+        ):
+            raise StateError("duplicate member needs numbered section destinations")
     elif member.disposition == "ephemeral" and (
         member.destinations or not _valid_reason(member.reason)
     ):

@@ -6,8 +6,8 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from kb import (
@@ -29,15 +29,14 @@ from kb import (
     secrets,
     sync_state,
     token_cache,
-    transcript_cache,
+    transcript_scan,
     triage,
 )
 from kb.args import Spec
 from kb.config import content_root
 from kb.content_paths import fixed_directory
 from kb.errors import KbError
-from kb.hosts import claude, codex, goose
-from kb.platform import config_file, goose_sessions
+from kb.platform import config_file
 from kb.remote import RemoteStatus as RemoteStatus
 from kb.transcript_observation import (
     ContentLine,
@@ -52,7 +51,7 @@ from kb.transcript_observation import (
 from kb.transcript_observation import (
     validate as validate_observation,
 )
-from kb.transcripts import App, Session, add_invoked
+from kb.transcripts import Session
 
 PENDING = "observations/pending"
 ARCHIVED = "observations/archived"
@@ -63,27 +62,11 @@ DISAGREEING_PATHS = "the paths do not agree on the commit outcome"
 SPEC = Spec(
     usage="sync [--status] [--no-push] [--dry-run]",
     summary=(
-        "Harvest finished Claude Code, Codex, and Goose transcripts, commit the observations, and "
-        "sync the content repository with origin."
+        "Harvest finished Claude Code, Codex, Goose, and Antigravity transcripts, commit the "
+        "observations, and sync the content repository with origin."
     ),
     switches=frozenset({"--status", "--no-push", "--dry-run"}),
 )
-
-
-@dataclass(frozen=True)
-class Failure:
-    """A session-level problem that makes the completed run exit nonzero."""
-
-    session: str
-    reason: str
-
-
-@dataclass(frozen=True)
-class ScanResult:
-    """Parsed transcript candidates and files that could not be read or identified."""
-
-    candidates: tuple[harvest.Candidate, ...]
-    failures: tuple[Failure, ...]
 
 
 @dataclass(frozen=True)
@@ -198,12 +181,12 @@ def recover_and_harvest(
 
     if harvest_since is not None:
         with _scanner_workspace(git_directory, standalone=False) as scan_directory:
-            candidates = scan_transcripts(environ, root, store=True)
+            candidates = transcript_scan.scan_transcripts(environ, root, store=True)
             errors.extend(_failure_text(failure) for failure in candidates.failures)
             records = _head_records(root)
             state = _harvest_state(records, candidates.candidates, host, former_hosts)
             selection = harvest.select_candidates(candidates.candidates, state, now, harvest_since)
-            selection, unreadable = _hydrated(selection, candidates.candidates)
+            selection, unreadable = transcript_scan.hydrate(selection, candidates.candidates)
             errors.extend(_failure_text(failure) for failure in unreadable)
             warnings.extend(selection.warnings)
             _write_record_counts(candidates.candidates)
@@ -360,7 +343,7 @@ def _first_line(text: str) -> str:
 class Backlog:
     """The transcript scan and the harvest selection made from it."""
 
-    scan: ScanResult
+    scan: transcript_scan.ScanResult
     selection: harvest.Selection
 
 
@@ -377,7 +360,7 @@ def backlog(
 
     Never fetches, locks, or writes. A caller that needs origin's state fetches it separately.
     """
-    scanned = scan_transcripts(environ, root)
+    scanned = transcript_scan.scan_transcripts(environ, root)
     state = _harvest_state(_head_records(root), scanned.candidates, host, former_hosts)
     selection = harvest.select_candidates(scanned.candidates, state, now, harvest_since)
     return Backlog(scanned, selection)
@@ -429,17 +412,19 @@ def _dry_run(
         return 0
     try:
         with _scanner_workspace(git_directory, standalone=True) as scan_directory:
-            scanned = scan_transcripts(environ, root)
+            scanned = transcript_scan.scan_transcripts(environ, root)
             records = _head_records(root)
             state = _harvest_state(records, scanned.candidates, host, former_hosts)
             selection = harvest.select_candidates(scanned.candidates, state, now, harvest_since)
-            selection, unreadable = _hydrated(selection, scanned.candidates)
+            selection, unreadable = transcript_scan.hydrate(selection, scanned.candidates)
             failures = [*scanned.failures, *unreadable]
             prepared: list[tuple[harvest.HarvestPlan, Prepared]] = []
             for plan in selection.plans:
                 result = _prepare(plan, scan_directory, host, now)
                 if result.reason is not None:
-                    failures.append(Failure(plan.session.id or "unknown", result.reason))
+                    failures.append(
+                        transcript_scan.Failure(plan.session.id or "unknown", result.reason)
+                    )
                 else:
                     prepared.append((plan, result))
             totals = _totals(prepared)
@@ -462,219 +447,6 @@ def _dry_run(
             return 1 if failures else 0
     except (OSError, UnicodeError, KbError) as error:
         raise KbError(f"sync: dry-run failed: {error}") from None
-
-
-def scan_transcripts(
-    environ: Mapping[str, str], root: Path | None = None, *, store: bool = False
-) -> ScanResult:
-    """Read isolated Claude, Codex, and Goose transcripts once and parse their snapshots.
-
-    With root, a Claude or Codex transcript whose size and modification time match the cache
-    reuses its stored session, which has no message text (see kb.transcript_cache). The cache
-    is written only when store is true, so a read-only command leaves the content root alone.
-    """
-    cache = None if root is None else transcript_cache.Cache.load(root)
-    candidates: list[harvest.Candidate] = []
-    failures: list[Failure] = []
-    claude_root = _store_root(environ, "CLAUDE_CONFIG_DIR", ".claude") / "projects"
-    for project in sorted(claude_root.glob("*")):
-        if not project.is_dir():
-            continue
-        for path in sorted(project.glob("*.jsonl")):
-            _read_candidate(path, failures, candidates, "claude-code", cache=cache)
-        for session_directory in sorted(project.iterdir()):
-            if not session_directory.is_dir():
-                continue
-            for path in sorted((session_directory / "subagents").glob("agent-*.jsonl")):
-                _read_candidate(
-                    path,
-                    failures,
-                    candidates,
-                    "claude-code",
-                    session_directory.name,
-                    cache=cache,
-                )
-    codex_root = _store_root(environ, "CODEX_HOME", ".codex") / "sessions"
-    for path in sorted(codex_root.rglob("rollout-*.jsonl")):
-        _read_candidate(path, failures, candidates, "codex", cache=cache)
-    goose_root = goose_sessions(environ, sys.platform, Path.home())
-    try:
-        snapshots = goose.read(goose_root)
-    except goose.DatabaseError as error:
-        failures.append(Failure("goose", f"cannot read session database: {error}"))
-    else:
-        candidates.extend(harvest.Candidate(item.session, item.updated) for item in snapshots)
-    if cache is not None and store:
-        cache.save()
-    return ScanResult(_with_thread_context(candidates), tuple(failures))
-
-
-def _with_thread_context(candidates: Sequence[harvest.Candidate]) -> tuple[harvest.Candidate, ...]:
-    """Give each segment the context of its thread and of the segments before it.
-
-    A Codex segment rollout continues its thread's history without repeating it, so the
-    segment's own file does not show that the thread is delegated, a curation run, or
-    excluded from harvest. Each segment takes the thread's parent, exclusion, and invoked
-    skills, and the skills invoked in earlier segments, in the order the segments started.
-    """
-    threads = {
-        (candidate.session.app, candidate.session.id): candidate.session
-        for candidate in candidates
-        if candidate.session.id is not None and candidate.session.continues is None
-    }
-    segments: dict[tuple[App, str], list[Session]] = {}
-    for candidate in candidates:
-        session = candidate.session
-        if session.id is not None and session.continues is not None:
-            segments.setdefault((session.app, session.continues), []).append(session)
-    linked: dict[tuple[App, str | None], Session] = {}
-    for key, thread_segments in segments.items():
-        for segment in _linked_segments(threads.get(key), thread_segments):
-            linked[(segment.app, segment.id)] = segment
-    return tuple(
-        replace(candidate, session=linked[(candidate.session.app, candidate.session.id)])
-        if (candidate.session.app, candidate.session.id) in linked
-        else candidate
-        for candidate in candidates
-    )
-
-
-def _linked_segments(thread: Session | None, segments: Sequence[Session]) -> list[Session]:
-    """The segments in start order, each carrying the context of the thread and earlier segments."""
-    invoked = [] if thread is None else list(thread.invoked)
-    parent_session = None if thread is None else thread.parent_session
-    skip_harvest = thread is not None and thread.skip_harvest
-    linked: list[Session] = []
-    for segment in sorted(segments, key=_segment_start):
-        add_invoked(invoked, segment.invoked)
-        parent_session = parent_session or segment.parent_session
-        skip_harvest = skip_harvest or segment.skip_harvest
-        linked.append(
-            replace(
-                segment,
-                invoked=tuple(invoked),
-                parent_session=segment.parent_session or parent_session,
-                skip_harvest=skip_harvest,
-            )
-        )
-    return linked
-
-
-def _segment_start(segment: Session) -> tuple[datetime, str]:
-    """When a segment started: its first message, else its latest record; then its ID."""
-    first = min((message.timestamp for message in segment.messages), default=None)
-    start = first or segment.latest_timestamp or datetime.max.replace(tzinfo=UTC)
-    return start, segment.id or ""
-
-
-def _read_candidate(
-    path: Path,
-    failures: list[Failure],
-    candidates: list[harvest.Candidate],
-    app: App,
-    parent_session: str | None = None,
-    *,
-    cache: transcript_cache.Cache | None = None,
-) -> None:
-    """Read one transcript and add its parsed session or a redacted failure reason.
-
-    A session from the cache has no message text, and its candidate names the file, which
-    harvest reads again if it writes that session. The file's status is read before its text,
-    so a file that changes during the read has a stale stored identity and is parsed again by
-    the next scan.
-    """
-    label = _session_label(path)
-    source: Path | None = None
-    try:
-        status = path.stat()
-        modified = datetime.fromtimestamp(status.st_mtime, UTC)
-        session = None if cache is None else cache.session(str(path), status)
-        if session is None:
-            session = _parse_transcript(path, app, parent_session)
-            if cache is not None:
-                cache.add(str(path), status, session)
-        else:
-            source = path
-    except UnicodeDecodeError:
-        failures.append(Failure(label, "transcript is not UTF-8"))
-        return
-    except OSError as error:
-        failures.append(Failure(label, f"cannot read transcript: {error.strerror}"))
-        return
-    if session.id is None:
-        failures.append(Failure(label, "no filename-matching session metadata"))
-        return
-    candidates.append(harvest.Candidate(session, modified, source))
-
-
-def _parse_transcript(path: Path, app: App, parent_session: str | None) -> Session:
-    """Parse one Claude or Codex transcript file, with its message text.
-
-    Raises UnicodeDecodeError or OSError when the file cannot be read.
-    """
-    text = path.read_text(encoding="utf-8")
-    if app == "claude-code":
-        return claude.parse(text, path.stem, parent_session)
-    return codex.parse(text, path.name)
-
-
-def _hydrated(
-    selection: harvest.Selection, candidates: Sequence[harvest.Candidate]
-) -> tuple[harvest.Selection, tuple[Failure, ...]]:
-    """Give each plan from a cached session the message text that its transcript holds.
-
-    A cached session has no text, so a plan built from one is rebuilt from the transcript. Only
-    the sessions that harvest writes are read again. A transcript that no longer holds a planned
-    message changed after the scan, so its plan is left out, and the next run harvests it again.
-    """
-    sources = {
-        (candidate.session.app, candidate.session.id): candidate.source
-        for candidate in candidates
-        if candidate.source is not None
-    }
-    if not sources:
-        return selection, ()
-    plans: list[harvest.HarvestPlan] = []
-    failures: list[Failure] = []
-    for plan in selection.plans:
-        source = sources.get((plan.session.app, plan.session.id))
-        if source is None:
-            plans.append(plan)
-            continue
-        label = plan.session.id or "unknown"
-        try:
-            full = _parse_transcript(source, plan.session.app, plan.session.parent_session)
-        except UnicodeDecodeError:
-            failures.append(Failure(label, "transcript is not UTF-8"))
-            continue
-        except OSError as error:
-            failures.append(Failure(label, f"cannot read transcript: {error.strerror}"))
-            continue
-        if full.skip_harvest:
-            continue
-        by_id = {message.id: message for message in full.messages}
-        if any(message.id not in by_id for message in plan.messages):
-            failures.append(Failure(label, "transcript changed after it was scanned"))
-            continue
-        messages = tuple(by_id[message.id] for message in plan.messages)
-        # The scanned session carries its thread's context, which one file does not hold.
-        full = replace(
-            full, invoked=plan.session.invoked, parent_session=plan.session.parent_session
-        )
-        plans.append(harvest.HarvestPlan(full, plan.part, messages, plan.forked_from))
-    return replace(selection, plans=tuple(plans)), tuple(failures)
-
-
-def _store_root(environ: Mapping[str, str], name: str, default: str) -> Path:
-    """The configured transcript root or its host-specific home-directory default."""
-    value = environ.get(name, "")
-    return Path(value).expanduser() if value else Path.home() / default
-
-
-def _session_label(path: Path) -> str:
-    """A filename-derived identifier safe to report before a file has parsed."""
-    stem = path.stem
-    return stem.removeprefix("rollout-") if stem.startswith("rollout-") else stem
 
 
 def _harvest_state(
@@ -983,7 +755,9 @@ def _write_selection(
     for plan in plans:
         result = _prepare(plan, scan_directory, host, now)
         if result.reason is not None:
-            failures.append(_failure_text(Failure(plan.session.id or "unknown", result.reason)))
+            failures.append(
+                _failure_text(transcript_scan.Failure(plan.session.id or "unknown", result.reason))
+            )
         else:
             prepared.append((plan, result))
     paths: list[str] = []
@@ -993,7 +767,9 @@ def _write_selection(
         try:
             path = _publish(root, scan_directory, result.text, now, directory)
         except (OSError, UnicodeError, KbError) as error:
-            failures.append(_failure_text(Failure(plan.session.id or "unknown", str(error))))
+            failures.append(
+                _failure_text(transcript_scan.Failure(plan.session.id or "unknown", str(error)))
+            )
             cleanup_error = _remove_paths(root, paths)
             if cleanup_error is not None:
                 failures.append(cleanup_error)
@@ -1299,7 +1075,7 @@ def _format_counts(counts: Mapping[str, int]) -> str:
     return ", ".join(f"{name}: {counts[name]}" for name in sorted(counts))
 
 
-def _failure_text(failure: Failure) -> str:
+def _failure_text(failure: transcript_scan.Failure) -> str:
     """Format a skipped-session message with no transcript content."""
     return f"sync: skipped session {failure.session}: {failure.reason}"
 

@@ -6,6 +6,7 @@ process exits, so it needs no stale-lock logic.
 
 import importlib
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -13,7 +14,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
 
-from kb import git
+from kb import args, git
 from kb.errors import KbError
 from kb.platform import WINDOWS
 
@@ -105,12 +106,16 @@ class MsvcrtBackend:
 
 
 def parse_wait(value: str | None) -> int:
-    """KB_LOCK_WAIT in seconds: the default when unset or empty, else a non-negative integer."""
+    """KB_LOCK_WAIT in seconds: the default when unset or empty, else a non-negative integer.
+
+    The wait is added to a floating-point clock, so a number too large for one is refused.
+    """
     if not value:
         return DEFAULT_WAIT
-    if value.isascii() and value.isdigit():
-        return int(value)
-    raise InvalidWait(value)
+    seconds = args.ascii_int(value)
+    if seconds is None or seconds > sys.float_info.max:
+        raise InvalidWait(value)
+    return seconds
 
 
 def git_dir(content: Path, command: str) -> Path:

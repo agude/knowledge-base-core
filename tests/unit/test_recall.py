@@ -11,7 +11,7 @@ from kb.commands import recall
 from kb.context import Context
 from kb.entries import Entry
 from kb.errors import KbError
-from kb.model import Document, parse
+from kb.model import parse
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "content"
 TODAY = date(2026, 10, 26)
@@ -230,7 +230,7 @@ def test_evidence_is_limited_to_the_scope(context: Context) -> None:
         (
             "knowledge/infra",
             ["backup", "disk"],
-            "questions/",
+            "questions/open/",
             "questions/open/20261001T090000-bbbb2222.md",
         ),
         (
@@ -267,19 +267,33 @@ def test_scoped_recall_does_not_read_excluded_evidence(
     allowed_prefix: str,
     expected_locator: str,
 ) -> None:
-    original_read = corpus.read_document
+    root = context.root
+    evidence_files = {
+        path
+        for directory in ("observations", "questions")
+        for path in corpus.markdown_files(root, directory)
+    }
+    allowed = {path for path in evidence_files if path.startswith(allowed_prefix)}
+    assert allowed and evidence_files - allowed
+    original_read = Path.read_bytes
     read_paths: list[str] = []
 
-    def read_selected(root: Path, path: str) -> Document:
-        if path.startswith(("observations/", "questions/")) and not path.startswith(allowed_prefix):
-            raise KbError(f"cannot read excluded evidence: {path}")
-        read_paths.append(path)
-        return original_read(root, path)
+    def record_read(path: Path) -> bytes:
+        if path.is_relative_to(root):
+            read_paths.append(path.relative_to(root).as_posix())
+        return original_read(path)
 
-    monkeypatch.setattr(corpus, "read_document", read_selected)
-    text = recall.answer(context, words, 3, scope)
-    assert expected_locator in text
-    assert len(read_paths) == len(set(read_paths))
+    monkeypatch.setattr(Path, "read_bytes", record_read)
+
+    cold = recall.answer(context, words, 3, scope)
+    cold_evidence = sorted(path for path in read_paths if path in evidence_files)
+    read_paths.clear()
+    warm = recall.answer(context, words, 3, scope)
+
+    assert expected_locator in cold
+    assert cold_evidence == sorted(allowed)
+    assert warm == cold
+    assert set(read_paths) & evidence_files <= allowed
 
 
 def cached(tmp_path: Path, files: dict[str, str]) -> tuple[Path, list[Entry]]:

@@ -147,7 +147,7 @@ def test_part_reads_as_ascii_digits_only(part: str, expected: int | None) -> Non
     assert transcript(f"---\npart: {part}\n---\n").part == expected
 
 
-@pytest.mark.parametrize("app", ["claude-code", "codex", "goose"])
+@pytest.mark.parametrize("app", ["claude-code", "codex", "goose", "antigravity"])
 def test_a_known_app_is_kept(app: str) -> None:
     assert transcript(f"---\napp: {app}\n---\n").app == app
 

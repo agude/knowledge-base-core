@@ -4,7 +4,7 @@
 articles and source documents, and the observations and questions behind them.
 `recall`, `read`, `map`, `questions`, and `evidence` are read-only. `kb observe`
 records an observation, `kb gap` records an open question, and `kb sync` can
-record finished Claude Code, Codex, and Goose transcripts. `kb lint`,
+record finished Claude Code, Codex, Goose, and Antigravity transcripts. `kb lint`,
 `kb edit`, and `kb resolve` provide curator checks and explicit
 updates.
 `kb curate` runs resumable batches: `start` synchronizes with `origin`, and
@@ -528,7 +528,9 @@ If completion stops after saving its archive intent, repeat the exact
 
 `amend RUN FILENAME LOCATOR...` replaces the destinations of a completed
 incorporated or duplicate member in the batch manifest and prints
-`Amended: FILENAME -> LOCATORS`. A committed batch cannot be amended.
+`Amended: FILENAME -> LOCATORS`. A committed batch cannot be amended. Amend
+applies the same rule as `complete`: every destination article of an
+incorporated member must differ from the batch's base commit.
 
 `defer` keeps an unchanged pending file for a later batch. `drop` records a
 reason when another writer removed or changed that file; it leaves the file as
@@ -559,16 +561,28 @@ Preexisting findings in unchanged articles print under
 Before creating a new finish commit, every completed archive must still match
 its recorded hash and have no pending copy. Incorporated and duplicate outcomes
 must still name the recorded destination locators and headings. When an edit
-renumbered a destination section and its recorded heading is still unique at
-that level in the article, finish updates the manifest and prints
-`Renumbered destination: FILENAME: OLD -> NEW | HEADING`. Any other changed
+renumbered a destination section, or removed its old number, and its recorded
+heading is still unique at that level in the article, finish prints
+`Renumbered destination: FILENAME: OLD -> NEW | HEADING` and updates the
+manifest. When a check refuses the staged files or the commit fails, finish
+restores the recorded manifest, unless another program changed that file
+meanwhile. Any other changed
 destination refuses publication and names the `kb curate amend` command that
-corrects it. Missing or changed archives refuse publication without changing
+corrects it. Finish also checks every destination against the tree that it is
+about to commit. Each destination article must be in that tree and hold the
+recorded heading, so a file that Git ignores refuses publication, and so does a
+Git filter that rewrites the heading. Each incorporated article must differ
+there from the batch's base commit; a new file mode alone is not a change. Batches without a recorded base commit skip the
+comparison. The check proves that the article changed, not that it states the
+fact. Missing or changed archives refuse publication without changing
 files or staging. A retry after the publication commit already exists publishes that
 commit instead of creating another.
 
 Finish stages exactly the publication set, checks the staged paths against it,
-and commits once. The message lists the counts, each article changed, every
+and commits once. The staged files must hold the manifest and every completed
+member's archive with the content that finish validated, and no pending copy of
+a completed member. A file that Git ignores or a Git filter that changes one of
+these records refuses publication; line-ending normalization does not. The message lists the counts, each article changed, every
 outcome with its locator or reason, and each question resolved. Section
 destinations use heading slugs such as `knowledge/home/hvac.md#weekly-timer-behavior`.
 Repeated slugs receive numeric suffixes in article order. An empty slug keeps the
@@ -747,7 +761,7 @@ follows the recovery rule stated in `src/kb/commit.py`.
 
 ### `kb sync`
 
-`kb sync` harvests finished Claude Code, Codex, and Goose transcripts, commits
+`kb sync` harvests finished Claude Code, Codex, Goose, and Antigravity transcripts, commits
 the resulting observations, then fetches and rebases from `origin` and pushes
 local commits. Transcript harvesting is **off** until `harvest_since` is set in
 `config.toml`; `kb` does not install or enable the timer.
@@ -787,11 +801,23 @@ otherwise `$XDG_DATA_HOME/goose/sessions` (default
 Windows. The database is opened read only, and a missing database means there
 are no Goose sessions. A Goose session whose provider runs Claude Code or the
 Codex CLI (`claude-code`, `claude-acp`, `codex`, or `codex-acp`) is skipped,
-because that agent keeps its own transcript.
+because that agent keeps its own transcript. Antigravity transcripts are read
+from `$ANTIGRAVITY_APP_DATA_DIR/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`
+(default `~/.gemini/antigravity`), with workspace paths and subagent parent
+links read from `conversation_summaries.db` (opened read only) and
+`.system_generated/subagents/*.json`.
+
+Reading either database leaves its directory unchanged and returns only
+committed rows. When a crash left a write-ahead log without its index, kb reads
+a temporary private copy of the database and the log. A database that is locked,
+or that its host changes during the read, is reported as unreadable, and the
+next run reads it again.
 
 Harvest keeps user text, assistant text, and shell commands. It drops tool
-output, reasoning, injected context, user `<system-reminder>` spans, and Goose
-messages and text blocks that Goose does not show the user. A session is ready
+output, reasoning, injected context, user `<system-reminder>` spans, Goose
+messages and text blocks that Goose does not show the user, and Antigravity
+`SYSTEM_MESSAGE` records, canceled planner steps, and outer prompt metadata
+envelopes. A session is ready
 after it has been idle for 60 minutes and its transcript ends on a complete
 line. Idle time uses the newest record timestamp or file modification time,
 whichever is later. For a Goose session, the session's `updated_at` stands in
@@ -808,8 +834,8 @@ reads them. Each carries `triage: <rule>` in its front matter, in the same
 commit as the rest of the run:
 
 - `delegated`: the session has a parent. This is a Claude Code subagent, a
-  Codex subagent thread, or a Goose subagent. The parent session holds the
-  delegated task and its result.
+  Codex subagent thread, a Goose subagent, or an Antigravity subagent. The
+  parent session holds the delegated task and its result.
 - `curation`: the user invoked the `curate` skill in the session, so it is a
   curation run. Every part of the session is filed this way.
 
@@ -839,6 +865,9 @@ missing, shell calls use the host's tool-call identity where available. A
 synthetic command identity includes the app, original timestamp, role, retained
 text, and ordered commands in an unambiguous encoding. Repeated identical calls
 without host IDs receive stable occurrence IDs within that identity group.
+An Antigravity message is identified by its conversation and step index. When a
+rewound conversation reuses an index, a retry with the same content is the same
+message, and different content receives its own identity.
 Appending records does not renumber earlier calls. Text-only synthetic IDs and
 Goose identities retain their previous rules.
 
@@ -1082,8 +1111,9 @@ not make an untrusted pickle safe to load.
 
 - `capture` reports Claude Code's `cleanupPeriodDays`, which defaults to 30.
   Codex retention is reported as `unknown`, because its configuration documents
-  no retention setting. Goose's sessions directory is checked with the other
-  transcript roots, and its ready sessions count toward the old ones.
+  no retention setting. Goose's sessions directory and Antigravity's `brain`
+  directory are checked with the other transcript roots, and their ready
+  sessions count toward the old ones.
 - `scheduler` asks `systemctl --user` for the unit-file and active states of
   `kb-sync.timer`. For a linked timer, it checks for `kb-sync-session.timer`
   and `kb-sync-session.target` in `~/.config/systemd/user/` and verifies that

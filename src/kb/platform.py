@@ -5,6 +5,7 @@ every branch can be tested on any machine.
 """
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 LINUX = "linux"
@@ -37,6 +38,47 @@ def cache_directory(environ: Mapping[str, str], platform: str, home: Path) -> Pa
 def _local_app_data(environ: Mapping[str, str], home: Path) -> Path:
     local = environ.get("LOCALAPPDATA", "")
     return Path(local) if local else home / "AppData" / "Local"
+
+
+@dataclass(frozen=True)
+class TranscriptRoots:
+    """Where each host keeps its transcripts, as its parser in kb.hosts takes the path.
+
+    antigravity is the application data root, which holds the summaries database beside the
+    brain directory of transcripts.
+    """
+
+    claude: Path
+    codex: Path
+    goose: Path
+    antigravity: Path
+
+
+def transcript_roots(environ: Mapping[str, str], platform: str, home: Path) -> TranscriptRoots:
+    """Each host's transcript root, from its environment variable or its default under home."""
+    return TranscriptRoots(
+        claude=claude_home(environ, home) / "projects",
+        codex=codex_home(environ, home) / "sessions",
+        goose=goose_sessions(environ, platform, home),
+        antigravity=_host_root(
+            environ, "ANTIGRAVITY_APP_DATA_DIR", home / ".gemini" / "antigravity"
+        ),
+    )
+
+
+def claude_home(environ: Mapping[str, str], home: Path) -> Path:
+    """Claude Code's configuration directory."""
+    return _host_root(environ, "CLAUDE_CONFIG_DIR", home / ".claude")
+
+
+def codex_home(environ: Mapping[str, str], home: Path) -> Path:
+    """Codex's configuration directory."""
+    return _host_root(environ, "CODEX_HOME", home / ".codex")
+
+
+def _host_root(environ: Mapping[str, str], name: str, default: Path) -> Path:
+    value = environ.get(name, "")
+    return Path(value).expanduser() if value else default
 
 
 def goose_sessions(environ: Mapping[str, str], platform: str, home: Path) -> Path:

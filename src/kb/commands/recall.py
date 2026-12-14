@@ -68,6 +68,17 @@ def run(words: Sequence[str]) -> int:
 
 
 @dataclass(frozen=True)
+class EvidencePool:
+    """The evidence files that one recall may show, and their cache entries.
+
+    paths lists the files of each directory that was searched, after the storage scope.
+    """
+
+    paths: Mapping[str, Sequence[str]]
+    entries: Mapping[str, Entry]
+
+
+@dataclass(frozen=True)
 class Selection:
     """The rows that recall shows for one query, before they are formatted.
 
@@ -101,22 +112,22 @@ def select(
     results = _ranked(context.root, words, scope)
     if not results:
         empty_directories: tuple[str, ...] = (PENDING, ARCHIVED, *ALL_QUESTIONS)
-        loaded = _loaded(context.root, documents, words, empty_directories)
+        pool = _pool(context.root, scope, documents, words, empty_directories)
         items = _matching_evidence(
-            context, words, scope, empty_directories, FOLLOW_UP, documents, loaded
+            context, words, scope, empty_directories, FOLLOW_UP, documents, pool
         )
         return Selection([], [], [], [], items)
     # A curated answer lists only the directories its blocks read, so a block that is not shown
     # does not list the archive.
     directories = (PENDING, OPEN_QUESTIONS, ARCHIVED) if sessions else (PENDING, OPEN_QUESTIONS)
-    loaded = _loaded(context.root, documents, words, directories)
+    pool = _pool(context.root, scope, documents, words, directories)
     follow = results[limit : limit + FOLLOW_UP]
-    uncurated = _uncurated(context, words, scope, documents, loaded)
+    uncurated = _uncurated(context, words, scope, documents, pool)
     rows: list[evidence.Item] = []
     if sessions:
         # A session row that Uncurated already shows is left out, so ask for enough extra rows.
         shown = {item.path for item in uncurated}
-        found = session_rows(context, words, scope, documents, SESSION_ROWS + len(shown), loaded)
+        found = session_rows(context, words, scope, documents, SESSION_ROWS + len(shown), pool)
         rows = [row for row in found if row.path not in shown][:SESSION_ROWS]
     return Selection(results, follow, uncurated, rows, [])
 
@@ -224,7 +235,7 @@ def matching_open_questions(
             directories,
             limit,
             shared,
-            _loaded(context.root, shared, words, directories),
+            _pool(context.root, scope, shared, words, directories),
         )
     return [item for item in candidates if item.kind == "open-question"][:limit]
 
@@ -250,7 +261,7 @@ def matching_open_question_rows(
         directories,
         FOLLOW_UP,
         documents,
-        _loaded(context.root, documents, words, directories),
+        _pool(context.root, scope, documents, words, directories),
     )
     questions = matching_open_questions(context, words, scope, candidates=candidates)
     rows_by_path = {
@@ -287,22 +298,40 @@ def section_block(document: Document, candidate: search.Candidate) -> str:
     return locators.block(head, lines)
 
 
-def _loaded(
+def _pool(
     root: Path,
+    scope: str | None,
     documents: corpus.Documents,
     words: Sequence[str],
     directories: Sequence[str],
-) -> dict[str, Entry]:
-    """The cache entries of the evidence files in directories, loaded in one pass.
+) -> EvidencePool:
+    """List the evidence files in directories that scope allows, and load them in one pass.
 
     Empty when the query has no terms, because nothing can match it.
     """
     if not search.query_terms(words):
-        return {}
-    paths = sorted(
-        {path for directory in directories for path in corpus.markdown_files(root, directory)}
-    )
-    return token_cache.load(root, paths, documents)
+        return EvidencePool({}, {})
+    paths = {
+        directory: [
+            path for path in corpus.markdown_files(root, directory) if _is_candidate(path, scope)
+        ]
+        for directory in directories
+    }
+    wanted = sorted({path for listed in paths.values() for path in listed})
+    return EvidencePool(paths, token_cache.load(root, wanted, documents))
+
+
+def _is_candidate(path: str, scope: str | None) -> bool:
+    """Whether an evidence file can be in scope, judged by its path.
+
+    A scope under knowledge/ or sources/ matches a question by its context, which is inside the
+    file, so every question stays a candidate there.
+    """
+    return _in_scope(path, scope) or (_matches_context(scope) and path.startswith("questions/"))
+
+
+def _matches_context(scope: str | None) -> bool:
+    return scope is not None and areas.is_area_path(scope)
 
 
 def _matching_evidence(
@@ -312,14 +341,14 @@ def _matching_evidence(
     directories: Sequence[str],
     limit: int,
     documents: corpus.Documents,
-    loaded: Mapping[str, Entry],
+    pool: EvidencePool,
 ) -> list[evidence.Item]:
     """Select the evidence rows recall uses for a query and its scope."""
     terms = search.query_terms(words)
     if not terms:
         return []
     return evidence.select(
-        _evidence(context.root, scope, directories, loaded),
+        _evidence(context.root, scope, directories, pool),
         terms,
         None,
         None,
@@ -334,7 +363,7 @@ def _uncurated(
     words: Sequence[str],
     scope: str | None,
     documents: corpus.Documents,
-    loaded: Mapping[str, Entry],
+    pool: EvidencePool,
 ) -> list[evidence.Item]:
     """The rows under Uncurated for a query: pending evidence and open questions.
 
@@ -347,7 +376,7 @@ def _uncurated(
         (PENDING, OPEN_QUESTIONS),
         FOLLOW_UP,
         documents,
-        loaded,
+        pool,
     )
 
 
@@ -357,21 +386,20 @@ def session_rows(
     scope: str | None,
     documents: corpus.Documents,
     limit: int,
-    loaded: Mapping[str, Entry] | None = None,
+    pool: EvidencePool | None = None,
 ) -> list[evidence.Item]:
     """The best transcript rows for a query, from pending and archived harvests.
 
     This ranks every transcript row. The From sessions block takes its rows from here, after it
-    leaves out the rows that Uncurated shows. loaded is the cache for the query, or None to load it.
+    leaves out the rows that Uncurated shows. pool holds the query's evidence, or None to load it.
     """
     terms = search.query_terms(words)
     if not terms:
         return []
-    entries = (
-        _loaded(context.root, documents, words, SESSION_DIRECTORIES) if loaded is None else loaded
-    )
+    if pool is None:
+        pool = _pool(context.root, scope, documents, words, SESSION_DIRECTORIES)
     return evidence.select(
-        _evidence(context.root, scope, SESSION_DIRECTORIES, entries),
+        _evidence(context.root, scope, SESSION_DIRECTORIES, pool),
         terms,
         "transcript",
         None,
@@ -420,23 +448,12 @@ def _evidence(
     root: Path,
     scope: str | None,
     directories: Sequence[str],
-    loaded: Mapping[str, Entry],
+    pool: EvidencePool,
 ) -> list[Entry]:
-    """The cache entries of the evidence files in scope, in path order.
-
-    loaded holds the entries of every file that recall may search, so no file is loaded here.
-    """
-    match_context = scope is not None and areas.is_area_path(scope)
-    paths = sorted(
-        {
-            path
-            for directory in directories
-            for path in corpus.markdown_files(root, directory)
-            if _in_scope(path, scope) or (match_context and path.startswith("questions/"))
-        }
-    )
-    entries = [loaded[path] for path in paths if path in loaded]
-    if not match_context:
+    """The cache entries of the pool's files in directories that are in scope, in path order."""
+    paths = sorted({path for directory in directories for path in pool.paths[directory]})
+    entries = [pool.entries[path] for path in paths if path in pool.entries]
+    if not _matches_context(scope):
         return entries
 
     scope_area = areas.canonical_area(root, scope)

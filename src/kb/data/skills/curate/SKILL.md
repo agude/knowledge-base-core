@@ -209,7 +209,10 @@ kb curate finish RUN
 ```
 
 `finish` renumbers a destination whose section moved when its heading is still
-unique, and names `kb curate amend` for any other changed destination. The
+unique, and names `kb curate amend` for any other changed destination. It
+refuses an incorporated outcome when the commit would not change the
+destination article or would not contain it; restore the edit or amend the
+destination, then run it again. The
 commit message uses heading slugs for section destinations and keeps the
 numbered locator when the slug is empty. Repeated slugs receive numeric
 suffixes in article order.

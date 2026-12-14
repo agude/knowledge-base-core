@@ -7,7 +7,7 @@ import shlex
 import stat
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import cast
@@ -21,12 +21,12 @@ from kb import (
     curation,
     curation_view,
     dates,
+    destination_rules,
     evidence,
     git,
     git_paths,
     git_status,
     lint,
-    locators,
     lock,
     machine,
     model,
@@ -45,9 +45,9 @@ from kb.errors import KbError
 from kb.platform import config_file
 
 WHO = "curate"
-PENDING = "observations/pending"
-ARCHIVED = "observations/archived"
-BATCHES = "observations/batches"
+PENDING = publish.PENDING
+ARCHIVED = publish.ARCHIVED
+BATCHES = publish.BATCHES
 MAX_REPORT_ITEMS = curation.MAX_REPORT_ITEMS
 START_SPEC = Spec(
     usage="curate start [--no-sync] --max-bytes N [FILENAME...]",
@@ -121,6 +121,15 @@ SPEC = Spec(
 
 
 @dataclass(frozen=True)
+class Rewrite:
+    """New content for one file of a commit, which is put back when no commit results."""
+
+    path: str
+    original: bytes
+    replacement: bytes
+
+
+@dataclass(frozen=True)
 class QueueEntry:
     """One eligible pending observation, its parsed document, and its metadata warnings."""
 
@@ -167,9 +176,9 @@ def _start_command(words: Sequence[str]) -> int:
     raw_budget = parsed.values.get("--max-bytes")
     if raw_budget is None:
         raise START_SPEC.usage_error()
-    if not raw_budget.isascii() or not raw_budget.isdigit():
+    max_bytes = args.ascii_int(raw_budget)
+    if max_bytes is None:
         raise KbError(f"{WHO}: --max-bytes must be a nonnegative ASCII decimal integer")
-    max_bytes = int(raw_budget)
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:
@@ -553,9 +562,14 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     if committed is not None:
         return _resume_publication(root, committed, branch, no_push=no_push)
     _require_index_clean(root)
-    batch = _require_completed_members(root, git_directory, batch)
+    recorded = batch
+    batch = _recheck_completed_members(root, batch)
     changes = _publication_changes(root, batch)
-    verdict = publish.validate(root, changes, baseline=snapshot.read_head(root, WHO))
+    baseline = snapshot.read_head(root, WHO)
+    proposed_paths = publish.proposed_paths(baseline.files, changes)
+    _require_records_placed(batch, proposed_paths)
+    destination_rules.require_present(batch, proposed_paths)
+    verdict = publish.validate(root, changes, baseline=baseline)
     for finding in verdict.warnings:
         sys.stdout.write(f"{finding}\n")
     if verdict.blocking:
@@ -569,92 +583,93 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         git_directory,
         [change.path for change in changes],
         "publication",
-        lambda staged: publish.render_message(batch.id, batch, staged, snapshot.read_index(root)),
+        lambda staged: _publication_message(root, batch, staged),
+        _renumbering(root, recorded, batch),
     )
+    _report_renumbering(recorded, batch)
     if no_push:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
         return 0
     return _publish(root, commit, branch, new_commit=True)
 
 
-def _require_completed_members(
-    root: Path, git_directory: Path, batch: curation.Batch
-) -> curation.Batch:
+def _publication_message(
+    root: Path, batch: curation.Batch, staged: Sequence[publish.Change]
+) -> str:
+    """The commit message, after a check that the staged tree supports the outcomes it names."""
+    proposed = snapshot.read_index(root)
+    _require_records_placed(batch, proposed.files)
+    altered = publish.altered_records(root, batch, proposed)
+    if altered:
+        raise KbError(
+            f"{WHO}: the staged content differs from the validated content: {_listing(altered)}; "
+            "check the Git filters for these paths"
+        )
+    destination_rules.require_published(root, batch, proposed)
+    return publish.render_message(batch.id, batch, staged, proposed)
+
+
+def _require_records_placed(batch: curation.Batch, paths: Collection[str]) -> None:
+    """Refuse a commit that would lose the manifest or an archive, or keep a pending copy."""
+    problems = publish.misplaced_records(batch, paths)
+    if problems:
+        raise KbError(
+            f"{WHO}: the commit {_listing(problems)}; check whether Git ignores these paths"
+        )
+
+
+def _recheck_completed_members(root: Path, batch: curation.Batch) -> curation.Batch:
     """Recheck completed archives and recorded destinations before staging a new commit.
 
-    A destination section whose number changed but whose heading is still unique in its
-    article is renumbered in the manifest, and the change is reported.
+    Returns the batch with each moved destination section under its current number. Nothing is
+    written, so a later refusal leaves the manifest as it was.
     """
-    updated = batch
+    members: list[curation.Member] = []
     for member in batch.members:
-        if member.status != "complete":
-            continue
-        if _member_file_exists(root, PENDING, member.filename):
-            raise KbError(
-                f"{WHO}: completed member {member.filename} still has a pending copy; inspect manually"
-            )
-        if not _matches_snapshot(root, ARCHIVED, member, archive=True):
-            raise KbError(
-                f"{WHO}: completed archive {member.filename} is missing or changed; inspect manually"
-            )
-        if member.disposition in {"incorporated", "duplicate"}:
-            destinations = _requested_destinations(
-                root,
-                [item.locator for item in member.destinations],
-                member.disposition,
-                member.reason,
-            )
-            if destinations == member.destinations:
-                continue
-            renumbered = _renumbered_destinations(root, member)
-            if renumbered is None:
-                raise KbError(
-                    f"{WHO}: a destination heading changed for {member.filename}; correct it "
-                    f"with: kb curate amend {batch.id} {member.filename} LOCATOR..."
-                )
-            for old, new in zip(member.destinations, renumbered, strict=True):
-                if old.locator != new.locator:
-                    sys.stdout.write(
-                        f"Renumbered destination: {member.filename}: {old.locator} -> "
-                        f"{new.locator} | {new.heading}\n"
-                    )
-            updated = curation.replace_member(
-                updated, dataclasses.replace(member, destinations=renumbered)
-            )
-    if updated != batch:
-        _replace_manifest(git_directory, _batch_path(root, batch.id), updated)
+        if member.status == "complete":
+            _recheck_archive(root, member)
+            resolved = destination_rules.resolve_recorded(root, batch, member)
+            member = dataclasses.replace(member, destinations=resolved)
+        members.append(member)
+    # One replacement: each Batch validates all of its members.
+    updated = dataclasses.replace(batch, members=tuple(members))
+    destination_rules.require_incorporated(root, updated)
     return updated
 
 
-def _renumbered_destinations(
-    root: Path, member: curation.Member
-) -> tuple[curation.Destination, ...] | None:
-    """Destinations re-resolved by recorded heading, or None when one cannot be found once."""
-    result: list[curation.Destination] = []
-    for destination in member.destinations:
-        locator = locators.parse_locator(destination.locator)
-        fragment = locator.fragment
-        if fragment is None or locators.NUMBERED.fullmatch(fragment) is None:
-            current = _requested_destinations(
-                root, [destination.locator], cast(curation.Disposition, member.disposition), None
-            )
-            if current != (destination,):
-                return None
-            result.append(destination)
-            continue
-        if not (root / locator.path).is_file():
-            return None
-        document = corpus.read_document(root, locator.path)
-        level = 2 if "." not in fragment else 3
-        matches = [
-            item
-            for item in document.sections
-            if item.heading == destination.heading and item.level == level
-        ]
-        if len(matches) != 1:
-            return None
-        result.append(curation.Destination(f"{locator.path}#{matches[0].key}", destination.heading))
-    return tuple(result)
+def _recheck_archive(root: Path, member: curation.Member) -> None:
+    """Refuse a completed member with a pending copy, or whose archive is missing or changed."""
+    if _member_file_exists(root, PENDING, member.filename):
+        raise KbError(
+            f"{WHO}: completed member {member.filename} still has a pending copy; inspect manually"
+        )
+    if not _matches_snapshot(root, ARCHIVED, member, archive=True):
+        raise KbError(
+            f"{WHO}: completed archive {member.filename} is missing or changed; inspect manually"
+        )
+
+
+def _renumbering(root: Path, recorded: curation.Batch, current: curation.Batch) -> Rewrite | None:
+    """The manifest update for moved destinations, or None when none moved."""
+    if current == recorded:
+        return None
+    original = _batch_path(root, current.id).read_bytes()
+    if curation.load_batch(original.decode("utf-8")) != recorded:
+        raise KbError(f"{WHO}: the manifest of batch {current.id} changed while finish ran")
+    return Rewrite(
+        f"{BATCHES}/{current.id}.json", original, curation.render_batch(current).encode("utf-8")
+    )
+
+
+def _report_renumbering(recorded: curation.Batch, current: curation.Batch) -> None:
+    """Print each committed destination whose section number moved."""
+    for old_member, new_member in zip(recorded.members, current.members, strict=True):
+        for old, new in zip(old_member.destinations, new_member.destinations, strict=True):
+            if old.locator != new.locator:
+                sys.stdout.write(
+                    f"Renumbered destination: {new_member.filename}: {old.locator} -> "
+                    f"{new.locator} | {new.heading}\n"
+                )
 
 
 def _resume_publication(root: Path, commit: str, branch: str, *, no_push: bool) -> int:
@@ -770,34 +785,31 @@ def commit_set(
     paths: Sequence[str],
     name: str,
     render: Callable[[Sequence[publish.Change]], str],
+    rewrite: Rewrite | None = None,
 ) -> str:
     """Stage exactly these paths, commit them, and reconcile every failure before success.
 
     name labels the set in errors, such as "publication". render builds the message from the
     staged changes, where Git detects renames that the worktree status reports as a deletion
-    and an addition. Returns the new HEAD.
+    and an addition. render can refuse the staged set by raising KbError. rewrite
+    replaces one file of the set before staging, so render sees the complete staged set. The file
+    is put back when no commit results. Returns the new HEAD.
     """
     unstage_failed = f"{WHO}: cannot unstage the {name} set; inspect Git status"
     previous_head = head_commit(root)
-    pathspec = _write_scratch_file(git_directory, _nul_terminated(paths))
     text: Path | None = None
     commit_attempted = False
     expected_tree = ""
     subject = ""
     reported: str | None = None
+    rewritten = False
     try:
-        staged = git.run(
-            root,
-            "--literal-pathspecs",
-            "add",
-            "--all",
-            f"--pathspec-from-file={pathspec}",
-            "--pathspec-file-nul",
-            optional_locks=False,
-        )
-        if staged.returncode != 0:
-            detail = staged.stderr.rstrip("\n")
-            raise KbError(f"{WHO}: cannot stage the {name} set: {detail}")
+        if rewrite is not None:
+            if (root / rewrite.path).read_bytes() != rewrite.original:
+                raise KbError(f"{WHO}: {rewrite.path} changed while this command ran")
+            rewritten = True
+            _replace_manifest_bytes(git_directory, root / rewrite.path, rewrite.replacement)
+        _stage(root, git_directory, paths, name)
         names = _git_output(
             root,
             "diff",
@@ -889,11 +901,50 @@ def commit_set(
             raise KbError(
                 f"{unstage_failed}: {unstage_error}; original failure: {error}"
             ) from error
+        if rewrite is not None and rewritten:
+            try:
+                _undo_rewrite(root, git_directory, rewrite)
+            except (OSError, KbError) as undo_error:
+                raise KbError(
+                    f"{WHO}: cannot restore the {name} files: {undo_error}; "
+                    f"original failure: {error}"
+                ) from error
         raise
     finally:
-        pathspec.unlink(missing_ok=True)
         if text is not None:
             text.unlink(missing_ok=True)
+
+
+def _undo_rewrite(root: Path, git_directory: Path, rewrite: Rewrite) -> None:
+    """Put the original content back, unless another writer changed the file since."""
+    target = root / rewrite.path
+    content = target.read_bytes()
+    if content == rewrite.replacement:
+        _replace_manifest_bytes(git_directory, target, rewrite.original)
+    elif content != rewrite.original:
+        sys.stderr.write(
+            f"{WHO}: warning: {rewrite.path} changed while this command ran; left as it is\n"
+        )
+
+
+def _stage(root: Path, git_directory: Path, paths: Sequence[str], name: str) -> None:
+    """Stage exactly these paths. A deleted path must still be in the index."""
+    pathspec = _write_scratch_file(git_directory, _nul_terminated(paths))
+    try:
+        staged = git.run(
+            root,
+            "--literal-pathspecs",
+            "add",
+            "--all",
+            f"--pathspec-from-file={pathspec}",
+            "--pathspec-file-nul",
+            optional_locks=False,
+        )
+    finally:
+        pathspec.unlink(missing_ok=True)
+    if staged.returncode != 0:
+        detail = staged.stderr.rstrip("\n")
+        raise KbError(f"{WHO}: cannot stage the {name} set: {detail}")
 
 
 def _scan_message(git_directory: Path, message: str) -> None:
@@ -1113,7 +1164,7 @@ def _complete(
     if member is None:
         raise KbError(f"{WHO}: not a batch member")
     try:
-        destinations = _requested_destinations(root, destination_words, disposition, reason)
+        destinations = destination_rules.requested(root, destination_words, disposition, reason)
     except KbError as error:
         if member.status != "archiving":
             raise
@@ -1162,7 +1213,12 @@ def _complete(
     if original is None or not _matches_bytes(member, original):
         raise KbError(f"{WHO}: input is changed or missing")
     if disposition == "incorporated":
-        _require_changed_destinations(root, batch, destinations)
+        destination_rules.require_changed(
+            root,
+            batch,
+            destinations,
+            "write the fact with kb edit first, or settle it as a duplicate",
+        )
     if _member_file_bytes(root, ARCHIVED, member.filename) is not None:
         raise KbError(f"{WHO}: archive already exists: {ARCHIVED}/{member.filename}")
     _refuse_inbound_pending_references(root, member.filename)
@@ -1258,7 +1314,7 @@ def _resume_archive(
 ) -> str:
     """Apply the recovery table to an already persisted archive intent."""
     root = context.root
-    stored_destinations = _requested_destinations(
+    stored_destinations = destination_rules.requested(
         root,
         [destination.locator for destination in member.destinations],
         cast(curation.Disposition, member.disposition),
@@ -1326,98 +1382,22 @@ def _amend(
         raise KbError(f"{WHO}: only a completed incorporated or duplicate member can be amended")
     if _committed_batch(root, batch) is not None:
         raise KbError(f"{WHO}: batch {batch.id} is already committed")
-    destinations = _requested_destinations(
+    destinations = destination_rules.requested(
         root, destination_words, cast(curation.Disposition, member.disposition), None
     )
+    if member.disposition == "incorporated":
+        destination_rules.require_changed(
+            root,
+            batch,
+            destinations,
+            "write the fact with kb edit first, or name an article that the batch changed",
+        )
     amended = dataclasses.replace(member, destinations=destinations)
     _replace_manifest(
         git_directory, _batch_path(root, batch.id), curation.replace_member(batch, amended)
     )
     listing = ", ".join(destination.locator for destination in destinations)
     return f"Amended: {filename} -> {listing}\n"
-
-
-def _require_changed_destinations(
-    root: Path, batch: curation.Batch, destinations: Sequence[curation.Destination]
-) -> None:
-    """Refuse an incorporated outcome whose destination article the batch has not changed.
-
-    An incorporated fact was written in this batch, so each destination article differs from
-    the batch's base commit. A fact the article already held is a duplicate instead.
-    """
-    if batch.base_commit is None:
-        return
-    for relpath in sorted({item.locator.split("#", 1)[0] for item in destinations}):
-        if not _changed_since(root, batch.base_commit, relpath):
-            raise KbError(
-                f"{WHO}: {relpath} is unchanged since the batch started; write the fact with "
-                "kb edit first, or settle it as a duplicate"
-            )
-
-
-def _changed_since(root: Path, base: str, relpath: str) -> bool:
-    """Whether the worktree copy of relpath differs from base, or base lacks it."""
-    if git.run(root, "cat-file", "-e", f"{base}:./{relpath}").returncode != 0:
-        return True
-    result = git.run(root, "diff", "--quiet", base, "--", relpath)
-    if result.returncode not in (0, 1):
-        raise KbError(f"{WHO}: cannot compare {relpath} with the batch base: {result.stderr}")
-    return result.returncode == 1
-
-
-def _requested_destinations(
-    root: Path,
-    words: Sequence[str],
-    disposition: curation.Disposition,
-    reason: str | None,
-) -> tuple[curation.Destination, ...]:
-    """Resolve, canonicalize, and validate a caller's outcome destinations."""
-    if disposition == "ephemeral":
-        if words:
-            raise KbError(f"{WHO}: ephemeral outcome does not accept destinations")
-        if reason is None or not reason.strip() or "\n" in reason or "\r" in reason:
-            raise KbError(f"{WHO}: ephemeral outcome needs a nonempty single-line --reason")
-        return ()
-    if reason is not None:
-        raise KbError(f"{WHO}: --reason is only valid for an ephemeral outcome")
-    if not words:
-        raise KbError(f"{WHO}: {disposition} outcome needs at least one knowledge destination")
-
-    destinations: list[curation.Destination] = []
-    seen: set[str] = set()
-    for word in words:
-        locator = locators.parse_locator(word)
-        relpath = corpus.resolve_path(root, locator.path, WHO)
-        if relpath is None:
-            raise KbError(f"{WHO}: no such destination: {word}")
-        if not relpath.startswith("knowledge/") or not relpath.endswith(".md"):
-            raise KbError(f"{WHO}: destination must resolve under knowledge/: {relpath}")
-        path = root / relpath
-        if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
-            raise KbError(f"{WHO}: destination must name a contained Markdown file: {relpath}")
-        document = corpus.read_document(root, relpath)
-        fragment = locator.fragment
-        heading: str | None = None
-        if fragment is not None:
-            selection = locators.select(document, fragment)
-            if selection is None:
-                available = [f"  {item}" for item in locators.outline(document)]
-                raise KbError(
-                    "\n".join(
-                        [f"{WHO}: {relpath} has no section {fragment}. Its locators:", *available]
-                    )
-                )
-            heading = selection.heading
-        if disposition == "duplicate" and (
-            fragment is None or locators.NUMBERED.fullmatch(fragment) is None
-        ):
-            raise KbError(f"{WHO}: duplicate destinations must name numbered sections")
-        canonical = relpath if fragment is None else f"{relpath}#{fragment}"
-        if canonical in seen:
-            continue
-        seen.add(canonical)
-        destinations.append(curation.Destination(canonical, heading))
-    return tuple(destinations)
 
 
 def _same_outcome(
@@ -1498,8 +1478,13 @@ def _batch_path(root: Path, run_id: str) -> Path:
 
 
 def _replace_manifest(git_directory: Path, target: Path, batch: curation.Batch) -> None:
+    """Atomically replace one existing manifest with a batch's current state."""
+    _replace_manifest_bytes(git_directory, target, curation.render_batch(batch).encode("utf-8"))
+
+
+def _replace_manifest_bytes(git_directory: Path, target: Path, content: bytes) -> None:
     """Atomically replace one existing manifest from the common Git scratch directory."""
-    temporary = _write_scratch_file(git_directory, curation.render_batch(batch).encode("utf-8"))
+    temporary = _write_scratch_file(git_directory, content)
     try:
         if target.is_symlink() or not target.is_file():
             raise KbError(f"{WHO}: batch manifest is missing or unsafe: {target.name}")

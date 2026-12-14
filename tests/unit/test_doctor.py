@@ -38,11 +38,6 @@ def fake_kb(directory: Path, body: str) -> Path:
     return path
 
 
-def test_the_store_root_comes_from_the_environment_or_the_default(tmp_path: Path) -> None:
-    assert doctor._store({"X": str(tmp_path / "a")}, "X", tmp_path / "d") == tmp_path / "a"
-    assert doctor._store({}, "X", tmp_path / "d") == tmp_path / "d"
-
-
 def test_json_objects_are_read_or_defaulted_and_bad_json_is_reported(tmp_path: Path) -> None:
     assert doctor._json_object(tmp_path / "absent.json") == {}
     listed = tmp_path / "list.json"

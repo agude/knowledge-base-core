@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -26,6 +27,7 @@ from kb import (
     remote,
     secrets,
     sync_state,
+    transcript_scan,
     triage,
 )
 from kb.commands import sync
@@ -39,6 +41,9 @@ NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
 START = NOW - timedelta(hours=3)
 GOOSE_SCRIPT = (
     Path(__file__).resolve().parents[1] / "fixtures" / "transcripts" / "goose" / "sessions.sql"
+)
+ANTIGRAVITY_FIXTURE = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "transcripts" / "antigravity"
 )
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -317,7 +322,9 @@ def test_sync_harvests_reports_record_counts_and_completes_remote_step(
         lambda *args, **_kwargs: (_ for _ in ()).throw(OSError("recovery")),
     )
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(
@@ -353,7 +360,9 @@ def test_sync_pushes_after_a_session_is_skipped_then_exits_one(
     candidate = harvest.Candidate(make_session(), START)
     monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(
@@ -385,7 +394,9 @@ def test_sync_with_harvest_and_dirty_tree_stops_remote_sync(
 ) -> None:
     root = make_repo(tmp_path / "content")
     monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
-    monkeypatch.setattr(sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((), ()))
+    monkeypatch.setattr(
+        transcript_scan, "scan_transcripts", lambda *_, **__: transcript_scan.ScanResult((), ())
+    )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(
         harvest, "reconstruct_state", lambda *args, **kwargs: harvest.HarvestState({}, {})
@@ -411,7 +422,9 @@ def test_status_reports_backlog_and_remote_errors(
 
     candidate = harvest.Candidate(make_session(), START)
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(remote, "fetch_status", lambda _: (sync.RemoteStatus("main", 2, 3), None))
@@ -420,9 +433,11 @@ def test_status_reports_backlog_and_remote_errors(
     assert "Ready: 1" in captured and "Ahead: 2" in captured and "Behind: 3" in captured
 
     monkeypatch.setattr(
-        sync,
+        transcript_scan,
         "scan_transcripts",
-        lambda *_, **__: sync.ScanResult((candidate,), (sync.Failure("broken", "cannot read"),)),
+        lambda *_, **__: transcript_scan.ScanResult(
+            (candidate,), (transcript_scan.Failure("broken", "cannot read"),)
+        ),
     )
     assert sync._status(root, {}, "test-host", NOW, START - timedelta(days=1)) == 1
     assert "sync: skipped session broken: cannot read" in capsys.readouterr().err
@@ -438,7 +453,9 @@ def test_dry_run_without_cutoff_and_with_preparation_failure(
     plan = make_plan()
     selection = harvest.Selection((plan,), 1, 0, ("rewritten",))
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(
@@ -462,7 +479,9 @@ def test_dry_run_reports_prepared_observations_redactions_and_record_counts(
     plan = make_plan(candidate.session, part=2)
     selection = harvest.Selection((plan,), 1, 0, ())
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(
@@ -485,7 +504,7 @@ def test_dry_run_reports_prepared_observations_redactions_and_record_counts(
 def test_dry_run_wraps_filesystem_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = make_repo(tmp_path / "content")
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: (_ for _ in ()).throw(OSError("no"))
+        transcript_scan, "scan_transcripts", lambda *_, **__: (_ for _ in ()).throw(OSError("no"))
     )
     with pytest.raises(KbError, match="sync: dry-run failed: no"):
         sync._dry_run(root, root / ".git", {}, "host", NOW, START)
@@ -500,7 +519,7 @@ def test_scan_transcripts_reads_goose_sessions_and_reports_an_unreadable_databas
         connection.executescript(GOOSE_SCRIPT.read_text(encoding="utf-8"))
     environ = {"GOOSE_PATH_ROOT": str(tmp_path / "goose")}
 
-    result = sync.scan_transcripts(environ)
+    result = transcript_scan.scan_transcripts(environ)
 
     assert result.failures == ()
     assert [
@@ -509,10 +528,54 @@ def test_scan_transcripts_reads_goose_sessions_and_reports_an_unreadable_databas
     ] == [("goose", "20261025_1", None), ("goose", "20261025_2", "20261025_1")]
     assert result.candidates[0].modified == datetime(2026, 10, 25, 9, 5, tzinfo=UTC)
     (sessions / "sessions.db").write_bytes(b"not a database\n" * 100)
-    failed = sync.scan_transcripts(environ)
+    failed = transcript_scan.scan_transcripts(environ)
     assert failed.candidates == ()
     assert [(failure.session, failure.reason) for failure in failed.failures] == [
         ("goose", "cannot read session database: file is not a database")
+    ]
+
+
+def test_scan_transcripts_reads_antigravity_sessions_and_reports_a_bad_database(
+    tmp_path: Path,
+) -> None:
+    ag_root = tmp_path / "antigravity"
+    shutil.copytree(ANTIGRAVITY_FIXTURE / "brain", ag_root / "brain")
+    with closing(sqlite3.connect(ag_root / "conversation_summaries.db")) as connection:
+        connection.executescript(
+            (ANTIGRAVITY_FIXTURE / "summaries.sql").read_text(encoding="utf-8")
+        )
+    environ = {"ANTIGRAVITY_APP_DATA_DIR": str(ag_root)}
+
+    result = transcript_scan.scan_transcripts(environ)
+
+    assert result.failures == ()
+    assert [
+        (c.session.app, c.session.id, c.session.project, c.session.parent_session)
+        for c in result.candidates
+    ] == [
+        ("antigravity", "ag-main-1", "/fixture/antigravity-project", None),
+        ("antigravity", "ag-sub-1", "/fixture/antigravity-project", "ag-main-1"),
+    ]
+    (ag_root / "conversation_summaries.db").write_bytes(b"not a database\n" * 100)
+    bad = transcript_scan.scan_transcripts(environ)
+    assert [(f.session, f.reason) for f in bad.failures] == [
+        ("antigravity", "cannot read conversation summaries: file is not a database")
+    ]
+    assert len(bad.candidates) == 2
+    assert {c.session.id: c.session.parent_session for c in bad.candidates} == {
+        "ag-main-1": None,
+        "ag-sub-1": "ag-main-1",
+    }
+
+    (ag_root / "conversation_summaries.db").unlink()
+    bad_utf8 = (
+        ag_root / "brain" / "ag-bad-utf8" / ".system_generated" / "logs" / "transcript_full.jsonl"
+    )
+    bad_utf8.parent.mkdir(parents=True)
+    bad_utf8.write_bytes(b"\xff\xfe")
+    utf8_result = transcript_scan.scan_transcripts(environ)
+    assert [(f.session, f.reason) for f in utf8_result.failures] == [
+        ("ag-bad-utf8", "transcript is not UTF-8")
     ]
 
 
@@ -538,7 +601,7 @@ def test_scan_transcripts_parses_claude_and_codex_and_reports_bad_files(
         '{"type":"session_meta","payload":{"id":"codex","cwd":"/codex"}}\n',
         encoding="utf-8",
     )
-    result = sync.scan_transcripts(
+    result = transcript_scan.scan_transcripts(
         {"CLAUDE_CONFIG_DIR": str(claude_root), "CODEX_HOME": str(codex_root)}
     )
     assert {candidate.session.id for candidate in result.candidates} == {
@@ -549,8 +612,8 @@ def test_scan_transcripts_parses_claude_and_codex_and_reports_bad_files(
     assert any(failure.reason == "transcript is not UTF-8" for failure in result.failures)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    empty = sync.scan_transcripts({})
-    assert empty == sync.ScanResult((), ())
+    empty = transcript_scan.scan_transcripts({})
+    assert empty == transcript_scan.ScanResult((), ())
 
 
 THREAD = "01a25be0-41db-7982-9a51-22d7b310fc70"
@@ -595,7 +658,7 @@ def segment_meta() -> dict[str, object]:
 
 
 def scan_codex(tmp_path: Path) -> dict[str | None, Session]:
-    result = sync.scan_transcripts({"CODEX_HOME": str(tmp_path / "codex")})
+    result = transcript_scan.scan_transcripts({"CODEX_HOME": str(tmp_path / "codex")})
     assert result.failures == ()
     return {candidate.session.id: candidate.session for candidate in result.candidates}
 
@@ -691,14 +754,14 @@ def test_a_codex_segment_without_its_thread_file_keeps_its_own_context(tmp_path:
 def test_read_candidate_reports_io_and_identity_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    failures: list[sync.Failure] = []
+    failures: list[transcript_scan.Failure] = []
     candidates: list[harvest.Candidate] = []
     missing = tmp_path / "missing.jsonl"
-    sync._read_candidate(missing, failures, candidates, "claude-code")
+    transcript_scan._read_candidate(missing, failures, candidates, "claude-code")
     assert failures[-1].reason.startswith("cannot read transcript")
     invalid = tmp_path / "rollout-no-id.jsonl"
     invalid.write_text("{}\n", encoding="utf-8")
-    sync._read_candidate(invalid, failures, candidates, "codex")
+    transcript_scan._read_candidate(invalid, failures, candidates, "codex")
     assert failures[-1].reason == "no filename-matching session metadata"
     valid = tmp_path / "good.jsonl"
     valid.write_text("{}\n", encoding="utf-8")
@@ -712,7 +775,7 @@ def test_read_candidate_reports_io_and_identity_failures(
             else original(self, **kwargs)
         ),
     )
-    sync._read_candidate(valid, failures, candidates, "claude-code")
+    transcript_scan._read_candidate(valid, failures, candidates, "claude-code")
     assert "Denied" in failures[-1].reason
 
 
@@ -1754,7 +1817,9 @@ def test_a_sync_commit_git_reports_as_failed_succeeds_and_records_the_warning(
     candidate = harvest.Candidate(make_session(), START)
     monkeypatch.setattr(sync, "recover", lambda *args, **_kwargs: None)
     monkeypatch.setattr(
-        sync, "scan_transcripts", lambda *_, **__: sync.ScanResult((candidate,), ())
+        transcript_scan,
+        "scan_transcripts",
+        lambda *_, **__: transcript_scan.ScanResult((candidate,), ()),
     )
     monkeypatch.setattr(sync, "_head_records", lambda _: ())
     monkeypatch.setattr(

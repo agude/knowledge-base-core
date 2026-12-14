@@ -8,7 +8,6 @@ so the sessions are one consistent snapshot while Goose writes.
 
 import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import groupby
@@ -16,6 +15,7 @@ from operator import itemgetter
 from pathlib import Path
 
 from kb import dates
+from kb.hosts.sqlite_reader import read_transaction
 from kb.shellcalls import Invocation, invocations, sole_invocation
 from kb.transcripts import (
     App,
@@ -143,9 +143,7 @@ def _sessions(root: Path) -> Iterator[tuple[Header, list[Row]]]:
     except ImportError as error:
         raise DatabaseError("this Python has no sqlite3 module") from error
     try:
-        uri = f"{database.resolve().as_uri()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as connection:
-            connection.execute("BEGIN")
+        with read_transaction(database) as connection:
             headers = {
                 header.id: header
                 for header in map(_header, connection.execute(SESSIONS))
@@ -251,7 +249,10 @@ def _shell_command(item: Mapping[str, object]) -> str | None:
     if not isinstance(call, Mapping) or call.get("status") != "success":
         return None
     value = call.get("value")
-    if not isinstance(value, Mapping) or value.get("name") not in SHELL_TOOLS:
+    if not isinstance(value, Mapping):
+        return None
+    name = value.get("name")
+    if not isinstance(name, str) or name not in SHELL_TOOLS:
         return None
     arguments = value.get("arguments")
     command = arguments.get("command") if isinstance(arguments, Mapping) else None

@@ -10,7 +10,7 @@ from typing import Literal
 
 from kb import dates
 
-App = Literal["claude-code", "codex", "goose"]
+App = Literal["claude-code", "codex", "goose", "antigravity"]
 Role = Literal["user", "assistant"]
 # Why a kb call's output is not usable: no paired result, a command that shares its output
 # with another call, a batch of results, output that is still incomplete, or an output shape

@@ -146,9 +146,15 @@ def test_reconstruct_state_counts_records_from_former_names_of_this_host() -> No
 
 
 def test_reconstruct_state_reads_each_host_app_as_its_own_session() -> None:
-    records = tuple(record(app=app, session_id="shared-id") for app in ("codex", "goose"))
+    records = tuple(
+        record(app=app, session_id="shared-id") for app in ("codex", "goose", "antigravity")
+    )
     state = reconstruct_state(records, (), "host-a")
-    assert set(state.parts) == {("codex", "shared-id"), ("goose", "shared-id")}
+    assert set(state.parts) == {
+        ("codex", "shared-id"),
+        ("goose", "shared-id"),
+        ("antigravity", "shared-id"),
+    }
 
 
 def test_reconstruct_state_falls_back_to_timestamp_range_when_ids_changed() -> None:

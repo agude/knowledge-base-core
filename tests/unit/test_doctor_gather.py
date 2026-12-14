@@ -5,6 +5,7 @@ and fault injection. End-to-end subprocess executions also contribute coverage.
 """
 
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +24,9 @@ from kb.sync_state import SyncState
 NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
 GOOSE_SCRIPT = (
     Path(__file__).resolve().parents[1] / "fixtures" / "transcripts" / "goose" / "sessions.sql"
+)
+ANTIGRAVITY_FIXTURE = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "transcripts" / "antigravity"
 )
 
 
@@ -256,6 +260,34 @@ def test_capture_checks_the_goose_root_and_counts_its_old_ready_sessions(
         assert unreadable.message == f"unreadable transcript root: {sessions}"
     finally:
         sessions.chmod(0o755)
+
+
+def test_capture_checks_the_antigravity_root_and_counts_its_old_ready_sessions(
+    machine: doctor.Context, tmp_path: Path
+) -> None:
+    ag_root = tmp_path / "antigravity"
+    brain = ag_root / "brain"
+    shutil.copytree(ANTIGRAVITY_FIXTURE / "brain", brain)
+    old_mtime = datetime(2026, 10, 25, 9, 4, tzinfo=UTC).timestamp()
+    for log in brain.glob("*/.system_generated/logs/transcript_full.jsonl"):
+        os.utime(log, (old_mtime, old_mtime))
+    context = replace(
+        machine, environ={**machine.environ, "ANTIGRAVITY_APP_DATA_DIR": str(ag_root)}
+    )
+
+    assert by_name(doctor.gather(context))["capture"].state == "pass"
+    later = replace(context, now=NOW + timedelta(days=30))
+    old = by_name(doctor.gather(later))["capture"]
+    assert old.message.startswith("2 ready transcript(s) older than 20 days")
+
+    brain.chmod(0)
+    try:
+        if os.access(brain, os.R_OK | os.X_OK):
+            pytest.skip("this account can read a directory with mode 0")
+        unreadable = by_name(doctor.gather(context))["capture"]
+        assert unreadable.message == f"unreadable transcript root: {brain}"
+    finally:
+        brain.chmod(0o755)
 
 
 def test_capture_without_a_harvest_cutoff_reports_it_and_no_root_reports_the_problem(
