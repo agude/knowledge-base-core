@@ -62,13 +62,12 @@ def test_front_matter_title_and_updated_are_checked() -> None:
     ]
 
 
-def test_long_and_duplicate_h2_sections_are_warnings() -> None:
-    long_section = "## Same\n" + "body\n" * 50
+def test_duplicate_h2_is_a_warning_and_section_length_is_not_checked() -> None:
+    long_section = "## Same\n" + "body\n" * 500
     text = valid_article("# Example\n" + long_section + "## Same\n")
 
     assert inspect(text) == [
-        (6, "warning", "H2 is 51 lines (max 50): Same"),
-        (57, "warning", "duplicate H2 text: Same"),
+        (507, "warning", "duplicate H2 text: Same"),
     ]
 
 

@@ -36,8 +36,7 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
         "knowledge/rules/frontmatter-block-lists.md:8: warning: deprecated: front matter sources\n"
         "knowledge/rules/heading-errors.md:7: error: second H1 (one article, one H1)\n"
         "knowledge/rules/heading-errors.md:8: error: unclosed code fence\n"
-        "knowledge/rules/heading-warnings.md:7: warning: H2 is 51 lines (max 50): Repeated heading\n"
-        "knowledge/rules/heading-warnings.md:58: warning: duplicate H2 text: Repeated heading\n"
+        "knowledge/rules/heading-warnings.md:9: warning: duplicate H2 text: Repeated heading\n"
         "knowledge/rules/invalid-date.md:3: error: updated is not a YYYY-MM-DD date\n"
         "knowledge/rules/metadata-unclosed.md:9: error: section metadata comment is unclosed\n"
         "knowledge/rules/metadata-values.md:9: warning: deprecated: section marker\n"
@@ -62,7 +61,7 @@ def test_rule_fixtures_report_only_their_expected_findings(kb: Kb) -> None:
         "knowledge/rules/section-metadata.md:58: warning: deprecated: section marker\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing title\n"
         "knowledge/rules/unclosed-front-matter.md:1: error: front matter missing updated\n"
-        "Lint: 11 errors, 18 warnings in 15 file(s)\n"
+        "Lint: 11 errors, 17 warnings in 15 file(s)\n"
     )
     assert result.stderr == ""
 
@@ -82,11 +81,9 @@ def test_warning_only_output_exits_successfully(kb: Kb) -> None:
 
     assert result.returncode == 0
     assert result.stdout == (
-        "knowledge/rules/heading-warnings.md:7: warning: "
-        "H2 is 51 lines (max 50): Repeated heading\n"
-        "knowledge/rules/heading-warnings.md:58: warning: "
+        "knowledge/rules/heading-warnings.md:9: warning: "
         "duplicate H2 text: Repeated heading\n"
-        "Lint: 0 errors, 2 warnings in 1 file(s)\n"
+        "Lint: 0 errors, 1 warning in 1 file(s)\n"
     )
     assert result.stderr == ""
 
@@ -109,9 +106,8 @@ def test_reports_structural_findings_in_path_and_line_order(kb: Kb) -> None:
     assert result.stdout == (
         "knowledge/sample.md:3: error: updated is not a YYYY-MM-DD date\n"
         "knowledge/sample.md:6: error: second H1 (one article, one H1)\n"
-        "knowledge/sample.md:7: warning: H2 is 51 lines (max 50): Repeated\n"
         "knowledge/sample.md:58: warning: duplicate H2 text: Repeated\n"
-        "Lint: 2 errors, 2 warnings in 1 file(s)\n"
+        "Lint: 2 errors, 1 warning in 1 file(s)\n"
     )
     assert result.stderr == ""
 

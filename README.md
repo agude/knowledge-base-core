@@ -265,9 +265,9 @@ to check only the records and their links. Article paths can name one
 article or a directory under `knowledge/`.
 The command reports errors for missing or invalid
 front matter, H1 and code-fence problems, missing local Markdown-link targets, and
-unresolved fragments. It warns when an H2 is longer than 50 lines, repeats
-another H2, or contains a date. It also warns if `## Related` precedes
-another H2 or the article exceeds 300 lines or 15 H2 sections.
+unresolved fragments. It warns when an H2 repeats another H2 or contains a
+date, and when `## Related` precedes another H2. Article and section length
+are not checked.
 External URLs, `mailto:`, and absolute paths
 are not checked. A local link that escapes the content repository is an error.
 

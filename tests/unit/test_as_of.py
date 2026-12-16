@@ -86,17 +86,9 @@ def test_dated_h2_and_misplaced_related_warn() -> None:
     ]
 
 
-@pytest.mark.parametrize("sections,lines", [(15, 300), (15, 301), (16, 300), (16, 301)])
-def test_article_size_thresholds(sections: int, lines: int) -> None:
-    body = ARTICLE + "".join(f"## Section {number}\n" for number in range(sections))
-    body += "Text\n" * (lines - body.count("\n"))
+def test_article_size_is_not_checked() -> None:
+    body = ARTICLE + "".join(f"## Section {number}\n" for number in range(40))
+    body += "Text\n" * 1000
     document = model.parse("knowledge/example.md", body)
 
-    expected = []
-    if sections > 15:
-        expected.append("article has 16 H2 sections (max 15)")
-    if lines > 300:
-        expected.append("article has 301 lines (max 300)")
-    assert [finding.message for finding in lint.check_document(document) if finding.line == 1] == (
-        expected
-    )
+    assert lint.check_document(document) == []

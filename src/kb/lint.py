@@ -13,9 +13,6 @@ from kb.model import Document
 
 ARTICLES_ROOT = "knowledge"
 _ASSET_SUFFIXES = frozenset({".gif", ".jpeg", ".jpg", ".pdf", ".png", ".svg", ".webp"})
-MAX_H2_LINES = 50
-MAX_ARTICLE_LINES = 300
-MAX_ARTICLE_H2S = 15
 DEFAULT_STALE_LIMIT = 20
 _EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _INLINE_CODE = re.compile(r"`+[^`]*`+")
@@ -438,28 +435,12 @@ def _check_headings(document: Document, findings: list[Finding]) -> None:
         )
 
     h2s = [section for section in document.sections if section.level == 2]
-    for count, maximum, unit in (
-        (len(document.lines), MAX_ARTICLE_LINES, "lines"),
-        (len(h2s), MAX_ARTICLE_H2S, "H2 sections"),
-    ):
-        if count > maximum:
-            _add(findings, document, 1, "warning", f"article has {count} {unit} (max {maximum})")
-
     seen_headings: set[str] = set()
     for section in h2s:
         if dates.heading_has_date(section.heading):
             _add(findings, document, section.start + 1, "warning", "H2 heading contains a date")
         if section.heading == "Related" and section != h2s[-1]:
             _add(findings, document, section.start + 1, "warning", "Related must be the last H2")
-        line_count = section.end - section.start
-        if line_count > MAX_H2_LINES:
-            _add(
-                findings,
-                document,
-                section.start + 1,
-                "warning",
-                f"H2 is {line_count} lines (max {MAX_H2_LINES}): {section.heading}",
-            )
         if section.heading in seen_headings:
             _add(
                 findings,
