@@ -93,14 +93,41 @@ def test_depth_requires_a_value(kb: Kb) -> None:
     assert result.stderr == "Option --depth requires an argument\n"
 
 
-def test_two_paths_is_a_usage_error(kb: Kb) -> None:
-    result = kb("map", "infra", "rules")
+def test_several_paths_list_each_article_once_in_path_order(kb: Kb) -> None:
+    result = kb(
+        "map",
+        "knowledge/infra/plex.md",
+        "infra",
+        "knowledge/rules/section-metadata.md",
+        "knowledge/infra/nas.md",
+    )
+    assert result.returncode == 0, result.stderr
+    assert file_lines(result.stdout) == [
+        "knowledge/infra/backups.md | Backups",
+        "knowledge/infra/nas.md | NAS",
+        "knowledge/infra/plex.md | Plex",
+        "knowledge/infra/shelf-counts.md | Shelf counts",
+        "knowledge/infra/shelves.md | Shelves",
+        "knowledge/infra/syncthing.md | Syncthing",
+        "knowledge/rules/section-metadata.md | Section Metadata",
+    ]
+
+
+def test_depth_one_counts_the_combined_articles(kb: Kb) -> None:
+    result = kb("map", "--depth", "1", "infra", "knowledge/infra/nas.md", "sources")
+    assert result.returncode == 0
+    assert result.stdout == "knowledge/infra | 6 articles\nsources | 1 article\n"
+
+
+def test_a_missing_path_among_several_prints_nothing(kb: Kb) -> None:
+    result = kb("map", "infra", "nope", "rules")
     assert result.returncode == 1
-    assert result.stderr == "Usage: kb map [PATH] [--depth 1|2|3]\n"
+    assert result.stdout == ""
+    assert result.stderr == "kb map: no such path: nope\n"
 
 
 @pytest.mark.parametrize("flag", ["-h", "--help"])
 def test_help_names_the_command(kb: Kb, flag: str) -> None:
     result = kb("map", flag)
     assert result.returncode == 0
-    assert result.stdout.startswith("Usage: kb map [PATH] [--depth 1|2|3]\n")
+    assert result.stdout.startswith("Usage: kb map [PATH...] [--depth 1|2|3]\n")

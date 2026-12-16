@@ -85,9 +85,12 @@ def test_a_missing_path_is_reported(content: Path) -> None:
         map_command.run(["nope"])
 
 
-def test_too_many_paths_print_usage(content: Path) -> None:
-    with pytest.raises(KbError, match=r"^Usage: kb map \[PATH\]"):
-        map_command.run(["infra", "rules"])
+def test_a_later_missing_path_is_refused_before_any_output(
+    content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(KbError, match=r"^kb map: no such path: nope$"):
+        map_command.run(["infra", "nope"])
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("depth", ["0", "4", "x"])

@@ -1,4 +1,4 @@
-"""kb map: list the articles under a path, with their H2 and H3 sections."""
+"""kb map: list the articles under one or more paths, with their H2 and H3 sections."""
 
 import os
 import sys
@@ -16,10 +16,11 @@ from kb.model import Document
 WHO = "kb map"
 DEFAULT_PATH = "knowledge"
 SPEC = Spec(
-    usage="map [PATH] [--depth 1|2|3]",
+    usage="map [PATH...] [--depth 1|2|3]",
     summary=(
-        "List the articles under PATH (default knowledge/). Depth 1 counts articles per\n"
-        "directory. Depth 2 lists each article with its H2 sections. Depth 3 adds H3 sections."
+        "List the articles under each PATH (default knowledge/), files and directories alike,\n"
+        "once each and sorted by path. Depth 1 counts articles per directory. Depth 2 lists\n"
+        "each article with its H2 sections. Depth 3 adds H3 sections."
     ),
     valued=frozenset({"--depth"}),
 )
@@ -31,15 +32,17 @@ def run(words: Sequence[str]) -> int:
     if parsed.help:
         sys.stdout.write(SPEC.help_text())
         return 0
-    if len(parsed.words) > 1:
-        raise SPEC.usage_error()
     depth = args.choice_int(parsed.values.get("--depth", "2"), "--depth", (1, 2, 3))
     context = load(os.environ, sys.platform, Path.home())
-    path = parsed.words[0] if parsed.words else DEFAULT_PATH
-    relpath = corpus.resolve_path(context.root, path, WHO)
-    if relpath is None:
-        raise KbError(f"{WHO}: no such path: {path}")
-    paths = corpus.markdown_files(context.root, relpath)
+    relpaths: list[str] = []
+    for path in parsed.words or [DEFAULT_PATH]:
+        relpath = corpus.resolve_path(context.root, path, WHO)
+        if relpath is None:
+            raise KbError(f"{WHO}: no such path: {path}")
+        relpaths.append(relpath)
+    paths = sorted(
+        {found for relpath in relpaths for found in corpus.markdown_files(context.root, relpath)}
+    )
     if depth == 1:
         lines = area_lines(paths)
     else:

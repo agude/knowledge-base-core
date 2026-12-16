@@ -49,7 +49,7 @@ kb doctor
 ```sh
 kb recall QUERY...    # find the curated sections that answer a query
 kb read LOCATOR...    # print the text that each locator names
-kb map [PATH]         # list the articles under PATH, with their sections
+kb map [PATH...]      # list the articles under each PATH, with their sections
 kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict]  # check articles before publication
