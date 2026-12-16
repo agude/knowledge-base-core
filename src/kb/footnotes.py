@@ -15,6 +15,13 @@ _INLINE = re.compile(
     re.DOTALL,
 )
 
+# An observation locator written as plain prose, outside a code span. A preceding
+# word character, slash, or opening parenthesis means a longer path or a link target.
+_BARE_OBSERVATION = re.compile(
+    r"(?<![\w/(.-])observations/[^\s`<>()\[\]]+?\.md(?:#[^\s`<>()\[\];,]+)?"
+)
+_TRAILING = ".,;:"
+
 # Keep definitions in source order and use block maps for exact edit spans.
 # The model supplies line boundaries. Inline scanning retains token line numbers.
 _BLOCKS = (
@@ -43,6 +50,9 @@ class Definition:
     end: int
     references: tuple[Reference, ...]
     observations: tuple[Observation, ...]
+    # Observation locators in the definition's prose without backticks. Citation checks
+    # read only inline code, so these escape validation.
+    bare_observations: tuple[Observation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,7 +108,7 @@ def parse(lines: Sequence[str], start: int) -> Footnotes:
     for node in _blocks(tree):
         if node.type == "inline":
             assert node.map is not None
-            refs, _ = _scan(node.content, start + node.map[0])
+            refs, _, _ = _scan(node.content, start + node.map[0])
             references.extend(refs)
         elif node.type == "footnote_reference":
             assert node.map is not None
@@ -141,18 +151,21 @@ def _definition(
 ) -> tuple[Definition, set[int]]:
     references: list[Reference] = []
     observations: list[Observation] = []
+    bare: list[Observation] = []
     code_lines: set[int] = set()
     for child in _blocks(node):
         if child.map is None:
             continue
         child_start, child_end = child.map
         if child.type == "inline":
-            refs, locators = _scan(child.content, offset + child_start)
+            refs, locators, plain = _scan(child.content, offset + child_start)
             references.extend(refs)
             observations.extend(locators)
+            bare.extend(plain)
         elif child.type in {"code_block", "fence", "html_block"}:
             code_lines.update(range(offset + child_start, offset + child_end))
-    return Definition(label, first, end, tuple(references), tuple(observations)), code_lines
+    definition = Definition(label, first, end, tuple(references), tuple(observations), tuple(bare))
+    return definition, code_lines
 
 
 def strip_reference_labels(text: str) -> str:
@@ -160,16 +173,32 @@ def strip_reference_labels(text: str) -> str:
     return _INLINE.sub(lambda match: " " if match["label"] else match[0], text)
 
 
-def _scan(text: str, start: int) -> tuple[tuple[Reference, ...], tuple[Observation, ...]]:
+def _scan(
+    text: str, start: int
+) -> tuple[tuple[Reference, ...], tuple[Observation, ...], tuple[Observation, ...]]:
+    """Footnote references, inline-code observation locators, and bare locators in text."""
     references: list[Reference] = []
     observations: list[Observation] = []
+    bare: list[Observation] = []
     newlines = [match.start() for match in re.finditer("\n", text)]
+
+    def line_of(index: int) -> int:
+        return start + bisect_right(newlines, index)
+
+    def plain(segment_start: int, segment_end: int) -> None:
+        for found in _BARE_OBSERVATION.finditer(text, segment_start, segment_end):
+            bare.append(Observation(found[0].rstrip(_TRAILING), line_of(found.start())))
+
+    previous = 0
     for match in _INLINE.finditer(text):
-        line = start + bisect_right(newlines, match.start())
+        plain(previous, match.start())
+        previous = match.end()
+        line = line_of(match.start())
         if label := match["label"]:
             references.append(Reference(label.casefold(), line))
         elif (code := match["code"]) is not None:
             locator = code.replace("\n", " ").strip()
             if locator.startswith("observations/"):
                 observations.append(Observation(locator, line))
-    return tuple(references), tuple(observations)
+    plain(previous, len(text))
+    return tuple(references), tuple(observations), tuple(bare)

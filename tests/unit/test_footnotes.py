@@ -179,3 +179,98 @@ def test_lint_counts_a_reference_used_only_in_a_list_item(item: str) -> None:
     )
 
     assert lint.check_document(document) == []
+
+
+BARE = """\
+---
+title: Example
+updated: 2026-12-16
+---
+# Example
+
+Archived.[^archived] Section.[^section] Two.[^two] Continued.[^continued]
+Ticked.[^ticked] Code.[^code] Prose.[^prose]
+
+Prose about observations/archived/prose-in-body.md is not a citation.
+
+[^archived]: observations/archived/20261020T234755-8b6d6e8d.md
+
+[^section]: observations/archived/20261208T045837-41f6a52b.md#40.
+
+[^two]: observations/archived/a.md; `observations/archived/b.md`;
+    observations/pending/c.md#3
+
+[^continued]: Alex, 2026-12-01, and
+    observations/archived/d.md
+
+[^ticked]: `observations/archived/e.md#2`
+
+[^code]: Example of a citation:
+
+    ```markdown
+    [^x]: observations/archived/in-a-fence.md
+    ```
+
+[^prose]: The legacy `sources` field and kb-section comments listed
+    observation files; see [the record](observations/archived/f.md).
+"""
+
+
+def test_bare_observation_locators_in_definitions_are_found() -> None:
+    document = model.parse("knowledge/example.md", BARE)
+    bare = {
+        definition.label: [(item.locator, item.line) for item in definition.bare_observations]
+        for definition in document.footnotes.definitions
+    }
+
+    assert bare == {
+        "archived": [("observations/archived/20261020T234755-8b6d6e8d.md", 11)],
+        "section": [("observations/archived/20261208T045837-41f6a52b.md#40", 13)],
+        "two": [("observations/archived/a.md", 15), ("observations/pending/c.md#3", 16)],
+        "continued": [("observations/archived/d.md", 19)],
+        "ticked": [],
+        "code": [],
+        "prose": [],
+    }
+    ticked = document.footnotes.definitions[4]
+    assert [item.locator for item in ticked.observations] == ["observations/archived/e.md#2"]
+
+
+def test_bare_observation_locators_are_lint_errors() -> None:
+    document = model.parse("knowledge/example.md", BARE)
+
+    errors = [
+        (finding.line, finding.message)
+        for finding in lint.check_document(document)
+        if "without backticks" in finding.message
+    ]
+
+    assert errors == [
+        (
+            12,
+            "footnote observation without backticks: "
+            "observations/archived/20261020T234755-8b6d6e8d.md; "
+            "write `observations/archived/20261020T234755-8b6d6e8d.md`",
+        ),
+        (
+            14,
+            "footnote observation without backticks: "
+            "observations/archived/20261208T045837-41f6a52b.md#40; "
+            "write `observations/archived/20261208T045837-41f6a52b.md#40`",
+        ),
+        (
+            16,
+            "footnote observation without backticks: observations/archived/a.md; "
+            "write `observations/archived/a.md`",
+        ),
+        (
+            17,
+            "footnote observation without backticks: observations/pending/c.md#3; "
+            "write `observations/pending/c.md#3`",
+        ),
+        (
+            20,
+            "footnote observation without backticks: observations/archived/d.md; "
+            "write `observations/archived/d.md`",
+        ),
+    ]

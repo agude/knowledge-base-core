@@ -299,7 +299,9 @@ curation too. Lint checks the pending copy if the archived file does not
 exist yet. Lint reports a pending path as an error and prints the archived
 path to use.
 Lint reports undefined references, unused or duplicate definitions, and
-unresolved observation locators. Place definitions outside blockquotes and
+unresolved observation locators. An observation locator written in a
+definition without backticks is an error, because only inline-code locators
+are checked; fenced examples and Markdown link targets are left alone. Place definitions outside blockquotes and
 list items. Markdown links inside definitions use the
 same checks as links in article prose. `kb read ARTICLE#SECTION` and
 `kb recall` print the cited definitions after each displayed section.

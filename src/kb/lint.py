@@ -374,6 +374,14 @@ def _check_footnotes(document: Document, findings: list[Finding]) -> None:
             _add(findings, document, definition.start + 1, "error", f"unused footnote [^{label}]")
         defined.add(label)
         references.extend(definition.references)
+        for bare in definition.bare_observations:
+            _add(
+                findings,
+                document,
+                bare.line + 1,
+                "error",
+                f"footnote observation without backticks: {bare.locator}; write `{bare.locator}`",
+            )
     for nested in notes.nested_definitions:
         _add(
             findings,
