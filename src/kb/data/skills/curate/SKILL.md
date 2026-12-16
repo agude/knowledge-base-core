@@ -66,7 +66,37 @@ Read the whole view and the context from `next`. Use `kb recall`,
 `kb evidence`, and `kb questions` to check for existing knowledge, supporting
 evidence, and open questions. Verify time-sensitive claims against current
 sources. Preserve durable facts, decisions, and useful attribution. Do not
-copy secrets or temporary task details into articles.
+copy secrets into articles.
+
+Record durable decisions, constraints, discoveries, and outcomes. Omit
+temporary working state such as uncommitted changes, push status, passing
+tests, intermediate implementation progress, and the agent's remaining tasks.
+
+Retain ongoing project state when it affects a future decision or action.
+State what remains true, give an `as of` date, and replace superseded state
+when new evidence arrives.
+
+A decision can be durable before implementation is complete. Record the
+decision and its rationale independently of the branch carrying the
+implementation.
+
+| Fact | Treatment |
+|---|---|
+| The migration branch has three unpushed commits. | Omit |
+| The migration is blocked by an unsupported hardware driver. | Retain until resolved |
+| The implementation passed 2,498 tests before merge. | Omit unless historically significant |
+| The project abandoned automatic link rewriting because its maintenance cost exceeded the benefit. | Retain |
+| The NAS mirror requires a separate push after a release. | Retain as an operational rule |
+
+Before writing or changing a current-state claim, search `kb evidence` for
+the subject and inspect relevant later observations, including observations
+outside the current batch. Write the most current supported state. Do not
+knowingly write an intermediate state that later evidence has superseded.
+Cite a later pending observation by its archived path, as below.
+
+Settle only the observations selected for this batch. When a later batch
+reaches an observation whose facts are already recorded, verify them and
+complete it as a duplicate. Incorporate any additional facts normally.
 
 ### Extract before choosing the owner
 
@@ -148,7 +178,8 @@ conversions to the page format below are the exceptions: rewrite the file
 directly, then run `kb lint` on it. Pass section text on stdin:
 
 ```sh
-kb edit replace ARTICLE#N    # rewrite a whole section; use this to edit an entry
+kb edit sub ARTICLE#N --old TEXT --new TEXT  # change one passage; also ARTICLE#top
+kb edit replace ARTICLE#N    # rewrite a whole section
 kb edit append ARTICLE#N     # add paragraphs or bullets at the end of a section
 kb edit replace ARTICLE#top  # rewrite the lead between the H1 and the first H2
 kb edit insert ARTICLE --after N     # add a new section; --after top for the first H2
@@ -156,9 +187,13 @@ kb edit move ARTICLE#N --after M     # reorder or regroup sections
 kb edit remove ARTICLE#N
 ```
 
-To change one bullet or add an entry mid-section, read the section with
-`kb read`, rewrite the whole section, and `replace` it. Several headings in the
-text split a section that is too long. `replace` strips valid legacy section
+Use `sub` for a localized edit: changing one bullet, adding an entry
+mid-section, or fixing a sentence. `--old` must occur exactly once in the
+section, outside its heading and the footnote definitions, and `sub` refuses
+an edit that changes an H1, H2, or H3. To add a footnote with `sub`, put the
+reference and its definition in `--new`. Use `replace` for a substantial
+rewrite or to change the outline. Several headings in the text split a
+section that is too long. `replace` strips valid legacy section
 markers from stdin, including markers copied from `kb read`. Each edit prints
 the locators it wrote and any section it renumbered.
 Use the printed locator for completion.
@@ -226,6 +261,8 @@ and `updated`, which the commit hook stamps.
 
 - When a value changes, write the new value where the old one was and add a
   dated `## History` entry with a footnote that holds the old value.
+  Superseded durable facts can belong in History. Temporary implementation
+  progress does not become history merely because it is old.
 
 To create a page, write the new file in `knowledge/` in the batch, with
 front matter, an H1, and `## Related` last, and link it from its hub page;
@@ -274,8 +311,13 @@ destination article to exist in HEAD with no uncommitted changes.
 
 ## Finish and publish
 
-After every selected item is completed, deferred, or dropped, review `status`,
-run `kb lint` on changed articles, and finish the batch:
+After every selected item is completed, deferred, or dropped, review open
+questions associated with each changed article. Run `kb questions --context
+PATH` for its page and relevant area, once per changed article. Resolve
+questions answered by the new article content, mark genuinely obsolete
+questions obsolete, and leave unanswered questions open.
+
+Then review `status`, run `kb lint` on changed articles, and finish the batch:
 
 ```sh
 kb curate status RUN

@@ -90,8 +90,29 @@ Record personal context and cross-system decisions separately.
 
 Record a fact when the user corrects you or you learn something non-obvious
 that a future session needs. First check whether the knowledge base already
-holds it. Skip temporary status, task details that will expire, and facts
-already recorded. Never include credentials, tokens, or other possible
+holds it, and skip facts already recorded.
+
+Record durable decisions, constraints, discoveries, and outcomes. Omit
+temporary working state such as uncommitted changes, push status, passing
+tests, intermediate implementation progress, and the agent's remaining tasks.
+
+Retain ongoing project state when it affects a future decision or action.
+State what remains true, give an `as of` date, and replace superseded state
+when new evidence arrives.
+
+A decision can be durable before implementation is complete. Record the
+decision and its rationale independently of the branch carrying the
+implementation.
+
+| Fact | Treatment |
+|---|---|
+| The migration branch has three unpushed commits. | Omit |
+| The migration is blocked by an unsupported hardware driver. | Retain until resolved |
+| The implementation passed 2,498 tests before merge. | Omit unless historically significant |
+| The project abandoned automatic link rewriting because its maintenance cost exceeded the benefit. | Retain |
+| The NAS mirror requires a separate push after a release. | Retain as an operational rule |
+
+Never include credentials, tokens, or other possible
 secrets. `kb observe` checks the title and body and refuses text that may hold
 a secret.
 
