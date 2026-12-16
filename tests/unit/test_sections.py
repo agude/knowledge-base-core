@@ -191,3 +191,130 @@ def test_append_top_without_an_h1_or_lead_keeps_the_front_matter_gap() -> None:
     edited = sections.append_top(text, "Lead.")
 
     assert edited.text == "---\ntitle: T\n---\n\nLead.\n\n## One\n\nBody.\n"
+
+
+SUB_ARTICLE = """---
+title: T
+updated: 2026-01-01
+---
+
+# T
+
+Lead with a word.
+
+## One
+
+- First entry.[^a]
+- Second entry.
+
+### Sub
+
+Sub entry.
+
+#### Detail
+
+Detail text.
+
+## Two
+
+- First entry.
+
+[^a]: `observations/archived/a.md`
+"""
+
+
+def _sub(text: str, key: str, old: str, new: str) -> sections.Edited:
+    return sections.edit_with_footnotes(
+        text, lambda article: sections.substitute(article, key, old, new)
+    )
+
+
+def test_substitute_changes_one_occurrence_and_keeps_every_other_byte() -> None:
+    edited = _sub(SUB_ARTICLE, "1", "- Second entry.", "- Second entry, revised.")
+
+    assert edited.text == SUB_ARTICLE.replace("- Second entry.", "- Second entry, revised.")
+    assert edited.written is not None
+    assert model.parse("a.md", edited.text).lines[edited.written.start] == (
+        "- Second entry, revised."
+    )
+
+
+def test_substitute_is_scoped_to_the_section_and_its_h3s() -> None:
+    in_sub = _sub(SUB_ARTICLE, "1", "Sub entry.", "Sub entry, revised.")
+    in_h3 = _sub(SUB_ARTICLE, "1.1", "Detail text.", "Detail, revised.")
+
+    assert "Sub entry, revised." in in_sub.text
+    assert "Detail, revised." in in_h3.text
+    # "- First entry." also occurs in section 2, which the search does not see.
+    assert (
+        "- First entry, revised.[^a]"
+        in _sub(SUB_ARTICLE, "1", "- First entry.", "- First entry, revised.").text
+    )
+
+
+def test_substitute_in_the_lead() -> None:
+    edited = _sub(SUB_ARTICLE, "top", "a word", "two words")
+
+    assert "Lead with two words.\n" in edited.text
+
+
+def test_substitute_refuses_zero_or_several_matches() -> None:
+    with pytest.raises(sections.EditError, match="does not occur in section 2"):
+        _sub(SUB_ARTICLE, "2", "Second entry", "x")
+    with pytest.raises(sections.EditError, match="occurs 3 times in section 1"):
+        _sub(SUB_ARTICLE, "1", "entry", "x")
+    with pytest.raises(sections.EditError, match="occurs 2 times in section 1"):
+        _sub(SUB_ARTICLE, "1", "Detail", "x")
+    with pytest.raises(sections.EditError, match="occurs 2 times"):
+        sections.substitute("# T\n\n## A\n\naaa\n", "1", "aa", "b")
+
+
+def test_substitute_skips_the_heading_and_footnote_definitions() -> None:
+    with pytest.raises(sections.EditError, match="does not occur in section 2"):
+        _sub(SUB_ARTICLE, "2", "Two", "Three")
+    with pytest.raises(sections.EditError, match="does not occur in section 2"):
+        _sub(SUB_ARTICLE, "2", "observations/archived/a.md", "x")
+
+
+def test_substitute_refuses_changes_to_the_outline() -> None:
+    with pytest.raises(sections.EditError, match="changes a heading"):
+        _sub(SUB_ARTICLE, "1", "### Sub", "### Renamed")
+    with pytest.raises(sections.EditError, match="changes a heading"):
+        _sub(SUB_ARTICLE, "1", "- Second entry.", "- Second entry.\n\n## New")
+    with pytest.raises(sections.EditError, match="changes a heading"):
+        _sub(SUB_ARTICLE, "1", "Sub entry.", "```text\nSub entry.")
+
+
+def test_substitute_allows_an_h4_change() -> None:
+    edited = _sub(SUB_ARTICLE, "1", "#### Detail", "#### Details")
+
+    assert "#### Details\n" in edited.text
+
+
+def test_substitute_refuses_an_empty_old_text_and_deletes_with_an_empty_new_text() -> None:
+    with pytest.raises(sections.EditError, match="must not be empty"):
+        _sub(SUB_ARTICLE, "1", "", "x")
+
+    edited = _sub(SUB_ARTICLE, "1", "- Second entry.\n", "")
+
+    assert "- First entry.[^a]\n\n### Sub" in edited.text
+    assert edited.written is None
+
+
+def test_substitute_spans_lines_in_the_articles_line_ending() -> None:
+    crlf = SUB_ARTICLE.replace("\n", "\r\n")
+
+    edited = _sub(crlf, "1", "- First entry.[^a]\n- Second entry.", "- Only entry.[^a]")
+
+    assert "## One\r\n\r\n- Only entry.[^a]\r\n\r\n### Sub" in edited.text
+    assert "\n" not in edited.text.replace("\r\n", "")
+
+
+def test_substitute_reconciles_footnotes() -> None:
+    dropped = _sub(SUB_ARTICLE, "1", "- First entry.[^a]", "- First entry.")
+    added = _sub(SUB_ARTICLE, "2", "- First entry.", "- First entry.[^b]\n\n[^b]: Alex, 2026-12-16")
+
+    assert "[^a]:" not in dropped.text
+    assert added.text.endswith(
+        "- First entry.[^b]\n\n[^a]: `observations/archived/a.md`\n\n[^b]: Alex, 2026-12-16\n"
+    )

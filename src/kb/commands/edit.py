@@ -1,6 +1,7 @@
 """kb edit: place writer-supplied section text in an article.
 
-The writer supplies whole sections, or paragraphs to append, on stdin. kb edit decides
+The writer supplies whole sections, or paragraphs to append, on stdin, or one literal
+substitution as --old and --new. kb edit decides
 where the text lands, checks the result,
 and replaces the file atomically under the write lock. It never commits; curate finish
 publishes the edits with the batch.
@@ -21,7 +22,8 @@ from kb.locators import NUMBERED, parse_locator
 
 WHO = "edit"
 PLACEMENT = frozenset({"--after", "--before"})
-TAKES_TOP = frozenset({"replace", "append"})
+SUBSTITUTION = frozenset({"--old", "--new"})
+TAKES_TOP = frozenset({"replace", "append", "sub"})
 REPLACE_SPEC = Spec(
     usage="edit replace LOCATOR",
     summary=(
@@ -54,18 +56,31 @@ MOVE_SPEC = Spec(
     valued=PLACEMENT,
 )
 REMOVE_SPEC = Spec(usage="edit remove LOCATOR", summary="Delete section LOCATOR.")
+SUB_SPEC = Spec(
+    usage="edit sub LOCATOR --old TEXT --new TEXT",
+    summary=(
+        "Replace the one literal occurrence of --old in section LOCATOR (ARTICLE#N or "
+        "ARTICLE#N.M) with --new, or in the lead with ARTICLE#top. The search skips the "
+        "section's heading and the article's footnote definitions. --old must occur exactly "
+        "once, and the edit must leave every H1, H2, and H3 unchanged; use replace to change "
+        "the outline. Either text may span lines; --new may be empty."
+    ),
+    valued=SUBSTITUTION,
+)
 SPECS = {
     "replace": REPLACE_SPEC,
     "append": APPEND_SPEC,
     "insert": INSERT_SPEC,
     "move": MOVE_SPEC,
     "remove": REMOVE_SPEC,
+    "sub": SUB_SPEC,
 }
 SPEC = Spec(
-    usage="edit {replace,append,insert,move,remove} ...",
+    usage="edit {replace,append,insert,move,remove,sub} ...",
     summary=(
-        "Place section text from stdin in a knowledge article and report the resulting "
-        "locators. Each edit is checked and written atomically; nothing is committed."
+        "Place section text from stdin, or one literal substitution, in a knowledge article "
+        "and report the resulting locators. Each edit is checked and written atomically; "
+        "nothing is committed."
     ),
 )
 
@@ -86,6 +101,7 @@ def run(words: Sequence[str]) -> int:
     if len(parsed.words) != 1:
         raise spec.usage_error()
     placement = _placement(action, spec, parsed.values)
+    substitution = _substitution(action, spec, parsed.values)
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:
@@ -98,13 +114,15 @@ def run(words: Sequence[str]) -> int:
         supplied = None
         if action in {"replace", "append", "insert"}:
             supplied = sys.stdin.read()
+        elif substitution is not None:
+            supplied = substitution[1]
         git_directory = lock.git_dir(root, WHO)
         backend = lock.default_backend(sys.platform)
         with lock.write_lock(git_directory, wait, backend):
             if supplied is not None:
-                _scan(git_directory, supplied)
+                _scan(git_directory, supplied, "--new" if substitution else "the text on stdin")
             article = articles.read(root, relpath, WHO)
-            edit = _operation(action, fragment, placement, supplied)
+            edit = _operation(action, fragment, placement, supplied, substitution)
             try:
                 edited = sections.edit_with_footnotes(article.text, edit)
             except sections.EditError as error:
@@ -142,6 +160,15 @@ def _placement(action: str, spec: Spec, values: dict[str, str]) -> tuple[str, st
     return placement, anchor
 
 
+def _substitution(action: str, spec: Spec, values: dict[str, str]) -> tuple[str, str] | None:
+    """The --old and --new texts that sub requires, and only sub accepts."""
+    if action != "sub":
+        return None
+    if set(values) != SUBSTITUTION:
+        raise spec.usage_error()
+    return values["--old"], values["--new"]
+
+
 def _target(root: Path, action: str, word: str) -> tuple[str, str | None]:
     """The article under knowledge/ and the numbered section the action needs."""
     locator = parse_locator(word)
@@ -152,7 +179,7 @@ def _target(root: Path, action: str, word: str) -> tuple[str, str | None]:
         raise KbError(f"{WHO}: the article must be a Markdown file under knowledge/: {relpath}")
     if not (root / relpath).is_file():
         raise KbError(f"{WHO}: no such article: {relpath}")
-    takes_section = action in {"replace", "append", "move", "remove"}
+    takes_section = action in {"replace", "append", "move", "remove", "sub"}
     fragment = locator.fragment
     if action in TAKES_TOP and fragment == "top":
         return relpath, fragment
@@ -170,10 +197,14 @@ def _operation(
     fragment: str | None,
     placement: tuple[str, str] | None,
     supplied: str | None,
+    substitution: tuple[str, str] | None = None,
 ) -> Callable[[str], sections.Edited]:
     """The pure edit for one action, bound to its arguments."""
     key = fragment or ""
     text = supplied or ""
+    if substitution is not None:
+        old, new = substitution
+        return lambda article: sections.substitute(article, key, old, new)
     if key == "top" and action == "replace":
         return lambda article: sections.replace_top(article, text)
     if key == "top" and action == "append":
@@ -191,14 +222,14 @@ def _operation(
     return lambda article: sections.move(article, key, anchor, where)
 
 
-def _scan(git_directory: Path, text: str) -> None:
+def _scan(git_directory: Path, text: str, source: str) -> None:
     """Refuse writer text that matches a secret check before anything is written."""
     found = secrets.findings(scratch.shared_directory(git_directory, WHO), text)
     if found:
         lines = sorted({line for _, line in found})
         kinds = ", ".join(sorted({kind for kind, _ in found}))
         listing = ", ".join(str(line) for line in lines)
-        raise KbError(f"{WHO}: possible secret in the text on stdin ({kinds}) at line {listing}")
+        raise KbError(f"{WHO}: possible secret in {source} ({kinds}) at line {listing}")
 
 
 def _check(root: Path, relpath: str, before: str, edited: sections.Edited) -> str:

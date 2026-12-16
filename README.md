@@ -54,7 +54,7 @@ kb questions [--context PATH] [--all] [--limit N]
 kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]
 kb lint [PATH...] [--strict]  # check articles before publication
 kb lint --stale [N]           # list the oldest dates in Status and Open items
-kb edit {replace,append,insert,move,remove} ...  # place section text from stdin
+kb edit {replace,append,insert,move,remove,sub} ...  # place section text in an article
 kb resolve QUESTION --answer TEXT [--destination LOCATOR | --obsolete]
 kb curate {start,status,next,complete,amend,defer,drop,finish} ...
 kb observe --title TITLE --body TEXT  # record an observation and commit it
@@ -336,17 +336,18 @@ kb edit insert ARTICLE --before FRAGMENT < SECTIONS
 kb edit move LOCATOR --after FRAGMENT
 kb edit move LOCATOR --before FRAGMENT
 kb edit remove LOCATOR
+kb edit sub LOCATOR --old TEXT --new TEXT
 ```
 
 The writer supplies the text; `kb edit` decides where it lands. `LOCATOR` is an
 article under `knowledge/` with a numbered section, `ARTICLE#N` (an H2 with its
-H3s) or `ARTICLE#N.M` (one H3). `replace` and `append` also take
+H3s) or `ARTICLE#N.M` (one H3). `replace`, `append`, and `sub` also take
 `ARTICLE#top`, the lead between the H1 and the first H2. `FRAGMENT` is a
 section number, or `top` with `--after` for a new first H2.
 
 - `replace` swaps the whole section for the sections on stdin. The text must
   start with a heading of the same level. Several sections split one. To edit
-  one entry or add a bullet mid-section, rewrite the section and replace it.
+  one entry or add a bullet mid-section, use `sub`.
   `replace` strips valid legacy section markers from stdin, including markers
   copied from `kb read`.
   With `#top`, the prose on stdin replaces the lead and the H1 stays. The text
@@ -360,6 +361,13 @@ section number, or `top` with `--after` for a new first H2.
   H3.
 - `move` takes a whole section to a new place under the same rules.
 - `remove` deletes a whole section.
+- `sub` replaces the one literal occurrence of `--old` in the section with
+  `--new`. The search covers the section after its heading, H3s included, or
+  the lead after the H1 with `#top`; it skips footnote definitions. `--old`
+  must be nonempty and occur exactly once, or nothing is written. Either text
+  may span lines, and `--new` may be empty. The edit must leave every H1, H2,
+  and H3 unchanged; use `replace` to change the outline. To add a footnote,
+  put its reference and definition in `--new`.
 
 Section edits keep footnote definitions at the end of the article and remove
 definitions whose last reference an edit removes. Include new definitions
@@ -368,7 +376,7 @@ existing label. Labels match case-insensitively. The new text applies to
 every section that cites the label. You can also include its unchanged
 definition when copying a section from `kb read`.
 
-Text on stdin is scanned for possible secrets before anything is written. It
+Text on stdin, and `--new`, is scanned for possible secrets before anything is written. It
 must not start with `---`, contain an H1, or leave a code fence open. CRLF
 input is normalized and written with the article's line ending. Outside the
 edited prose and footnote definitions, lines keep their bytes. The edited

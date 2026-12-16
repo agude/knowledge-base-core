@@ -326,6 +326,71 @@ def remove(text: str, key: str) -> Edited:
     return _splice(text, document, target.start, target.end, ())
 
 
+def substitute(text: str, key: str, old: str, new: str) -> Edited:
+    """Replace the one literal occurrence of old inside a section or, with key "top", the lead.
+
+    The search covers the section's lines after its heading, its H3s included, or the lead
+    after the H1. Old must occur exactly once there. Newlines in old and new match the
+    article's line ending. The edit must leave every heading as it was; a change to the
+    outline belongs to replace.
+    """
+    if not old:
+        raise EditError("--old must not be empty")
+    document = model.parse("", text)
+    if key == "top":
+        start, end = _lead_start(document), document.top_end
+    else:
+        target = section(document, key)
+        start, end = target.start + 1, target.end
+    raw = model.split_raw_lines(text)
+    ending = _ending(raw)
+    old_text = _with_ending(old, ending)
+    new_text = _with_ending(new, ending)
+    offset = sum(len(line) for line in raw[:start])
+    region = "".join(raw[start:end])
+    found = _occurrences(region, old_text)
+    where = "the lead" if key == "top" else f"section {key}"
+    if not found:
+        raise EditError(f"--old does not occur in {where}")
+    if len(found) > 1:
+        raise EditError(f"--old occurs {len(found)} times in {where}; it must occur once")
+    position = offset + found[0]
+    edited = text[:position] + new_text + text[position + len(old_text) :]
+    after = model.parse("", edited)
+    if _outline(after) != _outline(document):
+        raise EditError("the substitution changes a heading; use replace to change the outline")
+    if not new_text:
+        return Edited(edited, None)
+    first = text.count("\n", 0, position)
+    last = min(first + new_text.count("\n") + 1, len(after.lines))
+    return Edited(edited, LineSpan(first, last))
+
+
+def _with_ending(value: str, ending: str) -> str:
+    """Writer text with its newlines in the article's line ending."""
+    return value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", ending)
+
+
+def _occurrences(region: str, needle: str) -> list[int]:
+    """Every start index of needle in region, overlapping matches included."""
+    found: list[int] = []
+    index = region.find(needle)
+    while index != -1:
+        found.append(index)
+        index = region.find(needle, index + 1)
+    return found
+
+
+def _outline(document: Document) -> list[tuple[int, str]]:
+    """The H1, H2, and H3 headings outside code fences, in order: the structure sub keeps."""
+    outline: list[tuple[int, str]] = []
+    for index in sorted(document.heading_lines):
+        parsed = model.heading(document.lines[index])
+        if parsed is not None and parsed[0] <= 3:
+            outline.append(parsed)
+    return outline
+
+
 def _position(document: Document, anchor: str, placement: Placement, level: int) -> int:
     """The line index where a section of this level goes relative to the anchor."""
     if anchor == "top":

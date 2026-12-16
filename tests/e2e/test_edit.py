@@ -20,7 +20,9 @@ def test_help_lists_the_subcommands(git_kb: Kb) -> None:
     result = git_kb("edit", "--help")
 
     assert result.returncode == 0
-    assert result.stdout.startswith("Usage: kb edit {replace,append,insert,move,remove} ...\n\n")
+    assert result.stdout.startswith(
+        "Usage: kb edit {replace,append,insert,move,remove,sub} ...\n\n"
+    )
     insert = git_kb("edit", "insert", "--help")
     assert insert.stdout.startswith(
         "Usage: kb edit insert ARTICLE (--after FRAGMENT | --before FRAGMENT)\n"
@@ -173,3 +175,84 @@ def test_usage_errors(git_kb: Kb) -> None:
     )
     assert both.stderr == ("Usage: kb edit move LOCATOR (--after FRAGMENT | --before FRAGMENT)\n")
     assert outside.returncode == 1
+
+
+def test_sub_changes_one_literal_occurrence_and_reports_the_section(git_kb: Kb) -> None:
+    path = _article(git_kb)
+
+    result = git_kb(
+        "edit",
+        "sub",
+        "knowledge/workflow.md#2",
+        "--old",
+        "Second body.",
+        "--new",
+        "- Second body,\n- now two bullets.",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Edited: knowledge/workflow.md\n  knowledge/workflow.md#2 | Second\n"
+    assert path.read_text(encoding="utf-8") == ARTICLE.replace(
+        "Second body.", "- Second body,\n- now two bullets."
+    )
+
+
+def test_sub_in_the_lead_reports_top(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    path.write_text(ARTICLE.replace("# Workflow\n", "# Workflow\n\nThe lead.\n"), encoding="utf-8")
+
+    result = git_kb("edit", "sub", "knowledge/workflow.md#top", "--old", "lead", "--new", "intro")
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        result.stdout == "Edited: knowledge/workflow.md\n  knowledge/workflow.md#top | Workflow\n"
+    )
+    assert "# Workflow\n\nThe intro.\n\n## First\n" in path.read_text(encoding="utf-8")
+
+
+def test_sub_refusals_write_nothing(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    original = ARTICLE.replace("First body.", "First body. First again.")
+    path.write_text(original, encoding="utf-8")
+
+    missing = git_kb("edit", "sub", "knowledge/workflow.md#1", "--old", "Second", "--new", "x")
+    several = git_kb("edit", "sub", "knowledge/workflow.md#1", "--old", "First", "--new", "x")
+    heading = git_kb(
+        "edit", "sub", "knowledge/workflow.md#1", "--old", "First body.", "--new", "## Third"
+    )
+    secret = git_kb(
+        "edit",
+        "sub",
+        "knowledge/workflow.md#1",
+        "--old",
+        "First body.",
+        "--new",
+        'Notes.\npassword = "hunter2hunter2"',
+    )
+
+    assert missing.stderr == "edit: --old does not occur in section 1\n"
+    assert several.stderr == "edit: --old occurs 2 times in section 1; it must occur once\n"
+    assert heading.stderr == (
+        "edit: the substitution changes a heading; use replace to change the outline\n"
+    )
+    assert secret.stderr == "edit: possible secret in --new (Secret Keyword) at line 2\n"
+    for result in (missing, several, heading, secret):
+        assert result.returncode == 1
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_sub_usage_errors(git_kb: Kb) -> None:
+    path = _article(git_kb)
+
+    no_new = git_kb("edit", "sub", "knowledge/workflow.md#1", "--old", "First")
+    no_fragment = git_kb("edit", "sub", "knowledge/workflow.md", "--old", "a", "--new", "b")
+    on_replace = git_kb(
+        "edit", "replace", "knowledge/workflow.md#1", "--old", "a", stdin="## First\n"
+    )
+
+    assert no_new.stderr == "Usage: kb edit sub LOCATOR --old TEXT --new TEXT\n"
+    assert no_fragment.stderr == ("edit: sub needs a section locator: ARTICLE#N, #N.M, or #top\n")
+    assert on_replace.stderr == "Unknown option: --old\n"
+    for result in (no_new, no_fragment, on_replace):
+        assert result.returncode == 1
+    assert path.read_text(encoding="utf-8") == ARTICLE
