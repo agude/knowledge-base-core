@@ -250,7 +250,10 @@ def _sync(root: Path, context: Context) -> Check:
         state = sync_state.read(Path(common.stdout.strip()))
     except KbError as error:
         return diagnosis.sync_check(None, str(error), context.now)
-    return diagnosis.sync_check(state, None, context.now)
+    worktree = None
+    if state is not None and state.last_outcome == "dirty":
+        worktree = curate.worktree_changes(root)
+    return diagnosis.sync_check(state, None, context.now, worktree)
 
 
 def _cache(root: Path) -> Check:

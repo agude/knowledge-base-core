@@ -715,6 +715,14 @@ def _publish(root: Path, commit: str, branch: str, *, new_commit: bool = False) 
 
 def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Change]:
     """The worktree changes that finish publishes. Anything else in the worktree refuses it."""
+    changes, refused = _classify_changes(root, batch)
+    if refused:
+        raise KbError(f"{WHO}: uncommitted changes outside the batch: {_listing(refused)}")
+    return changes
+
+
+def _classify_changes(root: Path, batch: curation.Batch) -> tuple[list[publish.Change], list[str]]:
+    """The worktree changes that finish would publish, and the paths it would refuse."""
     manifest = f"{BATCHES}/{batch.id}.json"
     archives = {
         f"{ARCHIVED}/{member.filename}" for member in batch.members if member.status == "complete"
@@ -740,9 +748,7 @@ def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Chan
                 changes.append(publish.Change("D", path))
             else:
                 refused.append(path)
-    if refused:
-        raise KbError(f"{WHO}: uncommitted changes outside the batch: {_listing(refused)}")
-    return sorted(changes, key=lambda change: change.path)
+    return sorted(changes, key=lambda change: change.path), refused
 
 
 def _worktree_entries(root: Path) -> list[git_status.Entry]:
@@ -1837,6 +1843,31 @@ def check_existing_batches(root: Path) -> None:
             ]
             if active:
                 raise KbError(f"{WHO}: another batch has pending or archiving work: {path.name}")
+
+
+def worktree_changes(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Read-only: every changed path in the worktree, and those no open batch would publish.
+
+    A path is stray when no batch is open, when the open batch's manifest cannot be read, or
+    when finishing the open batch would refuse it, such as an edit to a pending observation.
+    """
+    entries = _worktree_entries(root)
+    changed = tuple(
+        sorted(
+            {path for entry in entries for path in (entry.path, entry.old_path) if path is not None}
+        )
+    )
+    if not changed:
+        return (), ()
+    run_id = has_open_batch(root)
+    if run_id is None:
+        return changed, changed
+    try:
+        batch = _read_batch(root, run_id)
+    except (KbError, curation.StateError):
+        return changed, changed
+    _, refused = _classify_changes(root, batch)
+    return changed, tuple(sorted(set(refused)))
 
 
 def doctor_findings(root: Path) -> tuple[str, ...]:

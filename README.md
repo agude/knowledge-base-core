@@ -1085,7 +1085,7 @@ gather its facts reports why, and the other checks still run.
 | `gitattributes` | `* text=auto eol=lf` is in effect | the attributes differ | |
 | `hook` | kb installed it, and its `kb` runs `--version` | | the hook is absent or foreign, or its `kb` is missing |
 | `curation` | no unsettled batch | a batch is unsettled, or committed but not published | |
-| `sync` | the last exchange was within 60 minutes | the last run ended `dirty` or `error`, or the exchange is older | there is no record |
+| `sync` | the last exchange was within 60 minutes | the last run ended `error`, the exchange is older, or the last run ended `dirty` and an open curation batch has held sync back for at most 4 hours | there is no record, or the last run ended `dirty` and a changed path lies outside any open curation batch or the batch has held sync back for more than 4 hours; the message lists the stray paths |
 | `cache` | the token cache matches the evidence files or caching is disabled | the cache is missing or stale | |
 | `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on macOS, the `com.agude.kb-sync` LaunchAgent is loaded and its last run exited 0 or it has not run; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the macOS agent is not loaded or its last run failed, the Windows task is missing or disabled, or the platform is not checked | |
 | `capture` | `harvest_since` is set, the transcript roots are readable, and no ready transcript is older than 20 days | capture is disabled, a root is unreadable, or old ready transcripts exist | |

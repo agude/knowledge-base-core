@@ -393,3 +393,47 @@ def test_skills_check_names_the_fix_for_unmanaged_paths() -> None:
         "Codex curate is not managed",
         "move unmanaged skill paths aside, then run kb setup",
     )
+
+
+def test_a_dirty_run_with_a_clean_worktree_now_is_a_warning() -> None:
+    check = diagnosis.sync_check(record("dirty", NOW, None), None, NOW, ((), ()))
+
+    assert check == Check(
+        "sync", "warn", "last run ended dirty; the worktree is clean now", "run kb sync"
+    )
+
+
+def test_a_change_outside_any_batch_fails_and_names_its_paths() -> None:
+    paths = [f"observations/pending/{index}.md" for index in range(7)]
+
+    check = diagnosis.sync_check(
+        record("dirty", NOW, None), None, NOW + timedelta(minutes=30), (paths, paths)
+    )
+
+    assert check.state == "fail"
+    assert check.message == (
+        "no exchange with origin since 2026-10-26T12:00:00Z (30 minutes ago); "
+        "changed outside any curation batch: observations/pending/0.md, "
+        "observations/pending/1.md, observations/pending/2.md, observations/pending/3.md, "
+        "observations/pending/4.md, and 2 more"
+    )
+    assert check.fix is not None and "record a new one" in check.fix
+
+
+def test_an_open_batch_warns_until_it_holds_sync_back_too_long() -> None:
+    changed = ["knowledge/a.md", "observations/batches/B.json"]
+    dirty = record("dirty", NOW, None)
+
+    recent = diagnosis.sync_check(dirty, None, NOW + timedelta(hours=4), (changed, []))
+    stalled = diagnosis.sync_check(dirty, None, NOW + timedelta(hours=5), (changed, []))
+    unknown = diagnosis.sync_check(record("dirty", None, None), None, NOW, (changed, []))
+
+    assert recent.state == "warn"
+    assert recent.message == (
+        "no exchange with origin since 2026-10-26T12:00:00Z (4 hours ago); "
+        "an open curation batch holds 2 changed path(s)"
+    )
+    assert stalled.state == "fail"
+    assert stalled.message.startswith("no exchange with origin since 2026-10-26T12:00:00Z (5 hours")
+    assert unknown.state == "fail"
+    assert unknown.message.startswith("no exchange with origin recorded;")

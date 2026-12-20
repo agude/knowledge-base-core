@@ -15,6 +15,9 @@ from kb.sync_state import SyncState
 
 State = Literal["pass", "warn", "fail"]
 SYNC_MAX_AGE = timedelta(minutes=60)
+# How long an open curation batch may hold sync back before doctor reports a failure.
+DIRTY_MAX_AGE = timedelta(hours=4)
+MAX_LISTED_PATHS = 5
 TRANSCRIPT_MAX_AGE = timedelta(days=20)
 TIMER = "kb-sync.timer"
 TASK = "kb-sync"
@@ -125,12 +128,23 @@ def curation_check(findings: Sequence[str]) -> Check:
     return Check("curation", "warn", "; ".join(findings), "run the status command named above")
 
 
-def sync_check(state: SyncState | None, problem: str | None, now: datetime) -> Check:
-    """Whether the last regular sync exchanged with origin within the last hour."""
+def sync_check(
+    state: SyncState | None,
+    problem: str | None,
+    now: datetime,
+    worktree: tuple[Sequence[str], Sequence[str]] | None = None,
+) -> Check:
+    """Whether the last regular sync exchanged with origin within the last hour.
+
+    worktree holds the changed paths and the stray ones among them, those that no open
+    curation batch would publish. It explains a run that ended dirty.
+    """
     if problem is not None:
         return Check("sync", "fail", f"record unreadable: {problem}", "run kb sync")
     if state is None:
         return Check("sync", "fail", "No record", "run kb sync")
+    if state.last_outcome == "dirty" and worktree is not None:
+        return _dirty_check(state, now, *worktree)
     if state.last_outcome != "ok":
         detail = f": {state.message}" if state.message else ""
         return Check("sync", "warn", f"last run ended {state.last_outcome}{detail}", "run kb sync")
@@ -148,6 +162,58 @@ def sync_check(state: SyncState | None, problem: str | None, now: datetime) -> C
             "run kb sync; then check the scheduler",
         )
     return Check("sync", "pass", f"last exchange {_stamp(state.last_exchange)}")
+
+
+def _dirty_check(
+    state: SyncState, now: datetime, changed: Sequence[str], stray: Sequence[str]
+) -> Check:
+    """Why sync stopped before pulling and pushing, and since when."""
+    if not changed:
+        return Check(
+            "sync", "warn", "last run ended dirty; the worktree is clean now", "run kb sync"
+        )
+    if state.last_exchange is None:
+        since = "no exchange with origin recorded"
+        age = None
+    else:
+        age = now - state.last_exchange
+        since = f"no exchange with origin since {_stamp(state.last_exchange)} ({_age(age)})"
+    if stray:
+        return Check(
+            "sync",
+            "fail",
+            f"{since}; changed outside any curation batch: {_paths(stray)}",
+            "commit or discard these changes in the content root; "
+            "to correct an observation, record a new one",
+        )
+    if age is None or age > DIRTY_MAX_AGE:
+        return Check(
+            "sync",
+            "fail",
+            f"{since}; an open curation batch holds {len(changed)} changed path(s)",
+            "settle and finish the batch named by the curation check",
+        )
+    return Check(
+        "sync",
+        "warn",
+        f"{since}; an open curation batch holds {len(changed)} changed path(s)",
+        "finish the batch; sync resumes after kb curate finish",
+    )
+
+
+def _paths(paths: Sequence[str]) -> str:
+    """The first paths, comma separated, with a count of the rest."""
+    shown = ", ".join(paths[:MAX_LISTED_PATHS])
+    rest = len(paths) - MAX_LISTED_PATHS
+    return f"{shown}, and {rest} more" if rest > 0 else shown
+
+
+def _age(age: timedelta) -> str:
+    """A duration in whole hours, or minutes below one hour."""
+    minutes = max(0, int(age.total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes} minutes ago"
+    return f"{minutes // 60} hours ago"
 
 
 def cache_check(cache: token_cache.CacheStatus) -> Check:

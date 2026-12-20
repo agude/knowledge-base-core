@@ -1,6 +1,7 @@
 """kb doctor in process: the gatherers' branches that the end-to-end tests do not reach."""
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -329,3 +330,32 @@ def test_sync_reports_an_unreadable_record_in_a_repository(tmp_path: Path) -> No
 
     assert result.state == "fail"
     assert result.message.startswith("record unreadable: sync state: invalid JSON")
+
+
+def test_sync_names_an_edited_file_that_stopped_a_dirty_run(tmp_path: Path) -> None:
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_AUTHOR_NAME": "T",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "T",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    note = tmp_path / "observations" / "pending" / "note.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("Recorded.\n", encoding="utf-8")
+    for words in (["init", "-q"], ["add", "--all"], ["commit", "-q", "-m", "Seed"]):
+        subprocess.run(["git", *words], cwd=tmp_path, env=env, check=True)
+    note.write_text("Edited.\n", encoding="utf-8")
+    moment = context(tmp_path).now
+    sync_state.write(
+        tmp_path / ".git", sync_state.SyncState("0.9.0", moment, "dirty", moment, None)
+    )
+
+    result = doctor._sync(tmp_path, context(tmp_path))
+
+    assert result.state == "fail"
+    assert result.message.endswith(
+        "changed outside any curation batch: observations/pending/note.md"
+    )

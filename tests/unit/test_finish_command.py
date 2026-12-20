@@ -1039,3 +1039,44 @@ def test_rollback_keeps_a_manifest_that_another_writer_changed(
     assert f"{run}.json changed while this command ran" in err
     assert manifest.read_bytes() == edited
     assert git(root, "diff", "--cached", "--name-only") == ""
+
+
+def test_worktree_changes_are_empty_in_a_clean_worktree(
+    make_content: Callable[..., Path],
+) -> None:
+    root = make_content(origin=False)
+
+    assert curate.worktree_changes(root) == ((), ())
+
+
+def test_every_change_is_stray_when_no_batch_is_open(
+    make_content: Callable[..., Path],
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    pending = root / "observations" / "pending" / "one.md"
+    pending.write_text(pending.read_text(encoding="utf-8") + "Edited.\n", encoding="utf-8")
+
+    changed = ("observations/pending/one.md",)
+    assert curate.worktree_changes(root) == (changed, changed)
+
+
+def test_an_open_batch_owns_its_edits_but_not_an_edited_observation(
+    make_content: Callable[..., Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_content(origin=False)
+    _observe(root, "one.md")
+    _observe(root, "two.md")
+    run = _start(capsys, "one.md")
+    (root / "knowledge" / "workflow.md").write_text(ARTICLE + "\nMore.\n", encoding="utf-8")
+    edited = root / "observations" / "pending" / "two.md"
+    edited.write_text(edited.read_text(encoding="utf-8") + "Edited.\n", encoding="utf-8")
+
+    changed, stray = curate.worktree_changes(root)
+
+    assert changed == (
+        "knowledge/workflow.md",
+        f"observations/batches/{run}.json",
+        "observations/pending/two.md",
+    )
+    assert stray == ("observations/pending/two.md",)
