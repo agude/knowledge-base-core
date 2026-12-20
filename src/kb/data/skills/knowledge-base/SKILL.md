@@ -65,6 +65,13 @@ kb observe --title "Backup restore order" --body "Restore the catalog before the
 one observation under `observations/pending/` and commits it. Do not record on
 behalf of a subagent; subagents do not record.
 
+A recorded observation is immutable. Do not edit, rename, or delete a file
+under `observations/` with `sed`, an editor, or any other tool. To correct an
+observation, record a new one that states the correct fact and names the
+filename of the observation it corrects; curation reconciles the two. An
+uncommitted change in the content repository stops `kb sync` from pulling or
+pushing until someone commits or discards it.
+
 ## Record a gap
 
 Use `kb gap` when the task needed an answer that the knowledge base does not
