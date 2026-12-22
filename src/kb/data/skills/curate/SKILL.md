@@ -93,7 +93,9 @@ each claim against its finished section.
 
 ### Deliver the claims
 
-After every host has upgraded use `kb facts list` to find prior deliveries.
+After every host has upgraded use `kb facts list` for open deliveries.
+Search open and archived claims with `kb facts search TERM...`. Use
+`kb facts read ID` to check for a correction before citing an older claim.
 Edit wiki destinations first. Pass the complete draft to
 `kb curate extract RUN FILENAME` on stdin. For example
 

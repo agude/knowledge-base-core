@@ -11,8 +11,8 @@ from kb.context import Context, load
 from kb.errors import KbError
 
 SPEC = args.Spec(
-    usage="facts {list [--here],read ID,settle ID --outcome OUTCOME --destination REF [--commit SHA]}",
-    summary="List open deliveries, read private evidence or record a verified delivery. No external writes.",
+    usage="facts {list [--here],search TERM...,read ID,settle ID --outcome OUTCOME --destination REF [--commit SHA]}",
+    summary="List open deliveries, search open and archived facts, read private evidence or record a verified delivery. No external writes.",
     switches=frozenset({"--here"}),
     valued=frozenset({"--outcome", "--destination", "--commit"}),
 )
@@ -27,10 +27,12 @@ def run(words: Sequence[str]) -> int:
         context = load(os.environ, sys.platform, Path.home())
         if parsed.words == ["list"] and not parsed.values:
             _list(context.root, "--here" in parsed.switches)
+        elif parsed.words[:1] == ["search"] and not parsed.values and not parsed.switches:
+            _search(context.root, parsed.words[1:])
         elif len(parsed.words) == 2 and not parsed.switches:
             action, word = parsed.words
             if action == "read" and not parsed.values:
-                sys.stdout.write(facts.read(context.root, word).render())
+                _read(context.root, word)
             elif action == "settle":
                 directory = lock.git_dir(context.root, "facts")
                 wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
@@ -46,6 +48,37 @@ def run(words: Sequence[str]) -> int:
     except (ValueError, OSError, lock.LockBusy, lock.InvalidWait) as error:
         raise KbError(f"facts: {error}") from error
     return 0
+
+
+def _search(root: Path, words: Sequence[str]) -> None:
+    terms = " ".join(words).casefold().split()
+    if not terms:
+        raise SPEC.usage_error()
+    for folder in (facts.OPEN, facts.ARCHIVED):
+        for fact in facts.records(root, folder):
+            text = " ".join(
+                ("fact:" + fact.id, fact.target, fact.claim, fact.heading, fact.destination)
+            ).casefold()
+            if all(term in text for term in terms):
+                sys.stdout.write(
+                    f"fact:{fact.id} | {fact.outcome or 'open'} | {fact.target} | {fact.claim.splitlines()[0]}\n"
+                )
+
+
+def _read(root: Path, word: str) -> None:
+    fact = facts.read(root, word)
+    if fact.outcome:
+        successors = [
+            item.id
+            for folder in (facts.OPEN, facts.ARCHIVED)
+            for item in facts.records(root, folder)
+            if item.supersedes == fact.id
+        ]
+        if len(successors) > 1:
+            raise KbError(f"facts: competing successors for {fact.id}")
+        if successors:
+            sys.stdout.write(f"Superseded by fact:{successors[0]}\n")
+    sys.stdout.write(fact.render())
 
 
 def _list(root: Path, here: bool) -> None:

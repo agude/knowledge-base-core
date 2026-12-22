@@ -528,3 +528,32 @@ def test_replace_completed_claim_after_heading_rename(git_kb: Kb) -> None:
     ok(kb, "curate", "extract", batch, NOTE, stdin=payload)
     assert "Service order" in record.read_text(encoding="utf-8")
     ok(kb, "curate", "finish", batch, "--no-push")
+
+
+def test_search_and_read_corrected_archived_claim(git_kb: Kb) -> None:
+    from kb import facts
+
+    kb = git_kb
+    batch = start(kb)
+    draft(kb, batch)
+    finish(kb, batch)
+    prior = next(iter(facts.records(kb.content, facts.ARCHIVED)))
+    saved = (kb.content / prior.path).read_bytes()
+    old = "fact:" + prior.id
+    assert old not in ok(kb, "facts", "list")
+    result = ok(kb, "facts", "search", "traefik", "FIRST")
+    assert old in result and "duplicate" in result and "Empty subtitles" not in result
+    assert "Empty subtitles" in ok(kb, "facts", "search", "subtitles")
+    batch = start(kb, SECOND)
+    correction = {
+        "target": "wiki",
+        "claim": "Restart the proxy last.",
+        "basis": "decision",
+        "supersedes": prior.id,
+    }
+    ok(kb, "curate", "extract", batch, SECOND, stdin=json.dumps({"facts": [correction]}))
+    finish(kb, batch, SECOND)
+    successor = ok(kb, "facts", "search", "proxy").split()[0]
+    report = ok(kb, "facts", "read", old)
+    assert successor in report and "superseded" in report.lower()
+    assert (kb.content / prior.path).read_bytes() == saved

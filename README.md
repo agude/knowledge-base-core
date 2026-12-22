@@ -479,12 +479,17 @@ Open deliveries do not block publication. After publication use
 ```sh
 kb facts list
 kb facts list --here
+kb facts search empty subtitle
 kb facts read ID
 kb read fact:ID
 kb facts settle ID --outcome incorporated --destination tests/test_import.py --commit SHA
 kb facts settle ID --outcome duplicate --destination docs/rules.md --commit SHA
 kb facts settle ID --outcome filed --destination https://example.org/team/importer/issues/42
 ```
+
+Search matches all terms without regard to case in the claim, ID, target,
+heading or destination. It includes archived records. Reading an archived
+fact shows its direct successor when a correction exists.
 
 Use the full commit ID and a repository-relative file. SSH and HTTPS
 origins match by host and project path. GitHub paths ignore case. A skill

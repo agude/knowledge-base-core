@@ -32,6 +32,7 @@ WORKING_COMMANDS = (
     "observe",
     "gap",
     "facts list",
+    "facts search",
     "facts read",
     "facts settle",
 )
