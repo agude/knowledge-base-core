@@ -3,12 +3,14 @@
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from kb import remote
 from kb.errors import KbError
+from kb.facts import Fact
 
 from . import git_fakes
 
@@ -144,37 +146,23 @@ def test_failed_rebase_with_successful_abort_does_not_continue_integration(
     pair: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     local, _ = pair
-    calls: list[tuple[str, ...]] = []
-
-    def git_result(root: Path, *words: str) -> subprocess.CompletedProcess[str]:
-        calls.append(words)
-        return subprocess.CompletedProcess(
-            ["git", *words], 1 if words == ("rebase", "origin/main") else 0, "", "conflict\n"
-        )
-
-    git_fakes.install(monkeypatch).wrap(git_result)
+    fake = git_fakes.install(monkeypatch)
+    fake.on(("rebase", "origin/main"), git_fakes.completed(1, stderr="conflict\n"))
+    fake.on(("rebase", "--abort"), git_fakes.completed())
 
     result = remote.integrate(local, remote.RemoteStatus("main", ahead=1, behind=1), push=True)
 
     assert result == remote.Result(errors=(CONFLICT,))
-    assert calls == [("rebase", "origin/main"), ("rebase", "--abort")]
+    assert fake.calls[-2:] == [("rebase", "origin/main"), ("rebase", "--abort")]
 
 
 def test_failed_rebase_and_abort_report_abort_diagnostic_and_stop_integration(
     pair: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     local, _ = pair
-    calls: list[tuple[str, ...]] = []
-
-    def git_result(root: Path, *words: str) -> subprocess.CompletedProcess[str]:
-        calls.append(words)
-        if words == ("rebase", "origin/main"):
-            return subprocess.CompletedProcess(["git", *words], 1, "", "conflict\n")
-        if words == ("rebase", "--abort"):
-            return subprocess.CompletedProcess(["git", *words], 1, "", "abort blocked\n")
-        raise AssertionError(f"unexpected Git command: {words}")
-
-    git_fakes.install(monkeypatch).wrap(git_result)
+    fake = git_fakes.install(monkeypatch)
+    fake.on(("rebase", "origin/main"), git_fakes.completed(1, stderr="conflict\n"))
+    fake.on(("rebase", "--abort"), git_fakes.completed(1, stderr="abort blocked\n"))
 
     result = remote.integrate(local, remote.RemoteStatus("main", ahead=1, behind=1), push=True)
 
@@ -184,7 +172,7 @@ def test_failed_rebase_and_abort_report_abort_diagnostic_and_stop_integration(
             "sync: rebase --abort failed: abort blocked; inspect git status and recover manually before continuing",
         )
     )
-    assert calls == [("rebase", "origin/main"), ("rebase", "--abort")]
+    assert fake.calls[-2:] == [("rebase", "origin/main"), ("rebase", "--abort")]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the rejecting hook is a POSIX script")
@@ -296,15 +284,8 @@ def test_dirty_paths_reports_a_directory_that_is_not_a_repository(tmp_path: Path
         remote.dirty_paths(tmp_path)
 
 
-def test_clean_rebase_of_competing_successors_stops_before_push(
-    pair: tuple[Path, Path], tmp_path: Path
-) -> None:
-    from dataclasses import replace
-
-    from kb.facts import Fact
-
-    local, origin = pair
-    first = Fact(
+def original_fact() -> Fact:
+    return Fact(
         "20261222-0000000000000001",
         "2026-12-22",
         "20261222T120000-aabbccdd",
@@ -313,6 +294,13 @@ def test_clean_rebase_of_competing_successors_stops_before_push(
         "wiki",
         "Original",
     )
+
+
+def test_clean_rebase_of_competing_successors_stops_before_push(
+    pair: tuple[Path, Path], tmp_path: Path
+) -> None:
+    local, origin = pair
+    first = original_fact()
     (local / "facts/open").mkdir(parents=True)
     commit(local, first.path, first.render(), "Record a claim")
     git(local, "push", "-q", "origin", "main")
@@ -332,20 +320,8 @@ def test_clean_rebase_of_competing_successors_stops_before_push(
 
 
 def test_remote_refuses_edited_published_claim(pair: tuple[Path, Path]) -> None:
-    from dataclasses import replace
-
-    from kb.facts import Fact
-
     local, origin = pair
-    first = Fact(
-        "20261222-0000000000000001",
-        "2026-12-22",
-        "20261222T120000-aabbccdd",
-        ("observations/archived/session.md",),
-        "observed",
-        "wiki",
-        "Original",
-    )
+    first = original_fact()
     (local / "facts/open").mkdir(parents=True)
     commit(local, first.path, first.render(), "Record")
     git(local, "push", "-q", "origin", "main")
@@ -360,20 +336,8 @@ def test_remote_refuses_edited_published_claim(pair: tuple[Path, Path]) -> None:
 def test_git_rebase_conflict_preserves_incompatible_receipts(
     pair: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    from dataclasses import replace
-
-    from kb.facts import Fact
-
     local, origin = pair
-    initial = Fact(
-        "20261222-0000000000000001",
-        "2026-12-22",
-        "20261222T120000-aabbccdd",
-        ("observations/archived/session.md",),
-        "observed",
-        "local:project",
-        "Bug",
-    )
+    initial = replace(original_fact(), target="local:project", claim="Bug")
     (local / "facts/open").mkdir(parents=True)
     commit(local, initial.path, initial.render(), "Park")
     git(local, "push", "-q", "origin", "main")
@@ -396,20 +360,8 @@ def test_git_rebase_conflict_preserves_incompatible_receipts(
 def test_repeated_pull_rejects_edited_claim_before_rebase(
     pair: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    from dataclasses import replace
-
-    from kb.facts import Fact
-
     local, origin = pair
-    original = Fact(
-        "20261222-0000000000000001",
-        "2026-12-22",
-        "20261222T120000-aabbccdd",
-        ("observations/archived/session.md",),
-        "observed",
-        "wiki",
-        "Original",
-    )
+    original = original_fact()
     (local / "facts/open").mkdir(parents=True)
     commit(local, original.path, original.render(), "Record")
     git(local, "push", "-q", "origin", "main")
@@ -423,19 +375,10 @@ def test_repeated_pull_rejects_edited_claim_before_rebase(
 
 
 def test_archive_receipts_cannot_be_edited(pair: tuple[Path, Path]) -> None:
-    from dataclasses import replace
-
-    from kb.facts import Fact
-
     local, origin = pair
-    original = Fact(
-        "20261222-0000000000000001",
-        "2026-12-22",
-        "20261222T120000-aabbccdd",
-        ("observations/archived/session.md",),
-        "observed",
-        "local:project",
-        "Original",
+    original = replace(
+        original_fact(),
+        target="local:project",
         outcome="filed",
         destination="local:7",
         settled="2026-12-22",
@@ -448,3 +391,33 @@ def test_archive_receipts_cannot_be_edited(pair: tuple[Path, Path]) -> None:
     error = remote.synchronize(local, push=True).errors[0]
     assert "published archive changed" in error and original.path in error
     assert origin_head(origin) == before
+
+
+def test_first_pull_rejects_malformed_facts_before_moving_head(
+    pair: tuple[Path, Path], tmp_path: Path
+) -> None:
+    local, origin = pair
+    other = clone(origin, tmp_path / "peer")
+    path = "facts/open/broken.md"
+    (other / "facts/open").mkdir(parents=True)
+    commit(other, path, "bad record", "Add corrupt first fact")
+    git(other, "push", "-q", "origin", "main")
+    before = local_head(local)
+    result = remote.synchronize(local, push=True)
+    assert result.errors and path in result.errors[0]
+    assert local_head(local) == before and not (local / "facts").exists()
+
+
+def test_push_refuses_deleted_facts_directory(pair: tuple[Path, Path]) -> None:
+    local, origin = pair
+    prior = original_fact()
+    (local / "facts/open").mkdir(parents=True)
+    commit(local, prior.path, prior.render(), "Publish first claim")
+    git(local, "push", "-q", "origin", "main")
+    before = origin_head(origin)
+    git(local, "rm", "-r", "facts")
+    git(local, "commit", "-qm", "Remove all facts")
+    assert not (local / "facts").exists()
+    result = remote.synchronize(local, push=True)
+    assert result.errors and "facts directory removed" in result.errors[0]
+    assert result.pushed == 0 and origin_head(origin) == before

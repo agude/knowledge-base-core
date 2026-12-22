@@ -88,16 +88,16 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
         return Result(already_in_sync=True)
     pulled = 0
     previous = ""
-    if remote.behind and (root / "facts").exists():
+    if remote.behind and remote.ahead and (root / "facts").exists():
         head = git.run(root, "rev-parse", "HEAD")
         if head.returncode:
             return Result(errors=("sync: cannot save pre-integration revision",))
         previous = head.stdout.strip()
+    if remote.behind:
         try:
             facts.validate_incoming(root, target)
         except (KbError, ValueError, OSError) as error:
             return Result(errors=(f"sync: {error}, rejected incoming facts before rebase",))
-    if remote.behind:
         rebased = git.run(root, "rebase", target)
         if rebased.returncode != 0:
             aborted = git.run(root, "rebase", "--abort")
@@ -112,9 +112,9 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
             return Result(errors=(f"sync: rebase onto {target} failed; local commits kept",))
         pulled = remote.behind
     try:
-        if previous and remote.ahead:
+        if previous:
             facts.validate_integration(root, previous)
-        if remote.ahead or ((root / "facts").exists() and not previous):
+        if remote.ahead:
             facts.validate_integration(root, target)
     except (KbError, OSError, ValueError) as error:
         return Result(
