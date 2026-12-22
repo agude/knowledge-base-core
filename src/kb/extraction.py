@@ -6,8 +6,20 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-from kb import curation, destination_rules, facts, snapshot
+from kb import curation, destination_rules, facts, git, snapshot
 from kb.errors import KbError
+
+ADOPTION = "Durable fact extraction is enabled. All writers support schema 4."
+
+
+def enabled(root: Path, batch: curation.Batch) -> bool:
+    """Keep an existing extraction recoverable if rollout is paused."""
+    if batch.schema_version == curation.FACT_SCHEMA_VERSION:
+        return True
+    if batch.schema_version == 2:
+        return False
+    policy = git.run(root, "show", "HEAD:./AGENTS.md")
+    return policy.returncode == 0 and ADOPTION in policy.stdout.splitlines()
 
 
 def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -23,6 +35,10 @@ def prepare(
     amending = member.status == "complete" and member.disposition == "extracted"
     if (member.status != "pending" and not amending) or batch.schema_version == 2:
         raise KbError("curate: extraction needs a pending member in a modern batch")
+    if not enabled(root, batch):
+        raise KbError(
+            "curate: extraction is disabled in committed AGENTS.md. Use the existing article outcomes."
+        )
     try:
         data = json.loads(text, object_pairs_hook=_object)
     except ValueError as error:

@@ -421,7 +421,16 @@ records are historical receipts. They stay out of ordinary recall.
 Use `kb evidence` to search original messages, including ephemeral ones.
 
 **Upgrade all writers before the first extraction.** Finish legacy batches
-first. Starting a batch still creates version 3. Calling `extract` upgrades
+first. After verifying every host, the operator enables extraction by
+committing this exact line in the content repository's `AGENTS.md`.
+
+```text
+Durable fact extraction is enabled. All writers support schema 4.
+```
+
+`kb curate next` shows extraction when available. Removing the line stops
+new upgrades and leaves existing version 4 batches recoverable.
+Starting a batch still creates version 3. Calling `extract` upgrades
 that batch to version 4, including all other members. Older clients can
 miss deliveries or refuse the manifest. To suspend adoption, stop new
 extractions and retain compatible clients. Never remove published records

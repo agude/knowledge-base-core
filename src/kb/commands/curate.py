@@ -1059,7 +1059,16 @@ def _next(context: Context, batch: curation.Batch, query_override: str | None) -
     draft = "".join(facts.parse(text).render() for text in pending.drafts)
     if pending.support:
         draft += "Supports: " + ", ".join(pending.support) + "\n"
-    return draft + _render_next(batch, pending, content, text, query, sections, question_rows), 0
+    return draft + _render_next(
+        batch,
+        pending,
+        content,
+        text,
+        query,
+        sections,
+        question_rows,
+        extraction.enabled(context.root, batch),
+    ), 0
 
 
 def _complete(
@@ -1477,6 +1486,7 @@ def _render_next(
     query: str,
     sections: Sequence[str],
     question_rows: Sequence[str],
+    can_extract: bool,
 ) -> str:
     """Format the observation's curation view and bounded context in the documented order."""
     shown = curation_view.render(text, f"{PENDING}/{member.filename}")
@@ -1511,6 +1521,26 @@ def _render_next(
     else:
         output += "No related open questions.\n"
 
+    output += "Commands:\n"
+    if can_extract:
+        extract = shlex.join(["kb", "curate", "extract", batch.id, member.filename])
+        output += f"  {extract}  (JSON on stdin)\n"
+        if member.drafts or member.support:
+            command = shlex.join(
+                [
+                    "kb",
+                    "curate",
+                    "complete",
+                    batch.id,
+                    member.filename,
+                    "--disposition",
+                    "extracted",
+                ]
+            )
+            return (
+                output
+                + f"  {command}\nClear the draft with an empty JSON object to use other outcomes.\n"
+            )
     complete = shlex.join(
         ["kb", "curate", "complete", batch.id, member.filename, "--disposition", "incorporated"]
     )
@@ -1522,7 +1552,6 @@ def _render_next(
     )
     defer = shlex.join(["kb", "curate", "defer", batch.id, member.filename])
     output += (
-        "Commands:\n"
         f"  {complete} LOCATOR...\n"
         f"  {duplicate} LOCATOR...\n"
         f"  {ephemeral} --reason TEXT\n"

@@ -18,7 +18,20 @@ def ok(kb: Kb, *words: str, stdin: str | None = None, cwd: Path | None = None) -
     return result.stdout
 
 
-def start(kb: Kb, name: str = NOTE) -> str:
+ADOPTION = "Durable fact extraction is enabled. All writers support schema 4."
+
+
+def enable_facts(kb: Kb) -> None:
+    policy = kb.content / "AGENTS.md"
+    if not policy.exists():
+        policy.write_text(ADOPTION + "\n", encoding="utf-8")
+        kb.git("add", "AGENTS.md")
+        kb.git("commit", "-qm", "Enable fact extraction in fixture")
+
+
+def start(kb: Kb, name: str = NOTE, *, adopt: bool = True) -> str:
+    if adopt:
+        enable_facts(kb)
     return (
         ok(kb, "curate", "start", "--no-sync", "--max-bytes", "10000", name)
         .split("Created batch: ")[1]
@@ -362,6 +375,7 @@ def test_correct_completed_extraction_and_close_predecessor(git_kb: Kb) -> None:
 
 def test_two_members_cannot_replace_one_claim(git_kb: Kb) -> None:
     kb = git_kb
+    enable_facts(kb)
     from kb import facts
 
     prior = facts.Fact(
@@ -557,3 +571,27 @@ def test_search_and_read_corrected_archived_claim(git_kb: Kb) -> None:
     report = ok(kb, "facts", "read", old)
     assert successor in report and "superseded" in report.lower()
     assert (kb.content / prior.path).read_bytes() == saved
+
+
+def test_extraction_requires_committed_adoption(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb, adopt=False)
+    manifest = kb.content / f"observations/batches/{batch}.json"
+    saved = manifest.read_bytes()
+    assert "kb curate extract" not in ok(kb, "curate", "next", batch)
+    (kb.content / "AGENTS.md").write_text(ADOPTION, encoding="utf-8")
+    result = kb("curate", "extract", batch, NOTE, stdin="{}")
+    assert result.returncode == 1 and "AGENTS.md" in result.stderr
+    assert manifest.read_bytes() == saved
+
+
+def test_next_offers_valid_extraction_commands(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb)
+    extract = f"kb curate extract {batch} {NOTE}"
+    assert "Commands:\n  " + extract in ok(kb, "curate", "next", batch)
+    draft(kb, batch)
+    commands = ok(kb, "curate", "next", batch).split("Commands:\n")[-1]
+    assert extract in commands
+    assert f"kb curate complete {batch} {NOTE} --disposition extracted" in commands
+    assert "--disposition incorporated" not in commands and "kb curate defer" not in commands

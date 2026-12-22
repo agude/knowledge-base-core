@@ -358,7 +358,7 @@ def test_status_does_not_write_call_git_lock_scan_secrets_or_network(
     assert sorted(path.name for path in batches_directory.iterdir()) == [manifest.name]
 
 
-def test_next_is_read_only_and_does_not_call_git_lock_or_network(
+def test_next_is_read_only_and_avoids_locks_and_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     filename = "item.md"
@@ -391,7 +391,7 @@ def test_next_is_read_only_and_does_not_call_git_lock_or_network(
     monkeypatch.setattr(curate, "_read_batch", lambda *_args: batch)
 
     def unexpected_git(_root: Path, words: tuple[str, ...]) -> None:
-        if words == ("rev-parse", "--show-toplevel"):
+        if words in {("rev-parse", "--show-toplevel"), ("show", "HEAD:./AGENTS.md")}:
             return
         unexpected()
 

@@ -93,7 +93,16 @@ each claim against its finished section.
 
 ### Deliver the claims
 
-After every host has upgraded use `kb facts list` for open deliveries.
+Use extraction when `kb curate next` lists `kb curate extract`. For new
+batches this requires a committed line in the content repository's
+`AGENTS.md` that reads exactly
+
+```text
+Durable fact extraction is enabled. All writers support schema 4.
+```
+
+Only the operator enables extraction after upgrading every host.
+Use `kb facts list` for open deliveries.
 Search open and archived claims with `kb facts search TERM...`. Use
 `kb facts read ID` to check for a correction before citing an older claim.
 Edit wiki destinations first. Pass the complete draft to
@@ -124,7 +133,7 @@ set of facts or support. This replaces only that member's extraction.
 Use ephemeral with a reason when no durable claims remain. Review open
 owners at finish. Open deliveries do not hold the batch open.
 
-Before adoption use the existing article outcomes below.
+When `next` omits extraction, use the existing article outcomes below.
 
 For an incorporated fact, write the text and let `kb edit` place it. Do not
 splice text into article files by hand. Front matter changes and whole-page
