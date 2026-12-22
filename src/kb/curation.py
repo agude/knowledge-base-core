@@ -14,9 +14,9 @@ from kb.locators import parse_locator
 
 SCHEMA_VERSION = 3
 # Version 2 members have no shown_bytes; their budget counted original bytes. They stay readable.
-SUPPORTED_VERSIONS = frozenset({2, 3})
+SUPPORTED_VERSIONS = frozenset({2, 3, 4})
 MAX_REPORT_ITEMS = 8
-Disposition = Literal["incorporated", "duplicate", "ephemeral"]
+Disposition = Literal["incorporated", "duplicate", "ephemeral", "extracted"]
 Status = Literal["pending", "archiving", "complete", "deferred", "dropped"]
 _RUN = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9a-f]{8}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -45,7 +45,7 @@ _MEMBER_FIELDS_V2 = (
     "archive_sha256",
 )
 _MEMBER_FIELDS = (*_MEMBER_FIELDS_V2[:3], "shown_bytes", *_MEMBER_FIELDS_V2[3:])
-_DISPOSITIONS = frozenset({"incorporated", "duplicate", "ephemeral"})
+_DISPOSITIONS = frozenset({"incorporated", "duplicate", "ephemeral", "extracted"})
 _STATUSES = frozenset({"pending", "archiving", "complete", "deferred", "dropped"})
 
 
@@ -82,6 +82,10 @@ class Member:
     archive_sha256: str | None = None
     # The bytes that curate next shows. None in a version 2 manifest.
     shown_bytes: int | None = None
+    drafts: tuple[str, ...] = ()
+    facts: tuple[str, ...] = ()
+    fact_hashes: tuple[str, ...] = ()
+    support: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate_member(self)
@@ -330,6 +334,31 @@ def validate_batch(batch: Batch) -> None:
         raise StateError("batch contains duplicate filenames")
     for member in batch.members:
         validate_member(member)
+        if len(member.facts) != len(member.fact_hashes):
+            raise StateError("fact paths and hashes disagree")
+        for digest in member.fact_hashes:
+            _validate_hash(digest, "fact hash")
+        if member.drafts or member.facts or member.support or member.disposition == "extracted":
+            if batch.schema_version != 4:
+                raise StateError("fact data needs schema 4")
+            if member.status == "pending":
+                if member.facts:
+                    raise StateError("unpublished draft cannot have published paths")
+            elif member.disposition != "extracted" or member.reason or member.destinations:
+                raise StateError("invalid extraction outcome")
+            elif member.status == "complete" and (
+                member.drafts or not (member.facts or member.support)
+            ):
+                raise StateError("incomplete fact publication")
+            elif member.status == "archiving" and (
+                member.facts or not (member.drafts or member.support)
+            ):
+                raise StateError("missing fact intent")
+            for path in member.facts:
+                if not re.fullmatch(r"facts/(?:open|archived)/[0-9]{8}-[a-f0-9]{16}\.md", path):
+                    raise StateError("invalid fact path")
+            if any(not re.fullmatch("[0-9]{8}-[a-f0-9]{16}", item) for item in member.support):
+                raise StateError("invalid supported ID")
         if (member.shown_bytes is None) != (batch.schema_version == 2):
             raise StateError(
                 f"schema version {batch.schema_version} members "
@@ -492,7 +521,16 @@ def validate_run_id(run_id: str) -> None:
 def _member_from_object(value: object, version: int) -> Member:
     if not isinstance(value, dict):
         raise StateError("batch member must be a JSON object")
-    _exact_fields(value, _MEMBER_FIELDS_V2 if version == 2 else _MEMBER_FIELDS, "batch member")
+    fields = _MEMBER_FIELDS_V2 if version == 2 else _MEMBER_FIELDS
+    extra: dict[str, tuple[str, ...]] = {}
+    if version == 4:
+        fields = (*fields, "drafts", "facts", "fact_hashes", "support")
+        for key in ("drafts", "facts", "fact_hashes", "support"):
+            items = value.get(key)
+            if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+                raise StateError("invalid extraction data")
+            extra[key] = tuple(items)
+    _exact_fields(value, fields, "batch member")
     destinations_value = value["destinations"]
     if not isinstance(destinations_value, list):
         raise StateError("member destinations must be an array")
@@ -506,6 +544,10 @@ def _member_from_object(value: object, version: int) -> Member:
     if not isinstance(status_value, str) or status_value not in _STATUSES:
         raise StateError(f"invalid member status: {status_value!r}")
     return Member(
+        drafts=extra.get("drafts", ()),
+        facts=extra.get("facts", ()),
+        fact_hashes=extra.get("fact_hashes", ()),
+        support=extra.get("support", ()),
         filename=_string(value["filename"], "member filename"),
         original_sha256=_string(value["original_sha256"], "member original_sha256"),
         original_bytes=_integer(value["original_bytes"], "member original_bytes"),
@@ -537,17 +579,27 @@ def _batch_object(batch: Batch) -> dict[str, object]:
         "selected_bytes": batch.selected_bytes,
         "synchronized": batch.synchronized,
         "base_commit": batch.base_commit,
-        "members": [_member_object(member) for member in batch.members],
+        "members": [_member_object(member, batch.schema_version) for member in batch.members],
     }
 
 
-def _member_object(member: Member) -> dict[str, object]:
+def _member_object(member: Member, version: int) -> dict[str, object]:
     shown = {} if member.shown_bytes is None else {"shown_bytes": member.shown_bytes}
     return {
         "filename": member.filename,
         "original_sha256": member.original_sha256,
         "original_bytes": member.original_bytes,
         **shown,
+        **(
+            {
+                "drafts": member.drafts,
+                "facts": member.facts,
+                "fact_hashes": member.fact_hashes,
+                "support": member.support,
+            }
+            if version == 4
+            else {}
+        ),
         "status": member.status,
         "disposition": member.disposition,
         "destinations": [

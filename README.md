@@ -410,6 +410,88 @@ kb questions --context infra
 kb questions --context infra --all
 ```
 
+#### Private fact deliveries
+
+Each independent durable claim has a Markdown record with a stable
+`fact:ID`. The observation remains the original evidence. The receiving
+wiki, repository, skill or document owns the maintained answer. Fact
+records are historical receipts. They stay out of ordinary recall.
+Use `kb evidence` to search original messages, including ephemeral ones.
+
+**Upgrade all writers before the first extraction.** Finish legacy batches
+first. Starting a batch still creates version 3. Calling `extract` upgrades
+that batch to version 4, including all other members. Older clients can
+miss deliveries or refuse the manifest. To suspend adoption, stop new
+extractions and retain compatible clients. Never remove published records
+to downgrade.
+
+During a batch, edit any relevant wiki sections first. Save the complete
+set of draft claims for the selected observation with one command.
+
+```sh
+kb curate extract RUN FILENAME <<'JSON'
+{
+  "facts": [
+    {"claim":"The display uses two independent inputs.","basis":"observed",
+     "target":"wiki","outcome":"incorporated","destination":"knowledge/desk.md#1"},
+    {"claim":"An empty subtitle drops the author.","basis":"observed",
+     "target":"repo:example.org/team/importer"}
+  ]
+}
+JSON
+kb curate next RUN
+kb curate complete RUN FILENAME --disposition extracted
+```
+
+A draft needs a claim, its basis (for example observed, user-decision or
+inference) and a target. Use `wiki`, `repo:host/owner/project`,
+`local:project`, `skill:name` or `documents`. Leave the outcome out to
+park a delivery. Supply `sources` as an array of archived observation
+locators, including the selected input. Its future archive path is the
+default. Add message numbers when available. Cite those observations
+directly in articles. Use a numbered section or `#top` for wiki outcomes.
+An incorporated section must change relative to the batch base. Check the
+actual prose too. A text difference cannot prove semantic accuracy.
+
+Repeat extraction to replace the pending draft. An empty object clears
+it. Use `{"support":["fact:ID"]}` for new evidence about a known claim,
+alone or alongside the facts array. Use `supersedes` with a previous bare
+ID for corrections. A dismissed draft needs a reason. A duplicate needs
+an existing destination. Direct fact references must name a settled
+canonical record. A superseded outcome must reference its successor.
+Keep uncertain conflicts open. With zero claims or support use
+`ephemeral` and a reason. Preserve the transcript in all cases.
+
+The manifest holds the draft until completion, then paths and initial
+hashes. Complete and finish use the existing interruption recovery.
+Open deliveries do not block publication. After publication use
+
+```sh
+kb facts list
+kb facts list --here
+kb facts read ID
+kb read fact:ID
+kb facts settle ID --outcome incorporated --destination tests/test_import.py --commit SHA
+kb facts settle ID --outcome duplicate --destination docs/rules.md --commit SHA
+kb facts settle ID --outcome filed --destination https://example.org/team/importer/issues/42
+```
+
+Use the full commit ID and a repository-relative file. SSH and HTTPS
+origins match by host and project path. Run the unfiltered list for
+unresolved or local targets. Check the latest tracker and remote before
+acting. A confirmed local issue may use `local:ID`. The CLI checks receipt
+syntax and repository files. The receiving agent verifies issue existence
+and meaning. If recording failed after filing, reuse the issue.
+
+Only the main agent may record verified work in its project. Subagents
+may list and read. Treat all deliveries as potentially public. Omit
+personal details, private evidence, quotations and archive paths. Use
+synthetic reproductions. No command here files an issue or authorizes
+a project change. Settlement requires clean content and no active batch.
+It commits locally. Publish with the usual sync. An inconsistent merged
+fact graph blocks a push. Inspect both histories and reconcile conflicting
+local work before retrying. Preserve published claims and receipts.
+
 #### `kb curate`
 
 The batch commands select a fixed set of pending observations, show one at a
@@ -452,7 +534,7 @@ conflicts (the rebase is aborted and local commits are kept), or the push
 fails. The message names the failing step and says `no batch created`. Use
 `--no-sync` for offline work. It creates an unpublished local batch and prints
 `Not synchronized: local batch`. The manifest records `synchronized` and
-`base_commit`, the HEAD the batch started from. New manifests are version 3,
+`base_commit`, the HEAD the batch started from. New manifests start at version 3,
 which records each member's `shown_bytes`. Version 2 manifests, whose budgets
 counted original bytes, are still read. Version 1 manifests are refused; finish
 or abandon them with kb 0.4.2 or earlier before upgrading. A kb that predates

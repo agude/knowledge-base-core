@@ -5,7 +5,7 @@ from typing import Literal
 
 from kb import corpus, curation, model
 
-Disposition = Literal["incorporated", "duplicate", "ephemeral"]
+Disposition = Literal["incorporated", "duplicate", "ephemeral", "extracted"]
 _ARCHIVE_FIELDS = frozenset({"original_sha256", "curation_batch", "curation_reason"})
 
 

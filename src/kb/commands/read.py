@@ -5,7 +5,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from kb import args, corpus, locators
+from kb import args, corpus, facts, locators
 from kb.args import Spec
 from kb.context import Context, load
 from kb.errors import KbError
@@ -40,6 +40,8 @@ def run(words: Sequence[str]) -> int:
 
 def render(context: Context, word: str) -> str:
     """The output for one locator. Raises KbError when it names nothing."""
+    if word.startswith("fact:"):
+        return facts.read(context.root, word).render()
     locator = locators.parse_locator(word)
     relpath = _file(context, locator.path)
     document = corpus.read_document(context.root, relpath)

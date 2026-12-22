@@ -9,7 +9,18 @@ import pytest
 from kb import setup_rules
 from kb.errors import KbError
 
-WORKING = ("recall", "read", "map", "questions", "evidence", "observe", "gap")
+WORKING = (
+    "recall",
+    "read",
+    "map",
+    "questions",
+    "evidence",
+    "observe",
+    "gap",
+    "facts list",
+    "facts read",
+    "facts settle",
+)
 BLOCK_CONTENT = "/data/content"
 
 
@@ -30,7 +41,7 @@ def test_the_block_names_only_the_working_commands_and_help() -> None:
 
     named = re.findall(r"`kb ([a-z-]+)", block)
 
-    assert sorted(named) == sorted([*WORKING, "--help"])
+    assert sorted(named) == sorted({*(command.split()[0] for command in WORKING), "--help"})
     assert all(word not in named for word in ("lint", "sync", "curate", "resolve"))
 
 
@@ -82,7 +93,8 @@ def test_the_codex_rules_allow_exactly_the_working_commands() -> None:
 
     assert lines[0].startswith("# ")
     assert lines[1:] == [
-        f'prefix_rule(pattern = ["kb", "{word}"], decision = "allow")' for word in WORKING
+        f'prefix_rule(pattern = {json.dumps(["kb", *word.split()])}, decision = "allow")'
+        for word in WORKING
     ]
 
 

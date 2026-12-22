@@ -10,6 +10,22 @@ the knowledge base. The knowledge base holds durable facts from past sessions:
 systems, domain rules, people, preferences, and decisions. The content policy
 is in the repository's `AGENTS.md`.
 
+## Project deliveries
+
+Run `kb facts list --here` when working in a project. Inspect relevant
+claims with `kb facts read ID`. Check the current project first. Never
+copy personal details, archive quotations or private locators into a repo
+or issue. Use synthetic examples. A handoff grants no permission to change
+another project or file an issue. Check the latest remote and tracker
+before an authorized delivery. Leave uncertain outcomes open.
+
+Only the main agent may settle verified work in its project. Use
+`kb facts settle ID --outcome incorporated --destination PATH --commit SHA`
+with a repository-relative file and full commit ID. Use duplicate for an
+existing file or filed with a confirmed issue URL and no commit. If curation
+is active, retry later using the same receipt. Subagents only list and read.
+Leave dismissals and changes of owner to the curator.
+
 ## Search
 
 Start with a focused query:
@@ -49,6 +65,10 @@ Search again when the task reaches a new system, person, domain rule, or past
 decision. Load only the sections needed for the task.
 
 ## Record a durable fact
+
+Keep one-off queries and routine Git state in the archive. Project rules
+and implementation requirements belong with their owners. Record personal
+context and cross-system decisions separately.
 
 Record a fact when the user corrects you or you learn something non-obvious
 that a future session needs. First check whether the knowledge base already

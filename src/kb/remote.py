@@ -8,7 +8,7 @@ stopped it.
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import git
+from kb import facts, git
 from kb.errors import KbError
 from kb.git_paths import repository_prefix, to_content_path
 from kb.git_status import parse_porcelain
@@ -87,6 +87,12 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
     if remote.ahead == 0 and remote.behind == 0:
         return Result(already_in_sync=True)
     pulled = 0
+    previous = ""
+    if remote.behind and (root / "facts").exists():
+        head = git.run(root, "rev-parse", "HEAD")
+        if head.returncode:
+            return Result(errors=("sync: cannot save pre-integration revision",))
+        previous = head.stdout.strip()
     if remote.behind:
         rebased = git.run(root, "rebase", target)
         if rebased.returncode != 0:
@@ -101,6 +107,16 @@ def integrate(root: Path, remote: RemoteStatus, *, push: bool) -> Result:
                 )
             return Result(errors=(f"sync: rebase onto {target} failed; local commits kept",))
         pulled = remote.behind
+    try:
+        if previous:
+            facts.validate_integration(root, previous)
+        if remote.ahead or ((root / "facts").exists() and not previous):
+            facts.validate_integration(root, target)
+    except (KbError, OSError, ValueError) as error:
+        return Result(
+            pulled=pulled,
+            errors=(f"sync: {error}; inspect fact history and reconcile before retrying kb sync",),
+        )
     if not (remote.ahead and push):
         return Result(pulled=pulled)
     pushed = git.run(root, "push", "origin", remote.branch)

@@ -26,7 +26,7 @@ LAST_EXIT_STATUS = re.compile(r'^\s*"LastExitStatus" = (-?\d+);$', re.MULTILINE)
 # Task Scheduler states in which the task will run on its triggers.
 TASK_ENABLED = frozenset(("Ready", "Running", "Queued"))
 WORKING = setup_rules.WORKING_COMMANDS
-EXPECTED_CODEX = frozenset(("kb", command) for command in WORKING)
+EXPECTED_CODEX = frozenset(("kb", *command.split()) for command in WORKING)
 PATTERN = re.compile(r"pattern\s*=\s*\[([^\]]*)\]")
 DECISION = re.compile(r'decision\s*=\s*"(\w+)"')
 QUOTED = re.compile(r'"([^"]*)"')
@@ -476,7 +476,7 @@ def codex_allow_problems(text: str | None, linked: Sequence[str] = ()) -> tuple[
             allowed.add(tuple(QUOTED.findall(pattern.group(1))))
     problems = [*skipped]
     problems.extend(
-        f"missing kb {command}" for command in WORKING if ("kb", command) not in allowed
+        f"missing kb {command}" for command in WORKING if ("kb", *command.split()) not in allowed
     )
     problems.extend(
         f"broader {' '.join(tokens)}"

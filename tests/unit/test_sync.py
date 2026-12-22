@@ -1996,6 +1996,8 @@ def test_sync_remote_handles_ahead_behind_and_push_modes(
 
     def run_git(_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
         calls.append(args)
+        if args == ("ls-tree", "origin/main", "--", "facts"):
+            return completed()  # This fixture has no published fact directory.
         return next(queued)
 
     git_fakes.install(monkeypatch).wrap(run_git)

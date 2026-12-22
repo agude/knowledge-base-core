@@ -23,7 +23,18 @@ END_MARKER = "<!-- kb:end -->"
 POLICY_PLACEHOLDER = "{content_policy}"
 POLICY_CLAUSE = " Content policy: " + POLICY_PLACEHOLDER
 MAX_BLOCK_LINES = 12
-WORKING_COMMANDS = ("recall", "read", "map", "questions", "evidence", "observe", "gap")
+WORKING_COMMANDS = (
+    "recall",
+    "read",
+    "map",
+    "questions",
+    "evidence",
+    "observe",
+    "gap",
+    "facts list",
+    "facts read",
+    "facts settle",
+)
 ITEMS = ("instructions", "allow-claude", "allow-codex")
 CODEX_RULES_HEADER = (
     "# kb working-agent commands. Install as a regular file under $CODEX_HOME/rules/;"
@@ -104,7 +115,7 @@ def allow_codex() -> str:
     """The Codex rules file that allows the working-agent commands."""
     lines = [CODEX_RULES_HEADER]
     lines.extend(
-        f'prefix_rule(pattern = ["kb", "{command}"], decision = "allow")'
+        f'prefix_rule(pattern = {json.dumps(["kb", *command.split()])}, decision = "allow")'
         for command in WORKING_COMMANDS
     )
     return "\n".join(lines) + "\n"

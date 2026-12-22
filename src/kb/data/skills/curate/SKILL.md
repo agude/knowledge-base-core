@@ -68,6 +68,55 @@ evidence, and open questions. Verify time-sensitive claims against current
 sources. Preserve durable facts, decisions, and useful attribution. Do not
 copy secrets or temporary task details into articles.
 
+### Extract before choosing the owner
+
+Identify each claim that matters to a future decision. Split claims that
+can change independently. Preserve conditions, actor, effective date and
+rationale. Distinguish observed results and user decisions from inferences.
+An assistant suggestion does not establish a preference. Leave one-off
+lookups, debugging steps and routine Git status in the archive. Preserve a
+dependency if it affects a decision, such as avoiding data loss during a
+migration. Never discard evidence because of a curation judgment.
+
+Keep personal context, equipment, domain judgments and relationships
+between systems in the wiki. Route conventions, bugs, tests and engineering
+decisions to the owning repository, reusable procedures to shared skills
+and original records to Johnny.Decimal. Verify the receiving copy before
+removing useful wiki prose. Do not edit other projects during curation.
+Keep evidence private. Never export personal details, quotations or paths
+from the archive.
+
+Check later evidence and open deliveries. Use the dispute procedure for
+conflicting claims. A newer message alone does not prove a correction.
+Rewrite current prose and cite original observations directly. Review
+each claim against its finished section.
+
+### Deliver the claims
+
+After every host has upgraded use `kb facts list` to find prior deliveries.
+Edit wiki destinations first. Pass the complete draft to
+`kb curate extract RUN FILENAME` on stdin. For example
+
+```json
+{"facts":[
+  {"claim":"The desk uses two screens.","basis":"observed","target":"wiki",
+   "outcome":"incorporated","destination":"knowledge/desk.md#1"},
+  {"claim":"An empty subtitle drops the author.","basis":"observed",
+   "target":"repo:example.org/team/importer"}
+]}
+```
+
+Use numbered sections or #top. Omit the outcome to park a delivery.
+Specify `sources` with archived message locators whenever possible.
+Use `{"support":["fact:ID"]}` for repeated evidence. Combine both arrays
+for mixed sessions. Inspect `next`, then run
+`kb curate complete RUN FILENAME --disposition extracted`. Repeat extract
+before completion to replace the draft. An empty object clears it.
+Use ephemeral with a reason when no durable claims remain. Review open
+owners at finish. Open deliveries do not hold the batch open.
+
+Before adoption use the existing article outcomes below.
+
 For an incorporated fact, write the text and let `kb edit` place it. Do not
 splice text into article files by hand. Front matter changes and whole-page
 conversions to the page format below are the exceptions: rewrite the file

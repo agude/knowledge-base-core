@@ -231,7 +231,7 @@ def test_dispatch_and_nested_command_usage(
 ) -> None:
     assert curate.run([]) == 0
     assert (
-        "Usage: kb curate {start,status,next,complete,amend,defer,drop,finish,triage} ..."
+        "Usage: kb curate {start,status,next,extract,complete,amend,defer,drop,finish,triage} ..."
         in capsys.readouterr().out
     )
     assert curate.run(["--help"]) == 0

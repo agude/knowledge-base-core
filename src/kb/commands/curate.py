@@ -23,6 +23,8 @@ from kb import (
     dates,
     destination_rules,
     evidence,
+    extraction,
+    facts,
     git,
     git_paths,
     git_status,
@@ -77,7 +79,7 @@ COMPLETE_SPEC = Spec(
     usage="curate complete RUN FILENAME --disposition DISPOSITION [--reason TEXT] [LOCATOR...]",
     summary=(
         "Record an observation outcome and archive it. Incorporated and duplicate outcomes need "
-        "knowledge locators; ephemeral outcomes need a reason."
+        "knowledge locators; ephemeral needs a reason; extracted uses the saved draft."
     ),
     valued=frozenset({"--disposition", "--reason"}),
 )
@@ -107,7 +109,7 @@ FINISH_SPEC = Spec(
     switches=frozenset({"--no-push"}),
 )
 SPEC = Spec(
-    usage="curate {start,status,next,complete,amend,defer,drop,finish,triage} ...",
+    usage="curate {start,status,next,extract,complete,amend,defer,drop,finish,triage} ...",
     summary=(
         "Manage curation batches. Start synchronizes and selects bounded input; status reports "
         "persisted progress and local publication state without changing files or contacting "
@@ -152,6 +154,8 @@ def run(words: Sequence[str]) -> int:
         return _status_command(arguments)
     if command == "next":
         return _next_command(arguments)
+    if command == "extract":
+        return _extract_command(arguments)
     if command == "complete":
         return _complete_command(arguments)
     if command == "amend":
@@ -259,6 +263,42 @@ def _next_command(words: Sequence[str]) -> int:
     return exit_code
 
 
+def _extract_command(words: Sequence[str]) -> int:
+    spec = Spec(
+        usage="curate extract RUN FILENAME",
+        summary="Replace this pending member's draft facts and support from JSON on stdin.",
+    )
+    parsed = args.parse(spec, words)
+    if parsed.help:
+        sys.stdout.write(spec.help_text())
+        return 0
+    if len(parsed.words) != 2:
+        raise spec.usage_error()
+    run_id, filename = parsed.words
+    text = sys.stdin.read()
+    try:
+        context = load(os.environ, sys.platform, Path.home())
+        root = context.root
+        directory = lock.git_dir(root, WHO)
+        wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
+        with lock.write_lock(directory, wait, lock.default_backend(sys.platform)):
+            scan_completion_text(directory, [text], None)
+            batch = _read_batch(root, run_id)
+            member = next((m for m in batch.members if m.filename == filename), None)
+            if member is None or _snapshot_bytes(root, PENDING, member) is None:
+                raise KbError("curate: unknown or changed member")
+            updated = extraction.prepare(root, batch, member, text, context.today)
+            saved = next(m for m in updated.members if m.filename == filename)
+            scan_completion_text(directory, saved.drafts, None)
+            _replace_manifest(directory, _batch_path(root, run_id), updated)
+            sys.stdout.write(
+                f"Saved {len(saved.drafts)} draft(s), {len(saved.support)} support link(s)\n"
+            )
+    except (ValueError, OSError, lock.LockBusy, lock.InvalidWait) as error:
+        raise KbError(f"curate: extraction failed: {error}") from error
+    return 0
+
+
 def _complete_command(words: Sequence[str]) -> int:
     parsed = args.parse(COMPLETE_SPEC, words)
     if parsed.help:
@@ -267,8 +307,10 @@ def _complete_command(words: Sequence[str]) -> int:
     if len(parsed.words) < 2:
         raise COMPLETE_SPEC.usage_error()
     raw_disposition = parsed.values.get("--disposition")
-    if raw_disposition not in {"incorporated", "duplicate", "ephemeral"}:
-        raise KbError("curate: --disposition must be incorporated, duplicate, or ephemeral")
+    if raw_disposition not in {"incorporated", "duplicate", "ephemeral", "extracted"}:
+        raise KbError(
+            "curate: --disposition must be incorporated, duplicate, ephemeral, or extracted"
+        )
     try:
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
     except lock.InvalidWait:
@@ -565,6 +607,7 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     _require_index_clean(root)
     recorded = batch
     batch = _recheck_completed_members(root, batch)
+    extraction.check_publication(root, batch, snapshot.Worktree(root))
     changes = _publication_changes(root, batch)
     baseline = snapshot.read_head(root, WHO)
     proposed_paths = publish.proposed_paths(baseline.files, changes)
@@ -588,6 +631,10 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
         _renumbering(root, recorded, batch),
     )
     _report_renumbering(recorded, batch)
+    if batch.schema_version == 4:
+        owners = Counter(fact.target for fact in facts.records(root, facts.OPEN))
+        for owner, count in sorted(owners.items()):
+            sys.stdout.write(f"Open deliveries: {owner} ({count})\n")
     if no_push:
         sys.stdout.write(f"Commit: {commit}\nCommitted locally; not published\n")
         return 0
@@ -607,6 +654,7 @@ def _publication_message(
             "check the Git filters for these paths"
         )
     destination_rules.require_published(root, batch, proposed)
+    extraction.check_publication(root, batch, proposed)
     return publish.render_message(batch.id, batch, staged, proposed)
 
 
@@ -728,6 +776,7 @@ def _classify_changes(root: Path, batch: curation.Batch) -> tuple[list[publish.C
     archives = {
         f"{ARCHIVED}/{member.filename}" for member in batch.members if member.status == "complete"
     }
+    archives.update(path for member in batch.members for path in member.facts)
     removable = {
         f"{PENDING}/{member.filename}"
         for member in batch.members
@@ -1070,6 +1119,11 @@ def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
         f"Remaining pending bytes: "
         f"{sum(member.budget_bytes for member in batch.members if member.status == 'pending')}",
     ]
+    if batch.schema_version == 4:
+        for member in batch.members:
+            lines.append(
+                f"{member.filename}: {len(member.drafts)} draft(s), {len(member.facts)} fact(s), {len(member.support)} support link(s)"
+            )
     if destination_counts:
         lines.append("Destinations:")
         lines.extend(
@@ -1152,7 +1206,10 @@ def _next(context: Context, batch: curation.Batch, query_override: str | None) -
     question_rows = recall_command.matching_open_question_rows(
         context, query_words, has_curated_matches=bool(sections)
     )
-    return _render_next(batch, pending, content, text, query, sections, question_rows), 0
+    draft = "".join(facts.parse(text).render() for text in pending.drafts)
+    if pending.support:
+        draft += "Supports: " + ", ".join(pending.support) + "\n"
+    return draft + _render_next(batch, pending, content, text, query, sections, question_rows), 0
 
 
 def _complete(
@@ -1166,7 +1223,7 @@ def _complete(
 ) -> str:
     """Record an outcome and finish or resume its durable archive intent."""
     root = context.root
-    _scan_completion_text(git_directory, destination_words, reason)
+    scan_completion_text(git_directory, destination_words, reason)
     member = next((item for item in batch.members if item.filename == filename), None)
     if member is None:
         raise KbError(f"{WHO}: not a batch member")
@@ -1216,6 +1273,8 @@ def _complete(
                 f"then resume with: {command}"
             ) from error
 
+    if (disposition == "extracted") != bool(member.drafts or member.support):
+        raise KbError("curate: use extracted with a nonempty saved extraction only")
     original = _member_file_bytes(root, PENDING, member.filename)
     if original is None or not _matches_bytes(member, original):
         raise KbError(f"{WHO}: input is changed or missing")
@@ -1279,7 +1338,7 @@ def _transition_member(
     outcome: str,
 ) -> str:
     """Defer an unchanged input or drop a changed/missing one in the manifest only."""
-    _scan_completion_text(git_directory, (), reason)
+    scan_completion_text(git_directory, (), reason)
     if not reason.strip() or "\n" in reason or "\r" in reason:
         raise KbError(f"{WHO}: {outcome} reason must be nonempty and single-line")
     member = next((item for item in batch.members if item.filename == filename), None)
@@ -1293,6 +1352,12 @@ def _transition_member(
         verb = "defer" if outcome == "deferred" else "drop"
         raise KbError(f"{WHO}: cannot {verb} member in {member.status} state")
 
+    if member.drafts or member.support:
+        if outcome == "deferred":
+            raise KbError(
+                "curate: clear the saved draft with an empty JSON object before deferring"
+            )
+        member = dataclasses.replace(member, drafts=(), support=())
     content = _member_file_bytes(context.root, PENDING, filename)
     unchanged = content is not None and _matches_bytes(member, content)
     if outcome == "deferred":
@@ -1367,7 +1432,11 @@ def _resume_archive(
     if pending_exists:
         _remove_pending(root, member)
 
-    completed = curation.finish_archive(member)
+    if member.disposition == "extracted":
+        scan_completion_text(git_directory, member.drafts, None)
+        completed = extraction.materialize(root, git_directory, batch, member)
+    else:
+        completed = curation.finish_archive(member)
     completed_batch = curation.replace_member(batch, completed)
     _replace_manifest(git_directory, _batch_path(root, batch.id), completed_batch)
     return _archived_line(member.filename)
@@ -1381,7 +1450,7 @@ def _amend(
     destination_words: Sequence[str],
 ) -> str:
     """Replace a completed member's destinations."""
-    _scan_completion_text(git_directory, destination_words, None)
+    scan_completion_text(git_directory, destination_words, None)
     member = next((item for item in batch.members if item.filename == filename), None)
     if member is None:
         raise KbError(f"{WHO}: not a batch member")
@@ -1419,7 +1488,7 @@ def _same_outcome(
     return member.disposition == disposition and member.reason == reason and stored == requested
 
 
-def _scan_completion_text(
+def scan_completion_text(
     git_directory: Path, destination_words: Sequence[str], reason: str | None
 ) -> None:
     """Scan supplied locators and reasons before diagnostics or state writes."""

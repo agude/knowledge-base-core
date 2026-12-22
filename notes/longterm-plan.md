@@ -211,6 +211,37 @@ Finishing a curation run commits and pushes its work. Its summary must be
 reconstructable from the commit. A Git conflict stops synchronization and is
 resolved manually; the tool does not choose between conflicting claims.
 
+### Give each durable claim an independent history
+
+One conversation can yield an equipment decision, a project regression
+and an incidental lookup. Preserve the complete captured evidence.
+Extract independently useful claims first, then route each to the owner
+that can verify and maintain it. Retain the original observation even if
+the curator finds no durable value. Keep wiki citations close to the
+source. Leave routine Git status and debugging progress in the archive.
+
+Use a permanent Markdown record per extracted fact (option B). A delivery
+accepted immediately and one accepted months later share an identity
+scheme, a readable format and the same correction rules. Only open
+deliveries need attention. Repeated support belongs in the new batch.
+A correction creates a linked successor. The receiving project owns
+its implementation, tests and conventions. Private evidence stays in the
+content repository. Agents check the queue when they enter a project.
+
+Manifest-only records would tie later deliveries to completed batches.
+Files for parked claims alone would create two storage formats based on
+how soon an owner was available. A shared JSON file would concentrate
+concurrent changes in one place. An authoritative database would need
+its own replication and recovery scheme alongside Git. Individual files
+cost more directory entries and checkout time. Measure the cost before
+broad adoption. A disposable index remains possible.
+
+Upgrade all writers before opting into version 4 extraction. Verify
+publication and settlement on a scratch origin first. Review existing
+pages incrementally after adoption. Verify the receiving copy before
+removing sole-source explanations. Keep archive ranking and historical
+search experiments separate from the storage change.
+
 ### Use static host configuration, not hooks
 
 `kb` registers no host hooks and does not depend on coat-tree. Each host's

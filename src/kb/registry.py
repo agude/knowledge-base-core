@@ -7,6 +7,7 @@ from kb.commands import curate as curate_command
 from kb.commands import doctor as doctor_command
 from kb.commands import edit as edit_command
 from kb.commands import evidence as evidence_command
+from kb.commands import facts as facts_command
 from kb.commands import gap as gap_command
 from kb.commands import hook as hook_command
 from kb.commands import lint as lint_command
@@ -36,6 +37,7 @@ COMMANDS: tuple[Command, ...] = (
         summary="Find curated sections that answer a query.",
         run=recall_command.run,
     ),
+    Command(name="facts", summary="List, read and settle durable claims.", run=facts_command.run),
     Command(name="read", summary="Print the text that LOCATORs name.", run=read_command.run),
     Command(name="map", summary="List articles and their sections.", run=map_command.run),
     Command(

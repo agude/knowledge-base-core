@@ -21,6 +21,10 @@ def requested(
     reason: str | None,
 ) -> tuple[curation.Destination, ...]:
     """Resolve, canonicalize, and validate a caller's outcome destinations."""
+    if disposition == "extracted":
+        if words or reason is not None:
+            raise KbError("curate: extracted outcomes use the saved draft only")
+        return ()
     if disposition == "ephemeral":
         if words:
             raise KbError(f"{WHO}: ephemeral outcome does not accept destinations")
@@ -286,3 +290,45 @@ def _base_content(root: Path, base: str, relpath: str) -> bytes | None:
 
 def _comparison_error(relpath: str, detail: str) -> KbError:
     return KbError(f"{WHO}: cannot compare {relpath} with the batch base: {detail.strip()}")
+
+
+def check_section(
+    root: Path,
+    batch: curation.Batch,
+    destination: curation.Destination,
+    content: snapshot.Content,
+    *,
+    incorporated: bool,
+) -> None:
+    """Compare the intended section, even when a sibling changed its number."""
+    parsed = locators.parse_locator(destination.locator)
+    if not parsed.fragment or (
+        parsed.fragment != "top" and not locators.NUMBERED.fullmatch(parsed.fragment)
+    ):
+        raise KbError("curate: fact destination needs a numbered section or #top")
+    if not content.is_file(parsed.path):
+        raise KbError("curate: missing fact destination")
+    current = model.parse(parsed.path, content.read_bytes(parsed.path).decode("utf-8-sig"))
+    resolved = _find_heading(current, destination)
+    if resolved is None:
+        raise KbError("curate: missing or ambiguous fact heading")
+    if not incorporated or not batch.base_commit:
+        return
+    original = _base_content(root, batch.base_commit, parsed.path)
+    if original is None:
+        return
+    prior = model.parse(parsed.path, original.decode("utf-8-sig"))
+    previous = _find_heading(prior, destination)
+    if parsed.fragment == "top":
+        unchanged = prior.top_lines() == current.top_lines()
+    elif previous is None:
+        if any(section.heading == destination.heading for section in prior.sections):
+            raise KbError("curate: ambiguous original section")
+        return
+    else:
+        old = locators.select(prior, previous.locator.split("#", 1)[1])
+        new = locators.select(current, resolved.locator.split("#", 1)[1])
+        assert old and new
+        unchanged = old.lines == new.lines
+    if unchanged:
+        raise KbError("curate: destination section is unchanged since the batch started")

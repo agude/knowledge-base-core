@@ -1,0 +1,146 @@
+"""List and accept deliveries without writing to the receiving repository."""
+
+import os
+import sys
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+
+from kb import args, destination_rules, facts, git, lock, snapshot
+from kb.commands import curate
+from kb.context import Context, load
+from kb.errors import KbError
+
+SPEC = args.Spec(
+    usage="facts {list [--here],read ID,settle ID --outcome OUTCOME --destination REF [--commit SHA]}",
+    summary="List open deliveries, read private evidence or record a verified delivery. No external writes.",
+    switches=frozenset({"--here"}),
+    valued=frozenset({"--outcome", "--destination", "--commit"}),
+)
+
+
+def run(words: Sequence[str]) -> int:
+    parsed = args.parse(SPEC, words)
+    if parsed.help or not words:
+        sys.stdout.write(SPEC.help_text())
+        return 0
+    try:
+        context = load(os.environ, sys.platform, Path.home())
+        if parsed.words == ["list"] and not parsed.values:
+            _list(context.root, "--here" in parsed.switches)
+        elif len(parsed.words) == 2 and not parsed.switches:
+            action, word = parsed.words
+            if action == "read" and not parsed.values:
+                sys.stdout.write(facts.read(context.root, word).render())
+            elif action == "settle":
+                directory = lock.git_dir(context.root, "facts")
+                wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
+                with lock.write_lock(directory, wait, lock.default_backend(sys.platform)):
+                    curate.scan_completion_text(directory, list(parsed.values.values()), None)
+                    _settle(context, directory, word, parsed.values)
+            else:
+                raise SPEC.usage_error()
+        else:
+            raise SPEC.usage_error()
+    except (ValueError, OSError, lock.LockBusy, lock.InvalidWait) as error:
+        raise KbError(f"facts: {error}") from error
+    return 0
+
+
+def _list(root: Path, here: bool) -> None:
+    owner = facts.origin(Path.cwd()) if here else None
+    if here and not owner:
+        sys.stdout.write("No recognized origin. See unresolved targets with kb facts list.\n")
+        return
+    for fact in facts.records(root, facts.OPEN):
+        if owner and owner != fact.target:
+            continue
+        label = "unresolved target " if fact.target.startswith("local:") else ""
+        title = fact.claim.splitlines()[0]
+        sys.stdout.write(f"fact:{fact.id} | {fact.created} | {label}{fact.target} | {title}\n")
+
+
+def _verify_receipt(root: Path, fact: facts.Fact) -> None:
+    if fact.outcome not in {"incorporated", "duplicate", "filed"}:
+        raise KbError("facts: only incorporated, duplicate and filed are delivery outcomes")
+    if fact.target.startswith("repo:") and facts.origin(Path.cwd()) != fact.target:
+        raise KbError("facts: this origin does not own the delivery")
+    if fact.target == "wiki" and not fact.destination.startswith("fact:"):
+        if fact.outcome != "duplicate":
+            raise KbError("facts: incorporate wiki claims during curation")
+        destination = destination_rules.requested(root, [fact.destination], "duplicate", None)[0]
+        article = destination.locator.split("#", 1)[0]
+        if git.run(
+            root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", article
+        ).returncode:
+            raise KbError("facts: wiki destination must be committed")
+        return
+    if fact.outcome == "filed" or fact.destination.startswith("fact:"):
+        return
+    path = PurePosixPath(fact.destination.split("#", 1)[0])
+    if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in str(path):
+        raise KbError("facts: supply a relative path")
+    if fact.target.startswith(("repo:", "local:")):
+        if (
+            not fact.commit
+            or git.run(Path.cwd(), "cat-file", "-t", fact.commit).stdout.strip() != "commit"
+            or git.run(Path.cwd(), "cat-file", "-t", f"{fact.commit}:{path}").stdout.strip()
+            != "blob"
+        ):
+            raise KbError("facts: cannot verify the file at the supplied commit")
+    elif not Path(path).is_file():
+        raise KbError("facts: missing delivery file")
+
+
+def _settle(context: Context, directory: Path, word: str, values: dict[str, str]) -> None:
+    root = context.root
+    if curate.has_open_batch(root):
+        raise KbError("facts: finish the open curation batch before settlement")
+    curate.require_clean_tree(root)
+    original = facts.read(root, word)
+    if original.outcome:
+        raise KbError("facts: already settled")
+    settled = replace(
+        original,
+        outcome=values.get("--outcome", ""),
+        destination=values.get("--destination", ""),
+        commit=values.get("--commit", ""),
+        settled=context.today.isoformat(),
+    )
+    settled.validate()
+    _verify_receipt(root, settled)
+    all_facts = [*facts.records(root, facts.OPEN), *facts.records(root, facts.ARCHIVED)]
+    facts.validate_graph(settled if f.id == original.id else f for f in all_facts)
+    previous = curate.head_commit(root)
+    source = root / original.path
+    target = root / settled.path
+    data = source.read_bytes()
+    if git.run(root, "ls-files", "--error-unmatch", "--", original.path).returncode:
+        raise KbError("facts: open fact must be committed")
+
+    def message(_changes: object) -> str:
+        staged = snapshot.read_index(root)
+        if (
+            original.path in staged.files
+            or staged.read_bytes(settled.path).decode() != settled.render()
+        ):
+            raise KbError("facts: staged settlement differs from intended record")
+        return f"Settle fact {original.id} as {settled.outcome}"
+
+    facts.publish(root, directory, settled)
+    try:
+        source.unlink()
+        curate.commit_set(root, directory, [original.path, settled.path], "settlement", message)
+    except BaseException:
+        # Only restore our own files when both HEAD and the index prove no commit.
+        if (
+            curate.head_commit(root) == previous
+            and git.run(root, "diff", "--cached", "--quiet").returncode == 0
+        ):
+            if not source.exists():
+                with source.open("xb") as stream:
+                    stream.write(data)
+            if source.read_bytes() == data and facts.read_path(root, settled.path) == settled:
+                target.unlink()
+        raise
+    sys.stdout.write(f"Settled fact:{settled.id} -> {settled.path}\n")

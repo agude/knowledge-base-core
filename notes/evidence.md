@@ -2075,3 +2075,53 @@ Reading the revised baseline:
   evaluation row verdict uses the acceptance criterion; the cache stores only the
   `source`, `created`, and `context` scalars.
 
+
+## Fact storage pilot, 2026-12-22
+
+The proposed rate of 18,000 files per year extrapolates destinations
+from an earlier review. A destination can represent several facts or
+share one fact with other destinations. Treat these sizes as scenarios.
+
+A single macOS run in temporary local Git repos created synthetic Markdown
+facts, 10% open and 90% immediately archived, with one generated batch ID.
+Each held a short synthetic claim and one source. Seconds of wall time
+include local filesystem effects and concurrent work. No network, real
+content, long Git history or host deployment was involved.
+
+| Files | Git status | Index listing | List open records | Parse and check graph | First local push | Full checkout |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 18,000 | 0.024 | 0.008 | 0.147 | 1.612 | 0.119 | 0.939 |
+| 90,000 | 0.190 | 0.021 | 1.209 | 13.829 | 0.342 | 4.709 |
+| 180,000 | 0.698 | 0.041 | 2.869 | 29.033 | 12.186 | 16.915 |
+
+The measurements used Git status, ls-files -s, the Python records reader
+and graph validator, push to a scratch bare origin and checkout-index.
+The reader checked parent directories per file in the initial run. The
+implementation now checks the directory once per enumeration and skips
+graph scans on ordinary pushes with no changed facts. These measurements
+are for the initial implementation. They exclude recall scoring, network
+sync latency, Windows and Linux. Time a representative deployment before
+assuming that a full graph walk is cheap.
+
+A separate editorial exercise reviewed excerpts from 20 notes and 20
+short conversations cited in the private wiki. Source selection favored
+items already incorporated and conversations of at most 16 messages.
+Examples included an explicit correction, an already implemented project
+change, a short-lived operational problem and advice that could easily be
+mistaken for a preference. Use separate evidence links for confirmation
+and ask whether a proposed change already reached its owner. This exercise
+does not measure prevalence, omissions or accuracy against independent
+labels. Keep private examples and case annotations outside this repository.
+
+A second local run at 18,000 synthetic records took 0.078 s to enumerate
+the open records and 0.907 s to validate the graph after the directory
+change. Checking a subsequent observation-only delta against the local
+upstream revision took 0.005 s. Single runs do not isolate the effect of
+cache state. No performance threshold was applied.
+
+Manual provisional coding found 27 candidate claims across 20 notes
+(13 wiki, six project, six skill and two document candidates), and 12
+across 20 conversations (eight wiki, three project and one document).
+One note and ten conversations yielded zero candidates. Four inputs
+spanned owners. Candidate counts include prior claims worth confirming
+and already delivered work. They are not a queue length or projection.

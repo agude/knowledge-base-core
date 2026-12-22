@@ -294,3 +294,100 @@ def test_dirty_paths_are_content_relative_and_keep_outside_paths_distinct(
 def test_dirty_paths_reports_a_directory_that_is_not_a_repository(tmp_path: Path) -> None:
     with pytest.raises(KbError, match="cannot inspect working tree"):
         remote.dirty_paths(tmp_path)
+
+
+def test_clean_rebase_of_competing_successors_stops_before_push(
+    pair: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from dataclasses import replace
+
+    from kb.facts import Fact
+
+    local, origin = pair
+    first = Fact(
+        "20261222-0000000000000001",
+        "2026-12-22",
+        "20261222T120000-aabbccdd",
+        ("observations/archived/session.md",),
+        "observed",
+        "wiki",
+        "Original",
+    )
+    (local / "facts/open").mkdir(parents=True)
+    commit(local, first.path, first.render(), "Record a claim")
+    git(local, "push", "-q", "origin", "main")
+    other = clone(origin, tmp_path / "other")
+    for i, root in enumerate((local, other), 2):
+        successor = replace(
+            first, id=f"20261222-{i:016x}", supersedes=first.id, claim=f"Correction {i}"
+        )
+        commit(root, successor.path, successor.render(), "Correct a claim")
+    git(other, "push", "-q", "origin", "main")
+    before = origin_head(origin)
+    result = remote.synchronize(local, push=True)
+    assert "competing successors" in result.errors[0]
+    assert result.pushed == 0 and origin_head(origin) == before
+    assert len(list((local / "facts/open").glob("*.md"))) == 3
+    assert remote.synchronize(local, push=True).errors
+
+
+def test_remote_refuses_edited_published_claim(pair: tuple[Path, Path]) -> None:
+    from dataclasses import replace
+
+    from kb.facts import Fact
+
+    local, origin = pair
+    first = Fact(
+        "20261222-0000000000000001",
+        "2026-12-22",
+        "20261222T120000-aabbccdd",
+        ("observations/archived/session.md",),
+        "observed",
+        "wiki",
+        "Original",
+    )
+    (local / "facts/open").mkdir(parents=True)
+    commit(local, first.path, first.render(), "Record")
+    git(local, "push", "-q", "origin", "main")
+    before = origin_head(origin)
+    commit(
+        local, first.path, replace(first, target="local:other").render(), "Change owner in place"
+    )
+    assert "altered" in remote.synchronize(local, push=True).errors[0]
+    assert origin_head(origin) == before
+
+
+def test_two_clones_cannot_publish_different_receipts(
+    pair: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from dataclasses import replace
+
+    from kb.facts import Fact
+
+    local, origin = pair
+    initial = Fact(
+        "20261222-0000000000000001",
+        "2026-12-22",
+        "20261222T120000-aabbccdd",
+        ("observations/archived/session.md",),
+        "observed",
+        "local:project",
+        "Bug",
+    )
+    (local / "facts/open").mkdir(parents=True)
+    commit(local, initial.path, initial.render(), "Park")
+    git(local, "push", "-q", "origin", "main")
+    other = clone(origin, tmp_path / "other")
+    for index, repo in enumerate((local, other)):
+        receipt = replace(
+            initial, settled="2026-12-23", outcome="filed", destination=f"local:issue-{index}"
+        )
+        (repo / "facts/archived").mkdir()
+        git(repo, "rm", initial.path)
+        commit(repo, receipt.path, receipt.render(), "Settle")
+    git(other, "push", "-q", "origin", "main")
+    before = origin_head(origin)
+    result = remote.synchronize(local, push=True)
+    assert result.errors and result.pushed == 0
+    assert origin_head(origin) == before
+    assert "issue-0" in (local / receipt.path).read_text(encoding="utf-8")

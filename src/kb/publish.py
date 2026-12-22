@@ -283,7 +283,8 @@ def render_message(
     lines = [
         f"Curate {run_id}: {dispositions['incorporated']} incorporated, "
         f"{dispositions['duplicate']} duplicate, {dispositions['ephemeral']} ephemeral, "
-        f"{statuses['deferred']} deferred, {statuses['dropped']} dropped",
+        + (f"{dispositions['extracted']} extracted, " if dispositions["extracted"] else "")
+        + f"{statuses['deferred']} deferred, {statuses['dropped']} dropped",
         "",
     ]
     articles = [change for change in listed if is_article(change.path)]
@@ -320,6 +321,8 @@ def _change_word(change: Change) -> str:
 def _outcome(member: curation.Member, anchors: dict[str, str]) -> str:
     if member.status != "complete":
         return f"{member.filename}: {member.status} ({member.reason or ''})"
+    if member.disposition == "extracted":
+        return f"{member.filename}: extracted -> " + ", ".join((*member.facts, *member.support))
     if member.disposition == "ephemeral":
         return f"{member.filename}: ephemeral ({member.reason or ''})"
     destinations = ", ".join(

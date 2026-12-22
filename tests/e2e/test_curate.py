@@ -127,7 +127,7 @@ def test_start_help_usage_and_budget_validation(git_kb: Kb) -> None:
         "Usage: kb curate start [--no-sync] --max-bytes N [FILENAME...]\n\n"
     )
     assert git_kb("curate").stdout.startswith(
-        "Usage: kb curate {start,status,next,complete,amend,defer,drop,finish,triage} ..."
+        "Usage: kb curate {start,status,next,extract,complete,amend,defer,drop,finish,triage} ..."
     )
 
     missing = git_kb("curate", "start")
