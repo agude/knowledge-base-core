@@ -503,3 +503,28 @@ def test_settlement_refuses_a_filtered_receipt(git_kb: Kb) -> None:
     assert "staged settlement differs" in result.stderr
     assert "Original" in ok(kb, "facts", "list")
     assert not kb.git("status", "--porcelain")
+
+
+def test_replace_completed_claim_on_later_day(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb)
+    payload = draft(kb, batch)
+    ok(kb, "curate", "complete", batch, NOTE, "--disposition", "extracted")
+    record = next((kb.content / "facts/archived").glob("*.md"))
+    result = kb("curate", "extract", batch, NOTE, stdin=payload, env={"KB_TODAY": "2026-10-27"})
+    assert result.returncode == 0, result.stderr
+    assert 'settled: "2026-10-27"' in record.read_text(encoding="utf-8")
+    ok(kb, "curate", "finish", batch, "--no-push")
+
+
+def test_replace_completed_claim_after_heading_rename(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb)
+    payload = draft(kb, batch)
+    ok(kb, "curate", "complete", batch, NOTE, "--disposition", "extracted")
+    record = next((kb.content / "facts/archived").glob("*.md"))
+    article = kb.content / ARTICLE
+    article.write_bytes(article.read_bytes().replace(b"Restart order", b"Service order"))
+    ok(kb, "curate", "extract", batch, NOTE, stdin=payload)
+    assert "Service order" in record.read_text(encoding="utf-8")
+    ok(kb, "curate", "finish", batch, "--no-push")

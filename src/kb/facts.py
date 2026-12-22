@@ -1,5 +1,6 @@
 """Private claim records. The original fields are immutable across settlement."""
 
+import hashlib
 import json
 import os
 import re
@@ -286,7 +287,9 @@ def validate_sources(root: Path, fact: Fact, pending: str = "") -> None:
                 raise KbError("facts: missing source section")
 
 
-def publish(root: Path, git_directory: Path, fact: Fact) -> None:
+def publish(
+    root: Path, git_directory: Path, fact: Fact, previous_digest: str | None = None
+) -> None:
     """Link a complete file into place. An exact replay after interruption is safe."""
     directory = fact.path.rsplit("/", 1)[0]
     fixed_directory(root, directory, command="facts", create=True)
@@ -302,8 +305,19 @@ def publish(root: Path, git_directory: Path, fact: Fact) -> None:
         try:
             os.link(temporary, file)
         except FileExistsError:
-            if read_path(root, fact.path) != fact:
-                raise KbError("facts: existing record differs from intent") from None
+            existing = read_path(root, fact.path)
+            if existing == fact:
+                return
+            # A completed, unpublished extraction may refresh derived fields.
+            if (
+                existing.batch != fact.batch
+                or previous_digest is None
+                or hashlib.sha256(existing.render().encode()).hexdigest() != previous_digest
+            ):
+                raise KbError(
+                    f"facts: existing record differs from intent at {fact.path}"
+                ) from None
+            temporary.replace(file)
     finally:
         temporary.unlink(missing_ok=True)
 

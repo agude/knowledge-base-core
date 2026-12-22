@@ -175,15 +175,16 @@ def check_destination(
 def materialize(
     root: Path, git_directory: Path, batch: curation.Batch, member: curation.Member
 ) -> curation.Member:
+    previous = dict(zip(member.facts, member.fact_hashes, strict=True))
     paths = []
     for text in member.drafts:
         fact = facts.parse(text)
         if fact.batch != batch.id:
             raise KbError("curate: mismatched fact batch")
         facts.validate_sources(root, fact)
-        facts.publish(root, git_directory, fact)
+        facts.publish(root, git_directory, fact, previous.get(fact.path))
         paths.append(fact.path)
-    for path, digest in zip(member.facts, member.fact_hashes, strict=True):
+    for path, digest in previous.items():
         if path in paths or not (root / path).exists():
             continue
         old = facts.read_path(root, path)
