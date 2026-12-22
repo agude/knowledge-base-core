@@ -6,8 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
-from kb import args, destination_rules, facts, git, lock, snapshot
-from kb.commands import curate
+from kb import args, batch_write, destination_rules, facts, git, lock, snapshot
 from kb.context import Context, load
 from kb.errors import KbError
 
@@ -36,7 +35,9 @@ def run(words: Sequence[str]) -> int:
                 directory = lock.git_dir(context.root, "facts")
                 wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
                 with lock.write_lock(directory, wait, lock.default_backend(sys.platform)):
-                    curate.scan_completion_text(directory, list(parsed.values.values()), None)
+                    batch_write.scan_completion_text(
+                        directory, list(parsed.values.values()), None, who="facts"
+                    )
                     _settle(context, directory, word, parsed.values)
             else:
                 raise SPEC.usage_error()
@@ -124,7 +125,7 @@ def dismiss(words: Sequence[str]) -> int:
         directory = lock.git_dir(context.root, "curate")
         wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
         with lock.write_lock(directory, wait, lock.default_backend(sys.platform)):
-            curate.scan_completion_text(directory, [], parsed.values["--reason"])
+            batch_write.scan_completion_text(directory, [], parsed.values["--reason"])
             _settle(context, directory, parsed.words[0], parsed.values | {"--outcome": "dismissed"})
     except (ValueError, OSError, lock.LockBusy, lock.InvalidWait) as error:
         raise KbError(f"curate: {error}") from error
@@ -137,9 +138,9 @@ def _resume(root: Path, settled: facts.Fact) -> facts.Fact:
     source = root / old.path
     target = root / settled.path
     if not target.exists():
-        curate.require_clean_tree(root)
+        batch_write.require_clean_tree(root, who="facts")
         return settled
-    curate.require_clean_tree(root, (old.path, settled.path))
+    batch_write.require_clean_tree(root, (old.path, settled.path), who="facts")
     saved = facts.read_path(root, settled.path)
     if replace(settled, settled=saved.settled) != saved:
         raise KbError(
@@ -163,7 +164,7 @@ def _resume(root: Path, settled: facts.Fact) -> facts.Fact:
 
 def _settle(context: Context, directory: Path, word: str, values: dict[str, str]) -> None:
     root = context.root
-    if curate.has_open_batch(root):
+    if batch_write.has_open_batch(root, who="facts"):
         raise KbError("facts: finish the open curation batch before settlement")
     name = facts.identifier(word)
     prior = git.run(root, "show", f"HEAD:./{facts.OPEN}/{name}.md")
@@ -188,7 +189,7 @@ def _settle(context: Context, directory: Path, word: str, values: dict[str, str]
     settled = _resume(root, settled)
     all_facts = [*facts.records(root, facts.OPEN), *facts.records(root, facts.ARCHIVED)]
     facts.validate_graph([settled, *(f for f in all_facts if f.id != original.id)])
-    previous = curate.head_commit(root)
+    previous = batch_write.head_commit(root, who="facts")
     source = root / original.path
     target = root / settled.path
     data = original.render().encode()
@@ -207,11 +208,13 @@ def _settle(context: Context, directory: Path, word: str, values: dict[str, str]
     facts.publish(root, directory, settled)
     try:
         source.unlink(missing_ok=True)
-        curate.commit_set(root, directory, [original.path, settled.path], "settlement", message)
+        batch_write.commit_set(
+            root, directory, [original.path, settled.path], "settlement", message, who="facts"
+        )
     except BaseException:
         # Only restore our own files when both HEAD and the index prove no commit.
         if (
-            curate.head_commit(root) == previous
+            batch_write.head_commit(root, who="facts") == previous
             and git.run(root, "diff", "--cached", "--quiet").returncode == 0
         ):
             if not source.exists():

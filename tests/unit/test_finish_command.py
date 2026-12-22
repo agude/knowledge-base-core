@@ -16,7 +16,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from kb import commit, curation, destination_rules, lock, remote, secrets
+from kb import batch_write, commit, curation, destination_rules, lock, remote, secrets
 from kb.commands import curate
 from kb.errors import KbError
 
@@ -386,37 +386,37 @@ def test_precommit_failure_unstages_publication_without_changing_worktree(
     before_files = {
         path: (root / path).read_bytes() if (root / path).exists() else None for path in paths
     }
-    real_write_scratch = curate._write_scratch_file
+    real_write_scratch = batch_write._write_scratch_file
 
     def assert_real_staging() -> None:
         assert set(git(root, "diff", "--cached", "--name-only").splitlines()) == set(paths)
 
     if failure == "scan":
 
-        def fail_scan(_git_directory: Path, _message: str) -> None:
+        def fail_scan(_git_directory: Path, _message: str, _who: str) -> None:
             assert_real_staging()
             raise OSError("injected message scan failure")
 
-        monkeypatch.setattr(curate, "_scan_message", fail_scan)
+        monkeypatch.setattr(batch_write, "_scan_message", fail_scan)
     elif failure == "interrupt":
 
-        def interrupt_scan(_git_directory: Path, _message: str) -> None:
+        def interrupt_scan(_git_directory: Path, _message: str, _who: str) -> None:
             assert_real_staging()
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(curate, "_scan_message", interrupt_scan)
+        monkeypatch.setattr(batch_write, "_scan_message", interrupt_scan)
     else:
         scratch_writes = 0
 
-        def fail_commit_message_scratch(git_directory: Path, content: bytes) -> Path:
+        def fail_commit_message_scratch(git_directory: Path, content: bytes, who: str) -> Path:
             nonlocal scratch_writes
             scratch_writes += 1
             if scratch_writes == 2:
                 assert_real_staging()
                 raise OSError("injected commit message scratch failure")
-            return real_write_scratch(git_directory, content)
+            return real_write_scratch(git_directory, content, who)
 
-        monkeypatch.setattr(curate, "_write_scratch_file", fail_commit_message_scratch)
+        monkeypatch.setattr(batch_write, "_write_scratch_file", fail_commit_message_scratch)
 
     if failure == "interrupt":
         with pytest.raises(KeyboardInterrupt):
@@ -456,10 +456,10 @@ def test_precommit_failure_reports_unstage_error_and_still_cleans_scratch(
             return _completed(1, "index locked")
         return real_git(worktree, *words)
 
-    def fail_scan(_git_directory: Path, _message: str) -> None:
+    def fail_scan(_git_directory: Path, _message: str, _who: str) -> None:
         raise OSError("scan failed")
 
-    monkeypatch.setattr(curate, "_scan_message", fail_scan)
+    monkeypatch.setattr(batch_write, "_scan_message", fail_scan)
     fake.wrap(fail_unstage)
 
     code, _, err = _run(capsys, "curate", "finish", run, "--no-push")
@@ -714,7 +714,7 @@ def test_committed_batch_is_found_in_full_history_when_its_base_is_not_an_ancest
 
 def test_git_queries_report_absence_outside_a_repository(tmp_path: Path) -> None:
     with pytest.raises(KbError, match="curate: cannot inspect Git status"):
-        curate._git_output(tmp_path, "status", message="cannot inspect Git status")
+        batch_write._git_output(tmp_path, "status", message="cannot inspect Git status")
     assert curate._branch(tmp_path) is None
     assert curate._has_origin(tmp_path) is False
     assert curate._is_ancestor(tmp_path, "a" * 40, "b" * 40) is False
@@ -869,7 +869,7 @@ def test_an_uncertain_curate_commit_reports_the_exact_recovery_text(
     paths = git(root, "show", "--format=", "--name-only", "--no-renames", "HEAD").split()
     assert code == 1
     assert err == (
-        f"curate: commit outcome is uncertain for {curate._listing(paths)}; the publication "
+        f"curate: commit outcome is uncertain for {batch_write._listing(paths)}; the publication "
         "files and index were preserved; inspect Git status and HEAD before retrying: "
         "HEAD inspection unavailable\n"
     )
@@ -933,9 +933,11 @@ def test_a_failed_rollback_of_a_renumbered_manifest_is_reported(
         def fail(*_args: object) -> None:
             raise OSError("disk gone")
 
-        original = curate._replace_manifest_bytes
+        original = batch_write._replace_manifest_bytes
         calls: Iterator[Callable[..., None]] = iter([original, fail])
-        monkeypatch.setattr(curate, "_replace_manifest_bytes", lambda *values: next(calls)(*values))
+        monkeypatch.setattr(
+            batch_write, "_replace_manifest_bytes", lambda *values: next(calls)(*values)
+        )
 
     code, out, err = _run(capsys, "finish", run, "--no-push")
 
@@ -1019,7 +1021,7 @@ def test_rollback_keeps_a_manifest_that_another_writer_changed(
     manifest = root / "observations/batches" / f"{run}.json"
     edited = manifest.read_bytes() + b"\n"
     module, name = (
-        (curate, "head_commit")
+        (batch_write, "head_commit")
         if when == "before-the-rewrite"
         else (destination_rules, "require_published")
     )

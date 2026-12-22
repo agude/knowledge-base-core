@@ -433,7 +433,7 @@ def test_settlement_guardrails_and_rollback(git_kb: Kb) -> None:
     hook.parent.mkdir(exist_ok=True)
     hook.write_bytes(b"#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
-    assert "commit failed" in kb(*args, "local:7").stderr
+    assert "facts: commit failed" in kb(*args, "local:7").stderr
     assert word in ok(kb, "facts", "list")
     assert not kb.git("status", "--porcelain")
 
