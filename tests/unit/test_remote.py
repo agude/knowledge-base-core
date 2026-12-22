@@ -445,5 +445,6 @@ def test_archive_receipts_cannot_be_edited(pair: tuple[Path, Path]) -> None:
     git(local, "push", "-q", "origin", "main")
     before = origin_head(origin)
     commit(local, original.path, replace(original, destination="local:8").render(), "Edit")
-    assert "published archive changed" in remote.synchronize(local, push=True).errors[0]
+    error = remote.synchronize(local, push=True).errors[0]
+    assert "published archive changed" in error and original.path in error
     assert origin_head(origin) == before

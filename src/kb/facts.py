@@ -100,9 +100,9 @@ class Fact:
             "inference",
             "requirement",
         }:
-            raise KbError("facts: invalid basis")
+            raise KbError(f"facts: invalid basis {self.basis!r}")
         if not TARGET.fullmatch(self.target) or ".." in self.target:
-            raise KbError("facts: invalid owner")
+            raise KbError(f"facts: invalid owner {self.target!r}")
         for source in self.sources:
             path = locators.parse_locator(source).path
             if not path.startswith("observations/archived/"):
@@ -280,11 +280,11 @@ def validate_sources(root: Path, fact: Fact, pending: str = "") -> None:
             or not source_path.is_file()
             or not source_path.resolve().is_relative_to(root.resolve())
         ):
-            raise KbError("facts: missing or unsafe source")
+            raise KbError(f"facts: missing or unsafe source {source}")
         if locator.fragment:
             document = model.parse(locator.path, source_path.read_text(encoding="utf-8-sig"))
             if locators.select(document, locator.fragment) is None:
-                raise KbError("facts: missing source section")
+                raise KbError(f"facts: missing source section {source}")
 
 
 def publish(
@@ -367,7 +367,7 @@ def validate_integration(root: Path, upstream: str, revision: str = "HEAD") -> N
         if not path:
             continue
         if not path.startswith(OPEN + "/"):
-            raise KbError("facts: published archive changed")
+            raise KbError(f"facts: published archive changed at {path}")
         previous = git.run(root, "show", f"{upstream}:./{path}")
         if previous.returncode:
             raise KbError("facts: cannot read prior claim")

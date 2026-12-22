@@ -57,13 +57,17 @@ def prepare(
     if len(set(references)) != len(references):
         raise KbError("curate: duplicate support link")
     drafts = []
-    for item in claims:
-        if not isinstance(item, dict):
-            raise KbError("curate: expected a fact object")
-        fact = _claim(root, batch, member, item, today)
-        if fact.path not in member.facts and (root / fact.path).exists():
-            raise KbError(f"curate: duplicate fact ID {fact.id}")
-        drafts.append(fact.render())
+    for number, item in enumerate(claims, 1):
+        try:
+            if not isinstance(item, dict):
+                raise KbError("expected a fact object")
+            fact = _claim(root, batch, member, item, today)
+            if fact.path not in member.facts and (root / fact.path).exists():
+                raise KbError(f"duplicate fact ID {fact.id}")
+            drafts.append(fact.render())
+        except (ValueError, KbError) as error:
+            detail = str(error).removeprefix("curate: ").removeprefix("facts: ")
+            raise KbError(f"curate: claim {number} in {member.filename}: {detail}") from error
     updated = replace(
         member,
         drafts=tuple(drafts),

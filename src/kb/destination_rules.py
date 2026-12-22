@@ -331,4 +331,6 @@ def check_section(
         assert old and new
         unchanged = old.lines == new.lines
     if unchanged:
-        raise KbError("curate: destination section is unchanged since the batch started")
+        raise KbError(
+            f"curate: destination section is unchanged since the batch started at {destination.locator}"
+        )

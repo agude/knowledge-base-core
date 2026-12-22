@@ -327,6 +327,10 @@ def test_skill_receipt_needs_the_named_skill(git_kb: Kb) -> None:
     assert kb(*receipt, "README.md").returncode == 1
     (kb.home / "example").mkdir()
     (kb.home / "example/SKILL.md").write_text(
+        "---\nname: other\n---\nFollow policy", encoding="utf-8"
+    )
+    assert "skill name" in kb(*receipt, "example/SKILL.md").stderr
+    (kb.home / "example/SKILL.md").write_text(
         "---\nname: example\n---\nFollow policy", encoding="utf-8"
     )
     ok(kb, *receipt, "example/SKILL.md")
@@ -595,3 +599,56 @@ def test_next_offers_valid_extraction_commands(git_kb: Kb) -> None:
     assert extract in commands
     assert f"kb curate complete {batch} {NOTE} --disposition extracted" in commands
     assert "--disposition incorporated" not in commands and "kb curate defer" not in commands
+
+
+def test_draft_error_identifies_claim_without_echoing_prose(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb)
+    first = {"target": "wiki", "basis": "observed", "claim": "First"}
+    second = first | {"claim": "Private prose"}
+    cases: list[tuple[dict[str, object], str]] = [
+        ({"basis": "unsourced"}, "unsourced"),
+        ({"target": "unknown-owner"}, "unknown-owner"),
+        (
+            {"sources": [f"observations/archived/{NOTE}", "observations/archived/missing.md"]},
+            "missing.md",
+        ),
+        ({"outcome": "incorporated", "destination": ARTICLE + "#1"}, ARTICLE + "#1"),
+    ]
+    for updates, detail in cases:
+        result = kb(
+            "curate", "extract", batch, NOTE, stdin=json.dumps({"facts": [first, second | updates]})
+        )
+        assert result.returncode == 1
+        assert "claim 2" in result.stderr and detail in result.stderr
+        assert "Private prose" not in result.stderr
+
+
+def test_dismiss_rejects_secret_reason(git_kb: Kb) -> None:
+    kb = git_kb
+    word = park(kb)
+    before = kb.git("rev-parse", "HEAD")
+    result = kb("curate", "dismiss", word, "--reason", 'password = "hunter2hunter2"')
+    assert result.returncode == 1 and "secret" in result.stderr and "hunter" not in result.stderr
+    assert kb.git("rev-parse", "HEAD") == before
+    assert word in ok(kb, "facts", "list")
+
+
+def test_failed_finish_restores_open_predecessor(git_kb: Kb) -> None:
+    kb = git_kb
+    old = park(kb)
+    before = ok(kb, "facts", "read", old)
+    batch = start(kb, SECOND)
+    claim = {"target": "wiki", "basis": "decision", "claim": "Replacement", "supersedes": old[5:]}
+    ok(kb, "curate", "extract", batch, SECOND, stdin=json.dumps({"facts": [claim]}))
+    ok(kb, "curate", "complete", batch, SECOND, "--disposition", "extracted")
+    hook = kb.content / ".git/hooks/pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert "commit failed" in kb("curate", "finish", batch, "--no-push").stderr
+    assert old in ok(kb, "facts", "list")
+    assert ok(kb, "facts", "read", old) == before
+    hook.unlink()
+    ok(kb, "curate", "finish", batch, "--no-push")
+    assert old not in ok(kb, "facts", "list")
