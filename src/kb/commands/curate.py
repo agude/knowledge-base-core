@@ -406,6 +406,7 @@ def _start(
     check_existing_batches(root)
     if synchronize:
         _synchronize(root, git_directory)
+        check_existing_batches(root)
     base_commit = head_commit(root)
     entries = _with_shown_bytes(pending_entries(root))
     selection = curation.select(

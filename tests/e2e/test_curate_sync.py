@@ -278,3 +278,14 @@ def test_a_version_one_manifest_is_refused_without_change(git_kb: Kb) -> None:
     assert status.returncode != 0
     assert "unsupported batch schema version: 1" in status.stderr
     assert path.read_bytes() == before
+
+
+def test_start_rechecks_manifests_after_pull(remote_git_kb: Kb) -> None:
+    kb = remote_git_kb
+    peer = _clone(kb, "newer-client")
+    name = "20261222T000000-abbacafe.json"
+    _push_from(peer, f"{BATCHES}/{name}", '{"schema_version":999}', "Use future schema")
+    result = kb("curate", "start", "--max-bytes", "1000000")
+    assert result.returncode == 1
+    assert "unsupported batch schema" in result.stderr
+    assert _manifest_count(kb) == 1
