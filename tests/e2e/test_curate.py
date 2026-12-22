@@ -1822,7 +1822,7 @@ def _triage_with_commit_failure(kb: Kb, failure: str) -> CompletedProcess[str]:
     script = (
         "import os, subprocess\n"
         "from kb import cli\n"
-        "from kb.commands import curate\n"
+        "from kb import batch_write\n"
         "def fail(root, *_args, **_kwargs):\n"
         f"    if {failure!r} == 'exit':\n"
         "        os._exit(9)\n"
@@ -1830,7 +1830,7 @@ def _triage_with_commit_failure(kb: Kb, failure: str) -> CompletedProcess[str]:
         "        subprocess.run(['git', 'add', '-A', 'observations'], cwd=root, check=True)\n"
         "        subprocess.run(['git', 'commit', '-q', '-m', 'Triage'], cwd=root, check=True)\n"
         "    raise OSError('injected commit failure')\n"
-        "curate.commit_set = fail\n"
+        "batch_write.commit_set = fail\n"
         "raise SystemExit(cli.main(['curate', 'triage']))\n"
     )
     return subprocess.run(

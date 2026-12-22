@@ -15,6 +15,7 @@ from typing import cast
 from kb import (
     archive,
     args,
+    batch_write,
     config,
     corpus,
     curation,
@@ -44,18 +45,6 @@ from kb.batch_write import (
     _replace_manifest_bytes,
     _write_scratch_file,
     scan_completion_text,
-)
-from kb.batch_write import (
-    commit_set as commit_set,
-)
-from kb.batch_write import (
-    has_open_batch as has_open_batch,
-)
-from kb.batch_write import (
-    head_commit as head_commit,
-)
-from kb.batch_write import (
-    require_clean_tree as require_clean_tree,
 )
 from kb.commands import recall as recall_command
 from kb.commands import sync as sync_command
@@ -470,12 +459,12 @@ def _start(
 ) -> int:
     """Validate gates, synchronize, snapshot the chosen inputs, and publish one manifest."""
     root = context.root
-    require_clean_tree(root)
+    batch_write.require_clean_tree(root)
     check_existing_batches(root)
     if synchronize:
         _synchronize(root, git_directory)
         check_existing_batches(root)
-    base_commit = head_commit(root)
+    base_commit = batch_write.head_commit(root)
     entries = _with_shown_bytes(pending_entries(root))
     selection = curation.select(
         [entry.snapshot for entry in entries],
@@ -627,7 +616,7 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     extraction.check_publication(root, batch, snapshot.Worktree(root))
     baseline = snapshot.read_head(root, WHO)
     closed = extraction.supersessions(root, batch, baseline)
-    before = head_commit(root) if closed else None
+    before = batch_write.head_commit(root) if closed else None
     try:
         extraction.close_predecessors(root, git_directory, closed)
         changes = _publication_changes(root, batch, closed)
@@ -643,7 +632,7 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
             raise KbError("\n".join(lines))
         for line in verdict.preexisting_lines():
             sys.stdout.write(f"{line}\n")
-        commit = commit_set(
+        commit = batch_write.commit_set(
             root,
             git_directory,
             [change.path for change in changes],
@@ -654,7 +643,7 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     except BaseException:
         if (
             before
-            and head_commit(root) == before
+            and batch_write.head_commit(root) == before
             and git.run(root, "diff", "--cached", "--quiet").returncode == 0
         ):
             extraction.restore_predecessors(root, git_directory, closed)
@@ -1724,7 +1713,7 @@ def worktree_changes(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
     )
     if not changed:
         return (), ()
-    run_id = has_open_batch(root)
+    run_id = batch_write.has_open_batch(root)
     if run_id is None:
         return changed, changed
     try:

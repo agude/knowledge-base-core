@@ -17,6 +17,7 @@ import pytest
 
 from kb import (
     archive,
+    batch_write,
     config,
     curation,
     curation_view,
@@ -162,7 +163,7 @@ def test_has_open_batch_uses_manifest_name_and_git_status(
         if state == "added-deleted":
             manifest.unlink()
 
-    assert curate.has_open_batch(root) == expected
+    assert batch_write.has_open_batch(root) == expected
 
 
 def test_start_snapshots_selection_and_reports_open_questions(
@@ -1214,7 +1215,7 @@ def test_head_commit_refuses_a_repository_without_commits(tmp_path: Path) -> Non
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
 
     with pytest.raises(KbError, match="curate: cannot read HEAD"):
-        curate.head_commit(tmp_path)
+        batch_write.head_commit(tmp_path)
 
 
 def test_synchronized_start_takes_the_writer_lock_once(

@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from kb import git, lock, secrets
-from kb.commands import curate, resolve
+from kb import batch_write, git, lock, secrets
+from kb.commands import resolve
 from kb.context import Context
 from kb.errors import KbError
 
@@ -43,7 +43,7 @@ def test_resolution_commits_under_the_writer_lock_only_outside_a_batch(
     content: Path, monkeypatch: pytest.MonkeyPatch, batch_open: bool
 ) -> None:
     run_id = RUN if batch_open else None
-    monkeypatch.setattr(curate, "has_open_batch", lambda _root: run_id)
+    monkeypatch.setattr(batch_write, "has_open_batch", lambda _root: run_id)
     fake = git_fakes.install(monkeypatch)
 
     def check_lock(root: Path, words: tuple[str, ...]) -> None:

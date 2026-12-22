@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from kb import args, config, corpus, lock, machine, model, transcript_scan, triage
+from kb import args, batch_write, config, corpus, lock, machine, model, transcript_scan, triage
 from kb.args import Spec
 from kb.commands import curate
 from kb.commands import sync as sync_command
@@ -80,7 +80,7 @@ def run(words: Sequence[str]) -> int:
                 config_file(os.environ, sys.platform, Path.home())
             )
             sync_command.recover(root, git_directory, host, former_hosts=former_hosts)
-            curate.require_clean_tree(root)
+            batch_write.require_clean_tree(root)
             curate.check_existing_batches(root)
             plan = _triage_plan(root, store=True)
             _report_unreadable(plan)
@@ -272,7 +272,7 @@ def _archive_triaged(
     before the commit leaves a move that recovery restores.
     """
     rendered = [(entry, _triaged_bytes(entry, rule)) for entry, rule in chosen]
-    previous_head = curate.head_commit(root)
+    previous_head = batch_write.head_commit(root)
     published: list[str] = []
     removed: list[QueueEntry] = []
     try:
@@ -287,7 +287,9 @@ def _archive_triaged(
             removed.append(entry)
         names = [entry.snapshot.filename for entry, _ in chosen]
         paths = [f"{PENDING}/{name}" for name in names] + [f"{ARCHIVED}/{name}" for name in names]
-        curate.commit_set(root, git_directory, paths, "triage", lambda _: _triage_message(chosen))
+        batch_write.commit_set(
+            root, git_directory, paths, "triage", lambda _: _triage_message(chosen)
+        )
     except BaseException as error:
         _undo_triage(root, previous_head, published, removed, error)
         raise
@@ -328,7 +330,7 @@ def _undo_triage(
 ) -> None:
     """Restore the pending files and remove the new archives when no commit was made."""
     try:
-        if curate.head_commit(root) != previous_head:
+        if batch_write.head_commit(root) != previous_head:
             return
         for entry in removed:
             pending = root / PENDING / entry.snapshot.filename

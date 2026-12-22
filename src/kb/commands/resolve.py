@@ -11,6 +11,7 @@ from typing import Literal
 
 from kb import (
     args,
+    batch_write,
     commit,
     corpus,
     git,
@@ -24,7 +25,6 @@ from kb import (
     secrets,
 )
 from kb.args import Spec
-from kb.commands import curate
 from kb.context import Context, load
 from kb.errors import KbError
 from kb.locators import parse_locator
@@ -170,7 +170,7 @@ def _resolve(
 
         paths = (source_relpath, target_relpath)
         rendered_bytes = rendered.encode("utf-8")
-        run_id = curate.has_open_batch(root)
+        run_id = batch_write.has_open_batch(root)
         commit_state = None
         if run_id is None:
             commit_state = _save_commit_state(root, paths, rendered_bytes)
