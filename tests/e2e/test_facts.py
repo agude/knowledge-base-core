@@ -426,8 +426,7 @@ def test_interrupted_settlement_requires_exact_receipt(git_kb: Kb) -> None:
     word = park(kb, "local:test")
     original = facts.read(kb.content, word)
     closed = replace(original, outcome="filed", destination="local:7", settled="2026-12-23")
-    (kb.content / facts.ARCHIVED).mkdir()
-    (kb.content / closed.path).write_text(closed.render(), encoding="utf-8")
+    facts.publish(kb.content, kb.content / ".git", closed)
     (kb.content / original.path).unlink()
     args = ("facts", "settle", word, "--outcome", "filed", "--destination")
     assert kb(*args, "local:8").returncode == 1
