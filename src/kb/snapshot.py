@@ -124,6 +124,10 @@ def read_head(root: Path, command: str) -> GitFiles:
         raise KbError(f"{command}: cannot read publication baseline HEAD")
     if head is None:
         return GitFiles(root, {})
+    return read_revision(root, command, head)
+
+
+def read_revision(root: Path, command: str, head: str, folder: str = "") -> GitFiles:
     prefix = git_paths.repository_prefix(root, command)
     listing = git.run_bytes(
         root,
@@ -133,7 +137,7 @@ def read_head(root: Path, command: str) -> GitFiles:
         "--full-tree",
         head,
         "--",
-        prefix or ".",
+        (prefix + folder) or ".",
     )
     if listing.returncode:
         detail = listing.stderr.decode("utf-8", errors="replace").rstrip("\n")

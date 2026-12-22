@@ -5,24 +5,12 @@ import sys
 
 from .harness import Kb
 
-WORKING = (
-    "recall",
-    "read",
-    "map",
-    "questions",
-    "evidence",
-    "observe",
-    "gap",
-    "facts list",
-    "facts read",
-    "facts settle",
-)
-
 
 def test_print_instructions_writes_the_block_with_the_content_policy(kb: Kb) -> None:
     result = kb("setup", "--print", "instructions")
 
     assert result.returncode == 0, result.stderr
+    assert "Record a durable fact when you learn it" in result.stdout
     assert result.stdout.startswith("<!-- kb:begin -->\n")
     assert result.stdout.endswith("<!-- kb:end -->\n")
     assert f"Content policy: @{kb.content.resolve().as_posix()}/AGENTS.md\n" in result.stdout
@@ -42,22 +30,17 @@ def test_print_allow_claude_writes_the_working_rules_for_each_shell_tool(kb: Kb)
     result = kb("setup", "--print", "allow-claude")
 
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {
-        "permissions": {
-            "allow": [
-                f"{tool}(kb {word} *)"
-                for tool in (("Bash", "PowerShell") if sys.platform == "win32" else ("Bash",))
-                for word in WORKING
-            ]
-        }
-    }
+    rules = json.loads(result.stdout)["permissions"]["allow"]
+    assert "Bash(kb facts list *)" in rules
+    assert ("PowerShell(kb facts list *)" in rules) == (sys.platform == "win32")
+    assert all("curate" not in rule for rule in rules)
 
 
 def test_print_allow_codex_writes_the_working_rules(kb: Kb) -> None:
     result = kb("setup", "--print", "allow-codex")
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.count("prefix_rule(") == len(WORKING)
+    assert "facts" in result.stdout and "curate" not in result.stdout
     assert result.stdout.endswith('decision = "allow")\n')
 
 

@@ -52,18 +52,25 @@ def _list(root: Path, here: bool) -> None:
     if here and not owner:
         sys.stdout.write("No recognized origin. See unresolved targets with kb facts list.\n")
         return
+    found = False
     for fact in facts.records(root, facts.OPEN):
-        if owner and owner != fact.target:
+        if owner and owner != facts.normalize_target(fact.target):
             continue
+        found = True
         label = "unresolved target " if fact.target.startswith("local:") else ""
         title = fact.claim.splitlines()[0]
         sys.stdout.write(f"fact:{fact.id} | {fact.created} | {label}{fact.target} | {title}\n")
+
+    if owner and not found:
+        sys.stdout.write(f"No open deliveries for {owner}\n")
 
 
 def _verify_receipt(root: Path, fact: facts.Fact) -> None:
     if fact.outcome not in {"incorporated", "duplicate", "filed"}:
         raise KbError("facts: only incorporated, duplicate and filed are delivery outcomes")
-    if fact.target.startswith("repo:") and facts.origin(Path.cwd()) != fact.target:
+    if fact.target.startswith("repo:") and facts.origin(Path.cwd()) != facts.normalize_target(
+        fact.target
+    ):
         raise KbError("facts: this origin does not own the delivery")
     if fact.target == "wiki" and not fact.destination.startswith("fact:"):
         if fact.outcome != "duplicate":
@@ -88,33 +95,103 @@ def _verify_receipt(root: Path, fact: facts.Fact) -> None:
             != "blob"
         ):
             raise KbError("facts: cannot verify the file at the supplied commit")
+    elif fact.target.startswith("skill:"):
+        skill = fact.target.removeprefix("skill:")
+        file = Path(path)
+        if file.name != "SKILL.md" or file.resolve().parent.name != skill or not file.is_file():
+            raise KbError(f"facts: expected {skill}/SKILL.md")
+        header = file.read_text(encoding="utf-8").split("---", 2)
+        if len(header) != 3 or header[0] or f"name: {skill}" not in header[1].splitlines():
+            raise KbError("facts: skill name does not match delivery")
     elif not Path(path).is_file():
         raise KbError("facts: missing delivery file")
+
+
+def dismiss(words: Sequence[str]) -> int:
+    spec = args.Spec(
+        usage="curate dismiss ID --reason TEXT",
+        summary="Close an incorrect or obsolete open claim.",
+        valued=frozenset({"--reason"}),
+    )
+    parsed = args.parse(spec, words)
+    if parsed.help:
+        sys.stdout.write(spec.help_text())
+        return 0
+    if len(parsed.words) != 1 or not parsed.values.get("--reason", "").strip():
+        raise spec.usage_error()
+    try:
+        context = load(os.environ, sys.platform, Path.home())
+        directory = lock.git_dir(context.root, "curate")
+        wait = lock.parse_wait(os.environ.get("KB_LOCK_WAIT"))
+        with lock.write_lock(directory, wait, lock.default_backend(sys.platform)):
+            curate.scan_completion_text(directory, [], parsed.values["--reason"])
+            _settle(context, directory, parsed.words[0], parsed.values | {"--outcome": "dismissed"})
+    except (ValueError, OSError, lock.LockBusy, lock.InvalidWait) as error:
+        raise KbError(f"curate: {error}") from error
+    return 0
+
+
+def _resume(root: Path, settled: facts.Fact) -> facts.Fact:
+    """Restore only the exact interrupted move, including a fully staged pair."""
+    old = settled.original()
+    source = root / old.path
+    target = root / settled.path
+    if not target.exists():
+        curate.require_clean_tree(root)
+        return settled
+    curate.require_clean_tree(root, (old.path, settled.path))
+    saved = facts.read_path(root, settled.path)
+    if replace(settled, settled=saved.settled) != saved:
+        raise KbError(
+            f"facts: {settled.path} differs from requested settlement, inspect git status"
+        )
+    if source.is_symlink() or (source.exists() and facts.read_path(root, old.path) != old):
+        raise KbError(f"facts: changed open record {old.path}")
+    if git.run(root, "diff", "--cached", "--quiet").returncode:
+        staged = snapshot.read_index(root)
+        if old.path in staged.files or staged.files.get(saved.path) != (
+            "100644",
+            saved.render().encode(),
+        ):
+            raise KbError("facts: unexpected staged settlement, inspect git status")
+        if git.run(
+            root, "restore", "--staged", "--", old.path, saved.path, optional_locks=False
+        ).returncode:
+            raise KbError("facts: cannot unstage interrupted settlement")
+    return saved
 
 
 def _settle(context: Context, directory: Path, word: str, values: dict[str, str]) -> None:
     root = context.root
     if curate.has_open_batch(root):
         raise KbError("facts: finish the open curation batch before settlement")
-    curate.require_clean_tree(root)
-    original = facts.read(root, word)
-    if original.outcome:
-        raise KbError("facts: already settled")
+    name = facts.identifier(word)
+    prior = git.run(root, "show", f"HEAD:./{facts.OPEN}/{name}.md")
+    if prior.returncode:
+        if facts.read(root, word).outcome:
+            raise KbError("facts: already settled")
+        raise KbError("facts: open fact must be committed")
+    original = facts.parse(prior.stdout)
+    if original.id != name or original.outcome:
+        raise KbError(f"facts: invalid open record {name}")
     settled = replace(
         original,
         outcome=values.get("--outcome", ""),
         destination=values.get("--destination", ""),
         commit=values.get("--commit", ""),
         settled=context.today.isoformat(),
+        reason=values.get("--reason", ""),
     )
     settled.validate()
-    _verify_receipt(root, settled)
+    if "--reason" not in values:
+        _verify_receipt(root, settled)
+    settled = _resume(root, settled)
     all_facts = [*facts.records(root, facts.OPEN), *facts.records(root, facts.ARCHIVED)]
-    facts.validate_graph(settled if f.id == original.id else f for f in all_facts)
+    facts.validate_graph([settled, *(f for f in all_facts if f.id != original.id)])
     previous = curate.head_commit(root)
     source = root / original.path
     target = root / settled.path
-    data = source.read_bytes()
+    data = original.render().encode()
     if git.run(root, "ls-files", "--error-unmatch", "--", original.path).returncode:
         raise KbError("facts: open fact must be committed")
 
@@ -129,7 +206,7 @@ def _settle(context: Context, directory: Path, word: str, values: dict[str, str]
 
     facts.publish(root, directory, settled)
     try:
-        source.unlink()
+        source.unlink(missing_ok=True)
         curate.commit_set(root, directory, [original.path, settled.path], "settlement", message)
     except BaseException:
         # Only restore our own files when both HEAD and the index prove no commit.

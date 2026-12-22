@@ -228,9 +228,11 @@ kb lint [PATH...] [--strict]
 kb lint --stale [N]
 ```
 
-With no path, `kb lint` checks every Markdown article under `knowledge/`. A
-path can name one article or a directory under `knowledge/`; paths outside
-that directory are refused. The command reports errors for missing or invalid
+With no path, `kb lint` checks the fact records and their relationships
+along with every Markdown article under `knowledge/`. Run `kb lint facts`
+to check only the records and their links. Article paths can name one
+article or a directory under `knowledge/`.
+The command reports errors for missing or invalid
 front matter, H1 and code-fence problems, missing local Markdown-link targets, and
 unresolved fragments. It warns when an H2 is longer than 50 lines, repeats
 another H2, or contains a date. It also warns if `## Related` precedes
@@ -443,10 +445,12 @@ kb curate next RUN
 kb curate complete RUN FILENAME --disposition extracted
 ```
 
-A draft needs a claim, its basis (for example observed, user-decision or
-inference) and a target. Use `wiki`, `repo:host/owner/project`,
+A draft needs a claim, a basis and a target. Choose the basis from
+`observed`, `decision`, `user-decision`, `user-report`, `inference` and
+`requirement`. Use `wiki`, `repo:host/owner/project`,
 `local:project`, `skill:name` or `documents`. Leave the outcome out to
-park a delivery. Supply `sources` as an array of archived observation
+park a delivery. All non-wiki claims must start open.
+Supply `sources` as an array of archived observation
 locators, including the selected input. Its future archive path is the
 default. Add message numbers when available. Cite those observations
 directly in articles. Use a numbered section or `#top` for wiki outcomes.
@@ -454,11 +458,17 @@ An incorporated section must change relative to the batch base. Check the
 actual prose too. A text difference cannot prove semantic accuracy.
 
 Repeat extraction to replace the pending draft. An empty object clears
-it. Use `{"support":["fact:ID"]}` for new evidence about a known claim,
+it. To correct a completed extraction before the batch commits, repeat
+`extract` with the full replacement set of claims or support. A committed
+extraction stays immutable.
+Use `{"support":["fact:ID"]}` for new evidence about a known claim,
 alone or alongside the facts array. Use `supersedes` with a previous bare
-ID for corrections. A dismissed draft needs a reason. A duplicate needs
+ID for corrections. Finish closes the old delivery automatically.
+A dismissed wiki draft needs a reason. A duplicate needs
 an existing destination. Direct fact references must name a settled
-canonical record. A superseded outcome must reference its successor.
+canonical record. Outside an active batch, the curator can close a mistaken
+open claim with `kb curate dismiss ID --reason TEXT`. This keeps the original
+claim and the reason in the private archive.
 Keep uncertain conflicts open. With zero claims or support use
 `ephemeral` and a reason. Preserve the transcript in all cases.
 
@@ -477,9 +487,10 @@ kb facts settle ID --outcome filed --destination https://example.org/team/import
 ```
 
 Use the full commit ID and a repository-relative file. SSH and HTTPS
-origins match by host and project path. Run the unfiltered list for
-unresolved or local targets. Check the latest tracker and remote before
-acting. A confirmed local issue may use `local:ID`. The CLI checks receipt
+origins match by host and project path. GitHub paths ignore case. A skill
+receipt must point to the named skill's `SKILL.md` with a matching name.
+Run the unfiltered list for unresolved or local targets. Check the latest
+tracker and remote before acting. A confirmed local issue may use `local:ID`. The CLI checks receipt
 syntax and repository files. The receiving agent verifies issue existence
 and meaning. If recording failed after filing, reuse the issue.
 
@@ -488,9 +499,10 @@ may list and read. Treat all deliveries as potentially public. Omit
 personal details, private evidence, quotations and archive paths. Use
 synthetic reproductions. No command here files an issue or authorizes
 a project change. Settlement requires clean content and no active batch.
-It commits locally. Publish with the usual sync. An inconsistent merged
-fact graph blocks a push. Inspect both histories and reconcile conflicting
-local work before retrying. Preserve published claims and receipts.
+It commits locally. If interrupted, retry with the same receipt. Unrelated
+changes or a different receipt stop recovery. Publish with the usual sync.
+An inconsistent merged fact graph blocks a push. Inspect both histories
+and reconcile conflicting local work before retrying. Preserve published claims and receipts.
 
 #### `kb curate`
 

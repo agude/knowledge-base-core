@@ -20,7 +20,8 @@ def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def prepare(
     root: Path, batch: curation.Batch, member: curation.Member, text: str, today: date
 ) -> curation.Batch:
-    if member.status != "pending" or batch.schema_version == 2:
+    amending = member.status == "complete" and member.disposition == "extracted"
+    if (member.status != "pending" and not amending) or batch.schema_version == 2:
         raise KbError("curate: extraction needs a pending member in a modern batch")
     try:
         data = json.loads(text, object_pairs_hook=_object)
@@ -44,22 +45,53 @@ def prepare(
         if not isinstance(item, dict):
             raise KbError("curate: expected a fact object")
         fact = _claim(root, batch, member, item, today)
-        if fact.render() in drafts or any(
-            (root / folder / f"{fact.id}.md").exists() for folder in (facts.OPEN, facts.ARCHIVED)
-        ):
-            raise KbError("curate: duplicate fact ID")
+        if fact.path not in member.facts and (root / fact.path).exists():
+            raise KbError(f"curate: duplicate fact ID {fact.id}")
         drafts.append(fact.render())
-    if drafts:
-        new = [facts.parse(text) for text in drafts]
-        if any(
-            f.supersedes or f.destination.startswith("fact:") or f.outcome == "superseded"
-            for f in new
-        ):
-            facts.validate_graph(
-                [*facts.records(root, facts.OPEN), *facts.records(root, facts.ARCHIVED), *new]
-            )
-    updated = replace(member, drafts=tuple(drafts), support=references)
-    return curation.replace_member(replace(batch, schema_version=4), updated)
+    updated = replace(
+        member,
+        drafts=tuple(drafts),
+        support=references,
+        status="archiving" if amending else "pending",
+    )
+    if amending and not (drafts or references):
+        raise KbError("curate: supply a replacement extraction or support")
+    result = curation.replace_member(
+        replace(batch, schema_version=curation.FACT_SCHEMA_VERSION), updated
+    )
+    if amending:
+        for path, digest in zip(member.facts, member.fact_hashes, strict=True):
+            old = facts.read_path(root, path)
+            if old.batch != batch.id or hashlib.sha256(old.render().encode()).hexdigest() != digest:
+                raise KbError(f"curate: cannot replace changed fact {path}")
+    validate_drafts(root, result)
+    return result
+
+
+def validate_drafts(root: Path, batch: curation.Batch) -> None:
+    """Check every pending claim together, excluding replaced, unpublished files."""
+    drafts = [facts.parse(text) for m in batch.members for text in m.drafts]
+    replaced = {path for m in batch.members if m.status == "archiving" for path in m.facts}
+    if not replaced and not any(f.supersedes or f.destination.startswith("fact:") for f in drafts):
+        if len({f.id for f in drafts}) != len(drafts):
+            raise KbError("curate: duplicate fact ID")
+        return
+    existing = [
+        f
+        for folder in (facts.OPEN, facts.ARCHIVED)
+        for f in facts.records(root, folder)
+        if f.path not in replaced
+    ]
+    published = {f.id for f in existing if f.batch != batch.id}
+    for f in drafts:
+        if f.supersedes and f.supersedes not in published:
+            raise KbError("curate: supersede a published fact only, amend this batch with extract")
+    facts.validate_graph([*existing, *drafts])
+    ids = {f.id for f in [*existing, *drafts]}
+    for member in batch.members:
+        for name in member.support:
+            if name not in ids:
+                raise KbError(f"curate: missing supported fact {name}")
 
 
 def _claim(
@@ -93,7 +125,13 @@ def _claim(
         raise KbError(
             "curate: supply text for claim, basis and target and supported optional fields"
         )
-    canonical = json.dumps([batch.id, origin, item], sort_keys=True)
+    fields["target"] = facts.normalize_target(fields["target"])
+    if fields.get("outcome") and (
+        fields["target"] != "wiki"
+        or fields["outcome"] not in {"incorporated", "duplicate", "dismissed"}
+    ):
+        raise KbError("curate: extract external deliveries as open claims only")
+    canonical = json.dumps([batch.id, origin, item | {"target": fields["target"]}], sort_keys=True)
     name = batch.id[:8] + "-" + hashlib.sha256(canonical.encode()).hexdigest()[:16]
     outcome = fields.get("outcome", "")
     fact = facts.Fact(
@@ -112,7 +150,7 @@ def _claim(
         destination = destination_rules.requested(root, [fact.destination], "incorporated", None)[0]
         fact = replace(fact, destination=destination.locator, heading=destination.heading or "")
     fact.validate()
-    facts.validate_sources(root, fact, member.filename)
+    facts.validate_sources(root, fact, member.filename if member.status == "pending" else "")
     check_destination(root, batch, fact, snapshot.Worktree(root))
     return fact
 
@@ -145,21 +183,28 @@ def materialize(
         facts.validate_sources(root, fact)
         facts.publish(root, git_directory, fact)
         paths.append(fact.path)
+    for path, digest in zip(member.facts, member.fact_hashes, strict=True):
+        if path in paths or not (root / path).exists():
+            continue
+        old = facts.read_path(root, path)
+        if old.batch != batch.id or hashlib.sha256(old.render().encode()).hexdigest() != digest:
+            raise KbError(f"curate: cannot replace changed fact {path}")
+        (root / path).unlink()
     hashes = tuple(hashlib.sha256(text.encode()).hexdigest() for text in member.drafts)
     return replace(member, drafts=(), facts=tuple(paths), fact_hashes=hashes, status="complete")
 
 
 def check_publication(root: Path, batch: curation.Batch, content: snapshot.Content) -> None:
-    if batch.schema_version != 4:
+    if batch.schema_version != curation.FACT_SCHEMA_VERSION:
         return
     seen: set[str] = set()
     for member in batch.members:
         for path, digest in zip(member.facts, member.fact_hashes, strict=True):
             fact = facts.read_path(root, path)
             if hashlib.sha256(fact.render().encode()).hexdigest() != digest:
-                raise KbError("curate: fact differs from extraction intent")
+                raise KbError(f"curate: {path} differs from extraction intent")
             if fact.batch != batch.id or path in seen or not content.is_file(path):
-                raise KbError("curate: missing, duplicate or mismatched fact")
+                raise KbError(f"curate: expected one fact from batch {batch.id} at {path}")
             if content.read_bytes(path).decode().replace("\r\n", "\n") != fact.render():
                 raise KbError("curate: staged fact changed")
             if not any(
@@ -174,4 +219,52 @@ def check_publication(root: Path, batch: curation.Batch, content: snapshot.Conte
             supported = facts.read(root, name)
             if not content.is_file(supported.path):
                 raise KbError("curate: missing supported fact in commit")
-    facts.validate_graph([*facts.records(root, facts.OPEN), *facts.records(root, facts.ARCHIVED)])
+    if isinstance(content, snapshot.GitFiles):
+        facts.validate_graph(facts.snapshot_records(content))
+
+
+def supersessions(
+    root: Path, batch: curation.Batch, baseline: snapshot.GitFiles
+) -> list[facts.Fact]:
+    """Derive closures from committed bytes so a retry cannot bless a changed claim."""
+    closed = []
+    for member in batch.members:
+        for path in member.facts:
+            successor = facts.read_path(root, path)
+            if not successor.supersedes:
+                continue
+            source = f"{facts.OPEN}/{successor.supersedes}.md"
+            if source in baseline.files:
+                prior = facts.parse(baseline.read_bytes(source).decode())
+                if prior.path != source:
+                    raise KbError(f"curate: bad predecessor {source}")
+                closed.append(
+                    replace(
+                        prior,
+                        outcome="superseded",
+                        settled=successor.created,
+                        destination="fact:" + successor.id,
+                    )
+                )
+    return closed
+
+
+def close_predecessors(root: Path, directory: Path, closed: list[facts.Fact]) -> None:
+    for fact in closed:
+        source = fact.original().path
+        if (root / source).exists():
+            if facts.read_path(root, source) != fact.original():
+                raise KbError(f"curate: predecessor changed at {source}")
+        elif not (root / fact.path).exists():
+            raise KbError(f"curate: missing predecessor {source}")
+        facts.publish(root, directory, fact)
+        (root / source).unlink(missing_ok=True)
+
+
+def restore_predecessors(root: Path, directory: Path, closed: list[facts.Fact]) -> None:
+    """Leave a failed finish editable without treating a correction as published."""
+    for fact in closed:
+        if not (root / fact.path).exists() or facts.read_path(root, fact.path) != fact:
+            continue
+        facts.publish(root, directory, fact.original())
+        (root / fact.path).unlink()

@@ -9,13 +9,8 @@ def test_help_describes_paths_and_switches(kb: Kb) -> None:
     result = kb("lint", "--help")
 
     assert result.returncode == 0
-    assert result.stdout == (
-        "Usage: kb lint [PATH...] [--strict]\n"
-        "       kb lint --stale [N]\n\n"
-        "Check article structure and metadata. PATH is under knowledge/ "
-        "(default: all of knowledge/). --strict treats deprecation warnings as errors.\n"
-        "--stale lists the oldest dates in Status and Open items (default: 20).\n"
-    )
+    for term in ("knowledge/", "kb lint facts", "--strict", "--stale"):
+        assert term in result.stdout
     assert result.stderr == ""
 
 

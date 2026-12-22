@@ -1,6 +1,7 @@
 """Exercise the private record lifecycle through the installed commands."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from .harness import Kb, run_git
@@ -53,7 +54,7 @@ def finish(kb: Kb, batch: str, name: str = NOTE) -> str:
     return ok(kb, "curate", "finish", batch, "--no-push")
 
 
-def test_draft_replay_support_delivery_and_archive(git_kb: Kb) -> None:
+def test_replay_preserves_draft_and_publishes_mixed_outcomes(git_kb: Kb) -> None:
     kb = git_kb
     batch = start(kb)
     payload = draft(kb, batch)
@@ -66,8 +67,13 @@ def test_draft_replay_support_delivery_and_archive(git_kb: Kb) -> None:
     assert OWNER in finish(kb, batch)
     assert len(list((kb.content / "facts/archived").glob("*.md"))) == 1
     assert kb.git("status", "--porcelain") == ""
-    word = ok(kb, "facts", "list").split()[0]
-    assert "Empty subtitles" in ok(kb, "read", word)
+    assert manifest.read_bytes() != before
+
+
+def test_support_batch_blocks_delivery_until_finish(git_kb: Kb) -> None:
+    kb = git_kb
+    word = park(kb, OWNER)
+    assert "Original" in ok(kb, "read", word)
     project = kb.home / "project"
     project.mkdir()
     run_git(project, "init", "-q")
@@ -90,7 +96,6 @@ def test_draft_replay_support_delivery_and_archive(git_kb: Kb) -> None:
     ok(kb, *settle, cwd=project)
     assert ok(kb, "facts", "list") == ""
     assert "issues/7" in ok(kb, "facts", "read", word)
-    assert manifest.read_bytes() != before
     assert kb.git("status", "--porcelain") == ""
     assert "already settled" in kb(*settle, cwd=project).stderr
 
@@ -259,3 +264,242 @@ def test_two_clones_add_support_and_settle(remote_git_kb: Kb) -> None:
     assert word.removeprefix("fact:") in peer.git(
         "show", f"HEAD:observations/batches/{second}.json"
     )
+
+
+def test_normalize_targets_and_refuse_external_receipts(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb)
+    extract = ("curate", "extract", batch, NOTE)
+    payload = {
+        "target": "repo:GitHub.com/Team/Importer.git",
+        "claim": "Fix import",
+        "basis": "observed",
+    }
+    for change in (
+        {"outcome": "incorporated", "commit": "a" * 40, "destination": "no/such/file"},
+        {"basis": "banana"},
+    ):
+        result = kb(*extract, stdin=json.dumps({"facts": [payload | change]}))
+        assert result.returncode == 1, result.stdout
+    ok(kb, *extract, stdin=json.dumps({"facts": [payload]}))
+    ok(kb, "curate", "complete", batch, NOTE, "--disposition", "extracted")
+    assert "extracted=1" in ok(kb, "curate", "status", batch)
+    ok(kb, "curate", "finish", batch, "--no-push")
+    project = kb.home / "importer"
+    project.mkdir()
+    run_git(project, "init", "-q")
+    run_git(project, "remote", "add", "origin", "git@github.com:team/Importer.git")
+    assert "Fix import" in ok(kb, "facts", "list", "--here", cwd=project)
+    run_git(project, "remote", "set-url", "origin", "https://github.com/team/other.git")
+    assert "github.com/team/other" in ok(kb, "facts", "list", "--here", cwd=project)
+
+
+def test_skill_receipt_needs_the_named_skill(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb)
+    ok(
+        kb,
+        "curate",
+        "extract",
+        batch,
+        NOTE,
+        stdin=json.dumps(
+            {"facts": [{"claim": "Follow policy", "basis": "decision", "target": "skill:example"}]}
+        ),
+    )
+    finish(kb, batch)
+    word = ok(kb, "facts", "list").split()[0]
+    receipt = ("facts", "settle", word, "--outcome", "incorporated", "--destination")
+    (kb.home / "README.md").write_text("Unrelated", encoding="utf-8")
+    assert kb(*receipt, "README.md").returncode == 1
+    (kb.home / "example").mkdir()
+    (kb.home / "example/SKILL.md").write_text(
+        "---\nname: example\n---\nFollow policy", encoding="utf-8"
+    )
+    ok(kb, *receipt, "example/SKILL.md")
+
+
+def park(kb: Kb, target: str = "wiki") -> str:
+    batch = start(kb)
+    ok(
+        kb,
+        "curate",
+        "extract",
+        batch,
+        NOTE,
+        stdin=json.dumps({"facts": [{"claim": "Original", "basis": "observed", "target": target}]}),
+    )
+    finish(kb, batch)
+    return ok(kb, "facts", "list").split()[0]
+
+
+def test_correct_completed_extraction_and_close_predecessor(git_kb: Kb) -> None:
+    kb = git_kb
+    old = park(kb)
+    batch = start(kb, SECOND)
+    extract = ("curate", "extract", batch, SECOND)
+    payload = {
+        "claim": "First attempt",
+        "target": "wiki",
+        "supersedes": old[5:],
+        "basis": "decision",
+    }
+    ok(kb, *extract, stdin=json.dumps({"facts": [payload]}))
+    ok(kb, "curate", "complete", batch, SECOND, "--disposition", "extracted")
+    revised = json.dumps({"facts": [payload | {"claim": "Replacement"}]})
+    ok(kb, *extract, stdin=revised)
+    ok(kb, "curate", "finish", batch, "--no-push")
+    listing = ok(kb, "facts", "list")
+    assert "Replacement" in listing and len(listing.splitlines()) == 1
+    assert "superseded" in ok(kb, "facts", "read", old)
+    assert kb(*extract, stdin=revised).returncode == 1
+    new = listing.split()[0]
+    assert kb("curate", "dismiss", new).returncode == 1
+    ok(kb, "curate", "dismiss", new, "--reason", "Out of scope")
+    assert "Out of scope" in ok(kb, "facts", "read", new)
+    assert not ok(kb, "facts", "list")
+
+
+def test_two_members_cannot_replace_one_claim(git_kb: Kb) -> None:
+    kb = git_kb
+    from kb import facts
+
+    prior = facts.Fact(
+        "20261222-0000000000000001",
+        "2026-12-22",
+        "20261222T120000-aabbccdd",
+        ("observations/archived/old.md",),
+        "observed",
+        "wiki",
+        "Original",
+    )
+    (kb.content / facts.OPEN).mkdir(parents=True)
+    (kb.content / prior.path).write_text(prior.render(), encoding="utf-8")
+    kb.git("add", prior.path)
+    kb.git("commit", "-qm", "Seed predecessor")
+    batch = (
+        ok(kb, "curate", "start", "--no-sync", "--max-bytes", "10000", NOTE, SECOND)
+        .split("Created batch: ")[1]
+        .splitlines()[0]
+    )
+    payload = json.dumps(
+        {
+            "facts": [
+                {"target": "wiki", "claim": "Update", "basis": "decision", "supersedes": prior.id}
+            ]
+        }
+    )
+    ok(kb, "curate", "extract", batch, NOTE, stdin=payload)
+    assert "competing successors" in kb("curate", "extract", batch, SECOND, stdin=payload).stderr
+    assert "saved draft" in kb("curate", "defer", batch, NOTE, "--reason", "Later").stderr
+    other = replace(prior, id="20261222-0000000000000002", supersedes=prior.id)
+    (kb.content / other.path).write_text(other.render(), encoding="utf-8")
+    assert (
+        "competing successors"
+        in kb("curate", "complete", batch, NOTE, "--disposition", "extracted").stderr
+    )
+    assert (kb.content / "observations/pending" / NOTE).exists()
+
+
+def test_interrupted_settlement_requires_exact_receipt(git_kb: Kb) -> None:
+    from kb import facts
+
+    kb = git_kb
+    word = park(kb, "local:test")
+    original = facts.read(kb.content, word)
+    closed = replace(original, outcome="filed", destination="local:7", settled="2026-12-23")
+    (kb.content / facts.ARCHIVED).mkdir()
+    (kb.content / closed.path).write_text(closed.render(), encoding="utf-8")
+    (kb.content / original.path).unlink()
+    args = ("facts", "settle", word, "--outcome", "filed", "--destination")
+    assert kb(*args, "local:8").returncode == 1
+    kb.git("add", "facts")
+    ok(kb, *args, "local:7")
+    assert facts.read(kb.content, word) == closed
+    assert not kb.git("status", "--porcelain")
+
+
+def test_settlement_guardrails_and_rollback(git_kb: Kb) -> None:
+    kb = git_kb
+    word = park(kb, "local:test")
+    args = ("facts", "settle", word, "--outcome", "filed", "--destination")
+    result = kb(*args, 'password = "hunter2hunter2"')
+    assert "secret" in result.stderr and "hunter" not in result.stderr
+    dirty = kb.content / "unrelated"
+    dirty.touch()
+    assert "uncommitted" in kb(*args, "local:7").stderr
+    dirty.unlink()
+    hook = kb.content / ".git/hooks/pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert "commit failed" in kb(*args, "local:7").stderr
+    assert word in ok(kb, "facts", "list")
+    assert not kb.git("status", "--porcelain")
+
+
+def test_untracked_wiki_receipt_and_malformed_fact(git_kb: Kb) -> None:
+    kb = git_kb
+    word = park(kb)
+    article = kb.content / "knowledge/new.md"
+    article.write_bytes((kb.content / ARTICLE).read_bytes())
+    result = kb(
+        "facts", "settle", word, "--outcome", "duplicate", "--destination", "knowledge/new.md#1"
+    )
+    assert "must be committed" in result.stderr
+    bad = kb.content / "facts/open/broken.md"
+    bad.write_bytes(b"broken")
+    for args in (("lint",), ("lint", "facts"), ("facts", "list")):
+        assert "facts/open/broken.md" in kb(*args).stderr
+
+
+def test_finish_rechecks_evidence_and_filtered_claim(git_kb: Kb) -> None:
+    kb = git_kb
+    batch = start(kb, SECOND)
+    source = "observations/archived/other.md"
+    file = kb.content / source
+    file.parent.mkdir(exist_ok=True)
+    file.write_bytes(b"evidence")
+    claim = {
+        "claim": "Original",
+        "basis": "observed",
+        "target": "wiki",
+        "sources": [f"observations/archived/{SECOND}", source],
+    }
+    ok(kb, "curate", "extract", batch, SECOND, stdin=json.dumps({"facts": [claim]}))
+    ok(kb, "curate", "complete", batch, SECOND, "--disposition", "extracted")
+    file.unlink()
+    assert "source" in kb("curate", "finish", batch, "--no-push").stderr
+    ok(
+        kb,
+        "curate",
+        "extract",
+        batch,
+        SECOND,
+        stdin=json.dumps({"facts": [claim | {"sources": [f"observations/archived/{SECOND}"]}]}),
+    )
+    kb.git("config", "filter.alter.clean", "sed s/Original/Changed/")
+    (kb.content / ".git/info/attributes").write_bytes(b"facts/open/*.md filter=alter\n")
+    assert "staged fact changed" in kb("curate", "finish", batch, "--no-push").stderr
+
+
+def test_version_two_refuses_extraction(git_kb: Kb) -> None:
+    from .test_curate import _member, _write_batch
+
+    kb = git_kb
+    batch = "20261026T120000-12345678"
+    _write_batch(
+        kb, batch, [_member(NOTE, (kb.content / "observations/pending" / NOTE).read_bytes())]
+    )
+    assert "modern batch" in kb("curate", "extract", batch, NOTE, stdin="{}").stderr
+
+
+def test_settlement_refuses_a_filtered_receipt(git_kb: Kb) -> None:
+    kb = git_kb
+    word = park(kb, "local:test")
+    kb.git("config", "filter.alter.clean", "sed s/Original/Changed/")
+    (kb.content / ".git/info/attributes").write_bytes(b"facts/archived/*.md filter=alter\n")
+    result = kb("facts", "settle", word, "--outcome", "filed", "--destination", "local:7")
+    assert "staged settlement differs" in result.stderr
+    assert "Original" in ok(kb, "facts", "list")
+    assert not kb.git("status", "--porcelain")

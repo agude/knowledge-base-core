@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from kb import curation, git, locators, model, scratch
+from kb import curation, git, locators, model, scratch, snapshot
 from kb.content_paths import fixed_directory
 from kb.errors import KbError
 
@@ -49,7 +49,18 @@ def normalize_origin(url: str) -> str | None:
     path = parsed.path.strip("/").removesuffix(".git")
     if not path:
         return None
-    return f"repo:{parsed.hostname}{port}/{path}"
+    return normalize_target(f"repo:{parsed.hostname}{port}/{path}")
+
+
+def normalize_target(target: str) -> str:
+    if not target.startswith("repo:") or not TARGET.fullmatch(target):
+        return target
+    host, path = target[5:].split("/", 1)
+    host = host.lower()
+    path = path.removesuffix(".git")
+    if host.split(":")[0] == "github.com":
+        path = path.lower()
+    return f"repo:{host}/{path}"
 
 
 @dataclass(frozen=True)
@@ -80,6 +91,15 @@ class Fact:
         date.fromisoformat(self.created)
         if not self.sources or not self.claim.strip() or not self.basis.strip():
             raise KbError("facts: sources, basis and claim are required")
+        if self.basis not in {
+            "observed",
+            "decision",
+            "user-decision",
+            "user-report",
+            "inference",
+            "requirement",
+        }:
+            raise KbError("facts: invalid basis")
         if not TARGET.fullmatch(self.target) or ".." in self.target:
             raise KbError("facts: invalid owner")
         for source in self.sources:
@@ -171,6 +191,8 @@ def _read_record(root: Path, path: str) -> Fact:
         raise KbError(f"facts: missing or unsafe record {path}")
     try:
         fact = parse(file.read_text(encoding="utf-8"))
+    except KbError as error:
+        raise KbError(f"{path}: {error}") from error
     except (UnicodeError, OSError) as error:
         raise KbError(f"facts: cannot read record {path}") from error
     if fact.path != path:
@@ -199,17 +221,31 @@ def records(root: Path, folder: str) -> Iterable[Fact]:
             yield _read_record(root, f"{folder}/{path.name}")
 
 
+def snapshot_records(content: snapshot.GitFiles) -> Iterable[Fact]:
+    for path, (mode, data) in content.files.items():
+        if path.startswith("facts/") and path.endswith(".md"):
+            try:
+                fact = parse(data.decode().replace("\r\n", "\n"))
+            except (ValueError, KbError) as error:
+                raise KbError(f"facts: invalid record {path}") from error
+            if fact.path != path or mode == "120000":
+                raise KbError(f"facts: unexpected record {path}")
+            yield fact
+
+
 def validate_graph(items: Iterable[Fact]) -> None:
     by_id: dict[str, Fact] = {}
     successors: dict[str, str] = {}
     for fact in items:
         if fact.id in by_id:
-            raise KbError("facts: conflicting records for one ID")
+            raise KbError(f"facts: conflicting records for {fact.id}")
         by_id[fact.id] = fact
     for fact in by_id.values():
         if fact.supersedes:
             if fact.supersedes not in by_id or fact.supersedes in successors:
-                raise KbError("facts: missing predecessor or competing successors")
+                raise KbError(
+                    f"facts: missing predecessor or competing successors for {fact.supersedes}"
+                )
             successors[fact.supersedes] = fact.id
         if fact.destination.startswith("fact:") or fact.outcome == "superseded":
             other = by_id.get(identifier(fact.destination))
@@ -272,21 +308,30 @@ def publish(root: Path, git_directory: Path, fact: Fact) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def validate_integration(root: Path, upstream: str) -> None:
+def validate_incoming(root: Path, target: str) -> None:
+    """Refuse invalid upstream changes before advancing the local branch."""
+    base = git.run(root, "merge-base", "HEAD", target)
+    if base.returncode:
+        raise KbError("facts: cannot determine common ancestor")
+    validate_integration(root, base.stdout.strip(), target)
+
+
+def validate_integration(root: Path, upstream: str, revision: str = "HEAD") -> None:
     """Detect clean text merges that contradict either side's published claims."""
-    if not (root / "facts").exists() and not (root / "facts").is_symlink():
+    if revision == "HEAD" and not (root / "facts").exists() and not (root / "facts").is_symlink():
         listing = git.run(root, "ls-tree", upstream, "--", "facts")
         if listing.returncode or listing.stdout:
             raise KbError("facts: cannot verify upstream records or facts directory removed")
         return
     # A normal observation-only push should not need a scan of the entire archive.
-    delta = git.run(root, "diff", "--quiet", upstream, "HEAD", "--", "facts")
+    delta = git.run(root, "diff", "--quiet", upstream, revision, "--", "facts")
     if delta.returncode == 0:
         return
     if delta.returncode != 1:
         raise KbError("facts: cannot compare integrated records")
-    current = [*records(root, OPEN), *records(root, ARCHIVED)]
+    current = list(snapshot_records(snapshot.read_revision(root, "facts", revision, "facts")))
     validate_graph(current)
+    by_id = {item.id: item for item in current}
     # Validate any previous record changed or removed by the merge. New evidence
     # belongs in a manifest, never in an already published claim.
     changed = git.run(
@@ -298,7 +343,7 @@ def validate_integration(root: Path, upstream: str) -> None:
         "-z",
         "--diff-filter=MDT",
         upstream,
-        "HEAD",
+        revision,
         "--",
         "facts",
     )
@@ -313,6 +358,6 @@ def validate_integration(root: Path, upstream: str) -> None:
         if previous.returncode:
             raise KbError("facts: cannot read prior claim")
         before = parse(previous.stdout)
-        after = read(root, before.id)
-        if not after.outcome or before != after.original():
+        after = by_id.get(before.id)
+        if after is None or not after.outcome or before != after.original():
             raise KbError("facts: settlement altered the published claim")

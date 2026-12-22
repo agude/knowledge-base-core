@@ -109,7 +109,7 @@ FINISH_SPEC = Spec(
     switches=frozenset({"--no-push"}),
 )
 SPEC = Spec(
-    usage="curate {start,status,next,extract,complete,amend,defer,drop,finish,triage} ...",
+    usage="curate {start,status,next,extract,dismiss,complete,amend,defer,drop,finish,triage} ...",
     summary=(
         "Manage curation batches. Start synchronizes and selects bounded input; status reports "
         "persisted progress and local publication state without changing files or contacting "
@@ -154,6 +154,10 @@ def run(words: Sequence[str]) -> int:
         return _status_command(arguments)
     if command == "next":
         return _next_command(arguments)
+    if command == "dismiss":
+        from kb.commands import facts as deliveries
+
+        return deliveries.dismiss(arguments)
     if command == "extract":
         return _extract_command(arguments)
     if command == "complete":
@@ -266,7 +270,7 @@ def _next_command(words: Sequence[str]) -> int:
 def _extract_command(words: Sequence[str]) -> int:
     spec = Spec(
         usage="curate extract RUN FILENAME",
-        summary="Replace this pending member's draft facts and support from JSON on stdin.",
+        summary="Replace draft or completed extraction from JSON on stdin before committing.",
     )
     parsed = args.parse(spec, words)
     if parsed.help:
@@ -285,12 +289,25 @@ def _extract_command(words: Sequence[str]) -> int:
             scan_completion_text(directory, [text], None)
             batch = _read_batch(root, run_id)
             member = next((m for m in batch.members if m.filename == filename), None)
-            if member is None or _snapshot_bytes(root, PENDING, member) is None:
+            if _committed_batch(root, batch):
+                raise KbError("curate: batch already committed")
+            archived = member is not None and member.status == "complete"
+            if (
+                member is None
+                or _snapshot_bytes(
+                    root, ARCHIVED if archived else PENDING, member, archive=archived
+                )
+                is None
+            ):
                 raise KbError("curate: unknown or changed member")
             updated = extraction.prepare(root, batch, member, text, context.today)
             saved = next(m for m in updated.members if m.filename == filename)
             scan_completion_text(directory, saved.drafts, None)
             _replace_manifest(directory, _batch_path(root, run_id), updated)
+            if archived:
+                _resume_archive(context, directory, updated, saved)
+                sys.stdout.write(f"Replaced extraction for {filename}\n")
+                return 0
             sys.stdout.write(
                 f"Saved {len(saved.drafts)} draft(s), {len(saved.support)} support link(s)\n"
             )
@@ -608,30 +625,42 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
     recorded = batch
     batch = _recheck_completed_members(root, batch)
     extraction.check_publication(root, batch, snapshot.Worktree(root))
-    changes = _publication_changes(root, batch)
     baseline = snapshot.read_head(root, WHO)
-    proposed_paths = publish.proposed_paths(baseline.files, changes)
-    _require_records_placed(batch, proposed_paths)
-    destination_rules.require_present(batch, proposed_paths)
-    verdict = publish.validate(root, changes, baseline=baseline)
-    for finding in verdict.warnings:
-        sys.stdout.write(f"{finding}\n")
-    if verdict.blocking:
-        lines = [f"{WHO}: validation refused publication; nothing was written"]
-        lines.extend(f"  {finding}" for finding in verdict.blocking)
-        raise KbError("\n".join(lines))
-    for line in verdict.preexisting_lines():
-        sys.stdout.write(f"{line}\n")
-    commit = commit_set(
-        root,
-        git_directory,
-        [change.path for change in changes],
-        "publication",
-        lambda staged: _publication_message(root, batch, staged),
-        _renumbering(root, recorded, batch),
-    )
+    closed = extraction.supersessions(root, batch, baseline)
+    before = head_commit(root) if closed else None
+    try:
+        extraction.close_predecessors(root, git_directory, closed)
+        changes = _publication_changes(root, batch, closed)
+        proposed_paths = publish.proposed_paths(baseline.files, changes)
+        _require_records_placed(batch, proposed_paths)
+        destination_rules.require_present(batch, proposed_paths)
+        verdict = publish.validate(root, changes, baseline=baseline)
+        for finding in verdict.warnings:
+            sys.stdout.write(f"{finding}\n")
+        if verdict.blocking:
+            lines = [f"{WHO}: validation refused publication; nothing was written"]
+            lines.extend(f"  {finding}" for finding in verdict.blocking)
+            raise KbError("\n".join(lines))
+        for line in verdict.preexisting_lines():
+            sys.stdout.write(f"{line}\n")
+        commit = commit_set(
+            root,
+            git_directory,
+            [change.path for change in changes],
+            "publication",
+            lambda staged: _publication_message(root, batch, staged, closed),
+            _renumbering(root, recorded, batch),
+        )
+    except BaseException:
+        if (
+            before
+            and head_commit(root) == before
+            and git.run(root, "diff", "--cached", "--quiet").returncode == 0
+        ):
+            extraction.restore_predecessors(root, git_directory, closed)
+        raise
     _report_renumbering(recorded, batch)
-    if batch.schema_version == 4:
+    if batch.schema_version == curation.FACT_SCHEMA_VERSION:
         owners = Counter(fact.target for fact in facts.records(root, facts.OPEN))
         for owner, count in sorted(owners.items()):
             sys.stdout.write(f"Open deliveries: {owner} ({count})\n")
@@ -642,7 +671,10 @@ def _finish(root: Path, git_directory: Path, run_id: str, *, no_push: bool) -> i
 
 
 def _publication_message(
-    root: Path, batch: curation.Batch, staged: Sequence[publish.Change]
+    root: Path,
+    batch: curation.Batch,
+    staged: Sequence[publish.Change],
+    closed: Sequence[facts.Fact] = (),
 ) -> str:
     """The commit message, after a check that the staged tree supports the outcomes it names."""
     proposed = snapshot.read_index(root)
@@ -654,6 +686,12 @@ def _publication_message(
             "check the Git filters for these paths"
         )
     destination_rules.require_published(root, batch, proposed)
+    for fact in closed:
+        if (
+            fact.original().path in proposed.files
+            or proposed.read_bytes(fact.path) != fact.render().encode()
+        ):
+            raise KbError(f"curate: staged supersession differs for {fact.id}")
     extraction.check_publication(root, batch, proposed)
     return publish.render_message(batch.id, batch, staged, proposed)
 
@@ -762,15 +800,19 @@ def _publish(root: Path, commit: str, branch: str, *, new_commit: bool = False) 
     return 0
 
 
-def _publication_changes(root: Path, batch: curation.Batch) -> list[publish.Change]:
+def _publication_changes(
+    root: Path, batch: curation.Batch, closed: Sequence[facts.Fact] = ()
+) -> list[publish.Change]:
     """The worktree changes that finish publishes. Anything else in the worktree refuses it."""
-    changes, refused = _classify_changes(root, batch)
+    changes, refused = _classify_changes(root, batch, closed)
     if refused:
         raise KbError(f"{WHO}: uncommitted changes outside the batch: {_listing(refused)}")
     return changes
 
 
-def _classify_changes(root: Path, batch: curation.Batch) -> tuple[list[publish.Change], list[str]]:
+def _classify_changes(
+    root: Path, batch: curation.Batch, closed: Sequence[facts.Fact] = ()
+) -> tuple[list[publish.Change], list[str]]:
     """The worktree changes that finish would publish, and the paths it would refuse."""
     manifest = f"{BATCHES}/{batch.id}.json"
     archives = {
@@ -782,6 +824,8 @@ def _classify_changes(root: Path, batch: curation.Batch) -> tuple[list[publish.C
         for member in batch.members
         if member.status in {"complete", "dropped"}
     }
+    archives.update(f.path for f in closed)
+    removable.update(f.original().path for f in closed)
     changes: list[publish.Change] = []
     refused: list[str] = []
     for entry in _worktree_entries(root):
@@ -1115,11 +1159,11 @@ def _status(root: Path, batch: curation.Batch) -> tuple[str, int]:
         f"States: pending={counts['pending']}, archiving={counts['archiving']}, "
         f"complete={counts['complete']}, deferred={counts['deferred']}, dropped={counts['dropped']}",
         f"Dispositions: incorporated={dispositions['incorporated']}, "
-        f"duplicate={dispositions['duplicate']}, ephemeral={dispositions['ephemeral']}",
+        f"duplicate={dispositions['duplicate']}, ephemeral={dispositions['ephemeral']}, extracted={dispositions['extracted']}",
         f"Remaining pending bytes: "
         f"{sum(member.budget_bytes for member in batch.members if member.status == 'pending')}",
     ]
-    if batch.schema_version == 4:
+    if batch.schema_version == curation.FACT_SCHEMA_VERSION:
         for member in batch.members:
             lines.append(
                 f"{member.filename}: {len(member.drafts)} draft(s), {len(member.facts)} fact(s), {len(member.support)} support link(s)"
@@ -1275,6 +1319,8 @@ def _complete(
 
     if (disposition == "extracted") != bool(member.drafts or member.support):
         raise KbError("curate: use extracted with a nonempty saved extraction only")
+    if disposition == "extracted":
+        extraction.validate_drafts(root, batch)
     original = _member_file_bytes(root, PENDING, member.filename)
     if original is None or not _matches_bytes(member, original):
         raise KbError(f"{WHO}: input is changed or missing")
@@ -1843,7 +1889,7 @@ def _with_shown_bytes(entries: Sequence[QueueEntry]) -> list[QueueEntry]:
     return shown
 
 
-def require_clean_tree(root: Path) -> None:
+def require_clean_tree(root: Path, allowed: Collection[str] = ()) -> None:
     """Refuse selection when the index or worktree contains non-lock changes."""
     result = git.run_bytes(
         root, "status", "--porcelain=v1", "-z", "--untracked-files=all", optional_locks=False
@@ -1858,6 +1904,7 @@ def require_clean_tree(root: Path) -> None:
         for path in (entry.path, entry.old_path)
         if path is not None
     ]
+    dirty = [path for path in dirty if path not in allowed]
     if dirty:
         listing = ", ".join(sorted(set(dirty)))
         raise KbError(f"{WHO}: content repository has uncommitted changes: {listing}")

@@ -357,7 +357,7 @@ def test_remote_refuses_edited_published_claim(pair: tuple[Path, Path]) -> None:
     assert origin_head(origin) == before
 
 
-def test_two_clones_cannot_publish_different_receipts(
+def test_git_rebase_conflict_preserves_incompatible_receipts(
     pair: tuple[Path, Path], tmp_path: Path
 ) -> None:
     from dataclasses import replace
@@ -391,3 +391,59 @@ def test_two_clones_cannot_publish_different_receipts(
     assert result.errors and result.pushed == 0
     assert origin_head(origin) == before
     assert "issue-0" in (local / receipt.path).read_text(encoding="utf-8")
+
+
+def test_repeated_pull_rejects_edited_claim_before_rebase(
+    pair: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from dataclasses import replace
+
+    from kb.facts import Fact
+
+    local, origin = pair
+    original = Fact(
+        "20261222-0000000000000001",
+        "2026-12-22",
+        "20261222T120000-aabbccdd",
+        ("observations/archived/session.md",),
+        "observed",
+        "wiki",
+        "Original",
+    )
+    (local / "facts/open").mkdir(parents=True)
+    commit(local, original.path, original.render(), "Record")
+    git(local, "push", "-q", "origin", "main")
+    other = clone(origin, tmp_path / "peer")
+    commit(other, original.path, replace(original, claim="Edited").render(), "Edit")
+    git(other, "push", "-q", "origin", "main")
+    before = local_head(local)
+    for _ in range(2):
+        assert "altered" in remote.synchronize(local, push=True).errors[0]
+        assert local_head(local) == before
+
+
+def test_archive_receipts_cannot_be_edited(pair: tuple[Path, Path]) -> None:
+    from dataclasses import replace
+
+    from kb.facts import Fact
+
+    local, origin = pair
+    original = Fact(
+        "20261222-0000000000000001",
+        "2026-12-22",
+        "20261222T120000-aabbccdd",
+        ("observations/archived/session.md",),
+        "observed",
+        "local:project",
+        "Original",
+        outcome="filed",
+        destination="local:7",
+        settled="2026-12-22",
+    )
+    (local / "facts/archived").mkdir(parents=True)
+    commit(local, original.path, original.render(), "Record")
+    git(local, "push", "-q", "origin", "main")
+    before = origin_head(origin)
+    commit(local, original.path, replace(original, destination="local:8").render(), "Edit")
+    assert "published archive changed" in remote.synchronize(local, push=True).errors[0]
+    assert origin_head(origin) == before

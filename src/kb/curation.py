@@ -14,7 +14,8 @@ from kb.locators import parse_locator
 
 SCHEMA_VERSION = 3
 # Version 2 members have no shown_bytes; their budget counted original bytes. They stay readable.
-SUPPORTED_VERSIONS = frozenset({2, 3, 4})
+FACT_SCHEMA_VERSION = 4
+SUPPORTED_VERSIONS = frozenset({2, 3, FACT_SCHEMA_VERSION})
 MAX_REPORT_ITEMS = 8
 Disposition = Literal["incorporated", "duplicate", "ephemeral", "extracted"]
 Status = Literal["pending", "archiving", "complete", "deferred", "dropped"]
@@ -339,7 +340,7 @@ def validate_batch(batch: Batch) -> None:
         for digest in member.fact_hashes:
             _validate_hash(digest, "fact hash")
         if member.drafts or member.facts or member.support or member.disposition == "extracted":
-            if batch.schema_version != 4:
+            if batch.schema_version != FACT_SCHEMA_VERSION:
                 raise StateError("fact data needs schema 4")
             if member.status == "pending":
                 if member.facts:
@@ -350,9 +351,7 @@ def validate_batch(batch: Batch) -> None:
                 member.drafts or not (member.facts or member.support)
             ):
                 raise StateError("incomplete fact publication")
-            elif member.status == "archiving" and (
-                member.facts or not (member.drafts or member.support)
-            ):
+            elif member.status == "archiving" and (not (member.drafts or member.support)):
                 raise StateError("missing fact intent")
             for path in member.facts:
                 if not re.fullmatch(r"facts/(?:open|archived)/[0-9]{8}-[a-f0-9]{16}\.md", path):
@@ -523,7 +522,7 @@ def _member_from_object(value: object, version: int) -> Member:
         raise StateError("batch member must be a JSON object")
     fields = _MEMBER_FIELDS_V2 if version == 2 else _MEMBER_FIELDS
     extra: dict[str, tuple[str, ...]] = {}
-    if version == 4:
+    if version == FACT_SCHEMA_VERSION:
         fields = (*fields, "drafts", "facts", "fact_hashes", "support")
         for key in ("drafts", "facts", "fact_hashes", "support"):
             items = value.get(key)
@@ -597,7 +596,7 @@ def _member_object(member: Member, version: int) -> dict[str, object]:
                 "fact_hashes": member.fact_hashes,
                 "support": member.support,
             }
-            if version == 4
+            if version == FACT_SCHEMA_VERSION
             else {}
         ),
         "status": member.status,

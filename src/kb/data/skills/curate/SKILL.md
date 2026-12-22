@@ -106,12 +106,19 @@ Edit wiki destinations first. Pass the complete draft to
 ]}
 ```
 
-Use numbered sections or #top. Omit the outcome to park a delivery.
+Use numbered sections or #top. Leave every non-wiki delivery open by
+omitting the outcome. Use `observed`, `decision`, `user-decision`, `user-report`,
+`inference` or `requirement` for the basis. To correct a published claim,
+set `supersedes` to its bare ID. Finish closes the old delivery. For an
+incorrect open claim with no successor, the curator runs
+`kb curate dismiss ID --reason TEXT` outside a batch.
 Specify `sources` with archived message locators whenever possible.
 Use `{"support":["fact:ID"]}` for repeated evidence. Combine both arrays
 for mixed sessions. Inspect `next`, then run
 `kb curate complete RUN FILENAME --disposition extracted`. Repeat extract
 before completion to replace the draft. An empty object clears it.
+After completion and before finish, repeat extract with the full corrected
+set of facts or support. This replaces only that member's extraction.
 Use ephemeral with a reason when no durable claims remain. Review open
 owners at finish. Open deliveries do not hold the batch open.
 

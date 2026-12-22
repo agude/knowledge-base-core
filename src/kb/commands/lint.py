@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from kb import args, corpus, lint
+from kb import args, corpus, facts, lint
 from kb.args import Spec
 from kb.context import load
 from kb.errors import KbError
@@ -16,7 +16,7 @@ DEFAULT_PATH = "knowledge"
 SPEC = Spec(
     usage="lint [PATH...] [--strict]\n       kb lint --stale [N]",
     summary=(
-        "Check article structure and metadata. PATH is under knowledge/ (default: all of "
+        "Check articles and facts. Use 'kb lint facts' for facts alone. Article PATH is under knowledge/ (default: all of "
         "knowledge/). --strict treats deprecation warnings as errors.\n"
         "--stale lists the oldest dates in Status and Open items (default: 20)."
     ),
@@ -45,6 +45,18 @@ def run(words: Sequence[str]) -> int:
 
     try:
         context = load(os.environ, sys.platform, Path.home())
+        if stale_limit is None and (not paths_to_check or "facts" in paths_to_check):
+            facts.validate_graph(
+                [
+                    *facts.records(context.root, facts.OPEN),
+                    *facts.records(context.root, facts.ARCHIVED),
+                ]
+            )
+            if paths_to_check:
+                paths_to_check = [path for path in paths_to_check if path != "facts"]
+                if not paths_to_check:
+                    sys.stdout.write("Fact records and links validated.\n")
+                    return 0
         paths = _article_paths(context.root, paths_to_check)
         documents = [corpus.read_document(context.root, path) for path in paths]
         if stale_limit is not None:

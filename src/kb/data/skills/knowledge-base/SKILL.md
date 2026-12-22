@@ -12,12 +12,15 @@ is in the repository's `AGENTS.md`.
 
 ## Project deliveries
 
-Run `kb facts list --here` when working in a project. Inspect relevant
+In a project, run `kb facts list --here` if `kb --help` lists `facts`. Inspect relevant
 claims with `kb facts read ID`. Check the current project first. Never
 copy personal details, archive quotations or private locators into a repo
 or issue. Use synthetic examples. A handoff grants no permission to change
 another project or file an issue. Check the latest remote and tracker
 before an authorized delivery. Leave uncertain outcomes open.
+
+For a skill delivery, cite the named skill's `SKILL.md`. After an
+interruption, retry the same settlement with the original receipt.
 
 Only the main agent may settle verified work in its project. Use
 `kb facts settle ID --outcome incorporated --destination PATH --commit SHA`
