@@ -15,25 +15,34 @@ with its fix.
 
 ## Installation
 
-`kb` is not on PyPI. Install a release tag with uv, then configure the machine
-and check it:
+Use [uv](https://docs.astral.sh/uv/) to install a
+[release tag](https://github.com/agude/knowledge-base-core/tags) over HTTPS.
+You can install `kb` without an SSH key or a local source checkout.
+`kb` is not on PyPI.
+
+**On Windows, follow the [PowerShell instructions](#windows)** for both
+first installs and upgrades.
+
+On macOS and Linux, replace `vX.Y.Z` with the tag you want. For a first
+install, replace `PATH` with the path to your local content repository.
+For an upgrade, run `kb setup` without `--content PATH` to keep that path.
 
 ```sh
 uv tool install --reinstall --refresh git+https://github.com/agude/knowledge-base-core@vX.Y.Z
 kb setup --content PATH
+kb --version
 kb doctor
 ```
 
 - The installed `kb` is a copy of the release, not a link to a checkout. A
   source change takes effect only after a reinstall.
-- `uv tool upgrade` keeps the tag given at install, so it never moves to a
-  newer release. Install the new tag with the command above.
+- To upgrade, rerun the install command for your platform with the new tag.
+  `uv tool upgrade` keeps the tag you installed.
 - Run `kb setup` after every install. It refreshes the content repository's
   hook and the packaged skills. `kb doctor` compares the installed skills with
   the installed package, not with a source checkout.
 - Upgrade `kb` on every machine before any machine writes a new content
   format. `kb` has no forward-compatibility machinery.
-- On Windows, see [Windows](#windows).
 
 ## Usage
 
@@ -1235,20 +1244,70 @@ not make an untrusted pickle safe to load.
 
 ## Windows
 
-`kb` runs on Windows with Git for Windows and uv. Install both, then install
-`kb` with Python 3.14:
+Use a regular PowerShell window. The Claude desktop app can redirect writes
+under `AppData` to private storage, leaving other programs unable to find
+uv's Python, installed tools, or the `kb` configuration.
+
+If you have Git for Windows and uv, skip to [Install or upgrade](#install-or-upgrade).
+Otherwise, install the missing tools and open a new PowerShell window.
 
 ```powershell
 winget install --id Git.Git -e
 winget install --id astral-sh.uv -e
-uv tool install --python 3.14 PATH\TO\knowledge-base-core
-uv tool update-shell
 ```
 
-Open a new window so `PATH` includes `%USERPROFILE%\.local\bin`, then run
-`kb setup --content PATH` and `kb doctor`. `detect-secrets` needs PyYAML, which
-has no Windows wheel for Python 3.15 yet, so uv would build it and that needs
-the Microsoft C++ Build Tools. Python 3.11 through 3.14 install from wheels.
+### Install or upgrade
+
+Wait for any running `kb` commands, including scheduled syncs, to finish.
+Choose a [release tag](https://github.com/agude/knowledge-base-core/tags)
+and replace `vX.Y.Z` below, including the leading `v`. To repair a damaged
+installation, use the same tag again.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+uv tool install --python 3.14 --reinstall --refresh --no-cache `
+  "git+https://github.com/agude/knowledge-base-core@vX.Y.Z"
+```
+
+Python 3.14 can install PyYAML from a Windows wheel without the Microsoft
+C++ Build Tools. `--no-cache` gives uv a fresh cache for this install.
+`PYTHONUTF8` lets `kb` print Unicode text when you pipe or redirect output.
+The setting lasts for this PowerShell session.
+
+If PowerShell cannot find `kb`, run `uv tool update-shell` and open a new
+window. Then choose the setup command for this machine.
+
+- **First install.** Point `kb` at your existing local content repository.
+  Adjust the path if you keep it elsewhere. To create a new repository,
+  see [`kb setup`](#kb-setup).
+
+  ```powershell
+  kb setup --content "$HOME\Knowledge"
+  ```
+
+- **Upgrade or repair.** Keep the configured content path and refresh the
+  Git hook and agent skills.
+
+  ```powershell
+  kb setup
+  ```
+
+Check that the version matches the tag and review the diagnostics.
+
+```powershell
+kb --version
+kb doctor
+```
+
+If `kb doctor` flags the host instructions or allow rules, update those
+files separately. See [Setup and diagnosis](#setup-and-diagnosis) for the
+`kb setup --print` commands that show the expected text.
+
+If a write fails with `ModuleNotFoundError` even though the hook check
+passed, reinstall the same tag and run `kb setup` again. The hook check
+runs `kb --version`, which only loads some of the dependencies.
+
+### Windows configuration
 
 - `kb observe`, `kb gap`, and harvesting commit to the content repository, so
   Git needs an identity. A fresh Git for Windows install has none:
@@ -1266,12 +1325,6 @@ the Microsoft C++ Build Tools. Python 3.11 through 3.14 install from wheels.
   git config --global --add safe.directory '%(prefix)///server/share/content.git'
   ```
 
-- Run `uv` and `kb setup` in a normal terminal, not inside the Claude desktop
-  app. The app is a packaged Windows app, and Windows redirects what its
-  processes write under `AppData` into the app's private storage. uv's Python
-  and tools, and `kb`'s `%LOCALAPPDATA%\kb\config.toml`, would land where
-  other programs cannot see them. Agents in the app can still read files that
-  were written outside it.
 - Write paths in a hand-edited `config.toml` with `/`, or in a literal string:
   `content = 'C:\Users\me\Knowledge'`. In a basic string, each backslash
   must be doubled. `kb setup` writes the escaped form.
