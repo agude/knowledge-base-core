@@ -17,18 +17,18 @@ claims with `kb facts read ID`. Check the current project first. Never
 copy personal details, archive quotations or private locators into a repo
 or issue. Use synthetic examples. A handoff grants no permission to change
 another project or file an issue. Check the latest remote and tracker
-before an authorized delivery. If the destination already covers the claim,
-settle it with the existing receipt and skip redundant work. Leave uncertain
-outcomes open.
+before an authorized delivery. If a committed file already covers the claim,
+use `--outcome duplicate` with the file and commit. For an existing issue,
+use `--outcome filed` with its confirmed URL. Leave uncertain outcomes open.
 
 For a skill delivery, cite the named skill's `SKILL.md`. After an
 interruption, retry the same settlement with the original receipt.
 
 Only the main agent may settle verified work in its project. Use
 `kb facts settle ID --outcome incorporated --destination PATH --commit SHA`
-with a repository-relative file and full commit ID. Use duplicate for an
-existing file or filed with a confirmed issue URL and no commit. If curation
-is active, retry later using the same receipt. Subagents only list and read.
+with a repository-relative file and full commit ID. For issues, pass the
+URL as `--destination` and omit `--commit`. If curation is active, retry later
+using the same receipt. Subagents only list and read.
 Leave dismissals and changes of owner to the curator.
 
 ## Search

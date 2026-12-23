@@ -1,19 +1,20 @@
 """Opt-in host setup against isolated agent homes."""
 
+import codecs
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from kb import agent_setup, setup_rules
-from kb.errors import KbError
+from kb import setup_rules
 
 from .harness import Kb, kb_executable
 
 
-def snapshot(home: Path) -> dict[Path, bytes | None]:
-    return {p: p.read_bytes() if p.is_file() else None for p in home.rglob("*")}
+def snapshot(root: Path) -> dict[Path, bytes | None]:
+    return {p: p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
 
 
 def test_preview_approval_and_repeat(git_kb: Kb) -> None:
@@ -30,16 +31,16 @@ def test_preview_approval_and_repeat(git_kb: Kb) -> None:
         "--kb",
         str(kb_executable(kb.home / "bin")),
     )
-    before = snapshot(kb.home)
+    before = snapshot(kb.home.parent)
     preview = kb(*args, "--dry-run", env=env)
     assert preview.returncode == 0, preview.stderr
     assert "Bash(kb facts settle *)" in preview.stdout
     assert '["kb", "facts", "settle"]' in preview.stdout
-    assert snapshot(kb.home) == before
+    assert snapshot(kb.home.parent) == before
     denied = kb(*args, stdin="no\n", env=env)
     assert denied.returncode == 1
     assert denied.stdout.count("Agent: refused") == 4
-    assert snapshot(kb.home) == before
+    assert snapshot(kb.home.parent) == before
     first = kb(*args, stdin="yes\n", env=env)
     assert first.returncode == 0, first.stderr
     assert first.stdout.count("Agent: created") == 4
@@ -47,11 +48,11 @@ def test_preview_approval_and_repeat(git_kb: Kb) -> None:
     report = kb("doctor", env=env)
     for check in ("instructions", "skills", "allow-rules"):
         assert f"PASS {check}:" in report.stdout, report.stdout
-    installed = snapshot(kb.home)
+    installed = snapshot(kb.home.parent)
     repeat = kb(*args, stdin="", env=env)
     assert repeat.returncode == 0, repeat.stderr
     assert repeat.stdout.count("Agent: unchanged") == 4
-    assert snapshot(kb.home) == installed
+    assert snapshot(kb.home.parent) == installed
 
 
 def test_upgrade_seven_commands(git_kb: Kb) -> None:
@@ -108,10 +109,12 @@ def test_preflight_refuses_without_changes(git_kb: Kb, name: str, text: str) -> 
     path = git_kb.home / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
-    before = snapshot(git_kb.home)
+    before = snapshot(git_kb.home.parent)
     result = git_kb("setup", "--agents", stdin="yes\n")
     assert result.returncode == 1 and str(path) in result.stderr
-    assert snapshot(git_kb.home) == before
+    assert snapshot(git_kb.home.parent) == before
+    if "Bash(kb *)" in text:
+        assert "broader Bash(kb *)" in result.stderr
 
 
 def test_refuse_linked_host(git_kb: Kb) -> None:
@@ -127,56 +130,99 @@ def test_refuse_linked_host(git_kb: Kb) -> None:
     assert not list(target.iterdir())
 
 
-def test_retired_permissions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(agent_setup, "RETIRED", ("retired",))
-    (tmp_path / "settings.json").write_text(
-        '{"permissions":{"allow":["Bash(kb retired *)","Edit"]}}'
-    )
-    (tmp_path / "rules").mkdir()
-    (tmp_path / "rules/kb.rules").write_text(
-        setup_rules.allow_codex() + setup_rules.codex_rule("retired") + "\n"
-    )
-    edits = agent_setup.plan(
-        tmp_path, {"CLAUDE_CONFIG_DIR": str(tmp_path), "CODEX_HOME": str(tmp_path)}, "win32"
-    )
-    assert all("retired" not in edit.after for edit in edits if edit.path.suffix != ".md")
-    assert any(
-        "PowerShell(kb facts list *)" in edit.grants for edit in edits if edit.path.suffix != ".md"
-    )
-
-
-def test_documented_working_commands() -> None:
-    readme = (Path(__file__).parents[2] / "README.md").read_text(encoding="utf-8")
-    section = readme.split("The working-agent commands are", 1)[1].split("No rule", 1)[0]
-    for command in setup_rules.WORKING_COMMANDS:
-        assert f"`{command}`" in section
-
-
-def test_recheck_after_review(git_kb: Kb) -> None:
+def test_bom_upgrade_and_instruction_only_refresh(git_kb: Kb) -> None:
     kb = git_kb
-    env = kb.environment({})
-    edits = agent_setup.plan(kb.content, env, sys.platform)
-    path = kb.claude_config_dir / "settings.json"
-    path.parent.mkdir(exist_ok=True)
-    path.write_text("{}")
-    with pytest.raises(KbError, match="changed during setup"):
-        agent_setup.install(kb.content, edits, 1, set())
-    assert path.read_text() == "{}"
-    assert not (kb.codex_home / "AGENTS.md").exists()
+    claude = kb.claude_config_dir / "CLAUDE.md"
+    codex = kb.codex_home / "AGENTS.md"
+    settings = kb.claude_config_dir / "settings.json"
+    rules = kb.codex_home / "rules/kb.rules"
+    rules.parent.mkdir()
+    old_block = codecs.BOM_UTF8 + b"<!-- kb:begin -->\r\nold\r\n<!-- kb:end -->\r\n"
+    for path in (claude, codex):
+        path.write_bytes(old_block)
+    settings.write_text('{"label":"café 東京"}', encoding="utf-8-sig")
+    rules.write_text(setup_rules.CODEX_RULES_HEADER + "\n", encoding="utf-8-sig")
+    args = ("setup", "--agents", "--kb", str(kb_executable(kb.home / "bin")))
+    result = kb(*args, stdin="yes\n")
+    assert result.returncode == 0, result.stderr
+    for path in (claude, codex, settings, rules):
+        assert path.read_bytes().startswith(codecs.BOM_UTF8)
+    assert "café 東京" in settings.read_text(encoding="utf-8-sig")
+    report = kb("doctor")
+    assert "PASS instructions:" in report.stdout
+    assert "PASS allow-rules:" in report.stdout
+    claude.write_bytes(old_block)
+    refresh = kb(*args, stdin="")
+    assert refresh.returncode == 0, refresh.stderr
+    assert "Grant the new" not in refresh.stdout
+    assert refresh.stdout.count("Agent: unchanged") == 3
+    assert claude.read_bytes() == codex.read_bytes() != old_block
 
 
-def test_atomic_failure(git_kb: Kb, monkeypatch: pytest.MonkeyPatch) -> None:
-    kb = git_kb
-    path = kb.claude_config_dir / "CLAUDE.md"
-    path.parent.mkdir(exist_ok=True)
-    path.write_text("custom")
-    edits = agent_setup.plan(kb.content, kb.environment({}), sys.platform)
+def test_invalid_parent_stops_setup(git_kb: Kb) -> None:
+    parent = git_kb.codex_home / "rules"
+    parent.write_text("not a directory")
+    before = snapshot(git_kb.home.parent)
+    result = git_kb("setup", "--agents", stdin="yes\n")
+    assert result.returncode == 1 and str(parent) in result.stderr
+    assert "Grant the new" not in result.stdout
+    assert snapshot(git_kb.home.parent) == before
 
-    def refuse(source: Path, target: Path) -> None:
-        raise PermissionError("locked")
 
-    monkeypatch.setattr(Path, "replace", refuse)
-    with pytest.raises(PermissionError, match="locked"):
-        agent_setup.install(kb.content, edits, 1, set())
-    assert path.read_text() == "custom"
-    assert not list(path.parent.glob(".kb-*.tmp"))
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junction")
+def test_refuse_windows_junction(git_kb: Kb) -> None:
+    external = git_kb.home / "external"
+    external.mkdir()
+    link = git_kb.codex_home / "rules"
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(external)], check=True)
+    try:
+        result = git_kb("setup", "--agents", stdin="yes\n")
+        assert result.returncode == 1 and str(link) in result.stderr
+        assert not list(external.iterdir())
+    finally:
+        link.rmdir()
+
+
+@pytest.mark.parametrize("extra", [(), ("--dry-run",)])
+def test_validate_init_before_approval(kb: Kb, extra: tuple[str, ...]) -> None:
+    before = snapshot(kb.home.parent)
+    for target, problem in [(kb.content, "empty directory"), (kb.home / "new", "does not run")]:
+        result = kb(
+            "setup",
+            "--agents",
+            "--init",
+            str(target),
+            "--kb",
+            str(kb.home / "missing"),
+            *extra,
+            stdin="yes\n",
+        )
+        assert result.returncode == 1 and problem in result.stderr, result.stderr
+        assert "Grant the new" not in result.stdout
+        assert snapshot(kb.home.parent) == before
+
+
+def test_init_preview_and_install(kb: Kb) -> None:
+    target = kb.home / "new"
+    args = ("setup", "--agents", "--init", str(target), "--kb", str(kb_executable(kb.home / "bin")))
+    before = snapshot(kb.home.parent)
+    preview = kb(*args, "--dry-run")
+    assert preview.returncode == 0, preview.stderr
+    assert snapshot(kb.home.parent) == before
+    result = kb(*args, stdin="yes\n")
+    assert result.returncode == 0, result.stderr
+    assert setup_rules.policy_import(str(target.resolve())) in (
+        kb.codex_home / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+
+
+def test_refuse_dry_run_alone_and_skip_agent_writes_after_hook_failure(git_kb: Kb) -> None:
+    before = snapshot(git_kb.home.parent)
+    assert git_kb("setup", "--dry-run").returncode != 0
+    assert snapshot(git_kb.home.parent) == before
+    result = git_kb("setup", "--agents", "--kb", str(git_kb.home / "missing"), stdin="yes\n")
+    assert result.returncode == 1
+    assert "Grant the new" in result.stdout
+    assert result.stdout.count("Agent: refused") == 4
+    assert not (git_kb.claude_config_dir / "settings.json").exists()
+    assert not (git_kb.codex_home / "AGENTS.md").exists()

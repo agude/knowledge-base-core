@@ -391,7 +391,7 @@ def instructions_check(problems: dict[str, str | None]) -> Check:
             "instructions",
             "warn",
             "; ".join(failed),
-            "install the output of kb setup --print instructions in each host's global file",
+            "run kb setup --agents or update managed dotfiles with kb setup --print instructions",
         )
     return Check("instructions", "pass", "each host's global file has the canonical block")
 
@@ -412,7 +412,7 @@ def allow_rules_check(problems: dict[str, Sequence[str]]) -> Check:
             "allow-rules",
             "warn",
             " | ".join(failed),
-            "install the output of kb setup --print allow-claude or allow-codex in each host",
+            "run kb setup --agents or update managed dotfiles with kb setup --print allow-claude or allow-codex",
         )
     message = (
         "each host has every working-agent rule for its available shell tools "

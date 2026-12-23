@@ -296,6 +296,8 @@ def test_the_instructions_and_allow_checks_name_each_host() -> None:
     assert diagnosis.allow_rules_check({"claude": (), "codex": ()}).state == "pass"
     rules = diagnosis.allow_rules_check({"claude": ("missing x",), "codex": ()})
     assert (rules.state, rules.message) == ("warn", "claude: missing x")
+    for check in (bad, rules):
+        assert check.fix and "kb setup --agents" in check.fix and "kb setup --print" in check.fix
 
 
 def test_the_skills_check_passes_or_names_the_setup_fix() -> None:

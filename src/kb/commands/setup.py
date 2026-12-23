@@ -137,10 +137,13 @@ def _configure(parsed: args.Parsed, environ: Mapping[str, str]) -> int:
         if preview_root is None:
             raise KbError(failures[0])
         try:
+            if init_argument is not None:
+                _check_empty(preview_root)
+                _kb_path(kb_argument)
             edits = agent_setup.plan(preview_root, environ, sys.platform)
             if "--dry-run" in parsed.switches:
-                print(
-                    f"Dry run: previewed agent files only. Skipped normal setup for {preview_root}."
+                sys.stdout.write(
+                    f"Dry run: previewed agent files only. Skipped normal setup for {preview_root}.\n"
                 )
                 return 0
             agent_setup.approve(edits)
@@ -175,8 +178,10 @@ def _configure(parsed: args.Parsed, environ: Mapping[str, str]) -> int:
     if root is not None and not failures and any(e.before != e.after for e in edits):
         try:
             agent_setup.install(root, edits, _wait(environ), installed)
-        except lock.LockBusy:
-            failures.append("setup: content repository is busy")
+        except lock.LockBusy as busy:
+            failures.append(
+                f"setup: content repository is busy (waited {busy.waited}s for the lock)"
+            )
         except (OSError, UnicodeError, KbError) as error:
             failures.append(_labelled(str(error)))
     if edits:

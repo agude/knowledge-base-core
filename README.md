@@ -1102,10 +1102,11 @@ the script again replaces the task. Remove it with
 
 `kb setup` configures one machine. It sets the config file's `content` key,
 installs the content repository's pre-commit hook, and can create a content
-repository. It prints one line per resource: `Config:`, `Hook:`, and `Skill:`
-(and `Init:` with `--init`; `Capture:` with `--enable-capture`). It exits 1 when
-it refuses a resource. With `--agents`, setup checks all four agent files
-and requests permission before making any changes.
+repository. It reports each resource with `Config:`, `Hook:`, or `Skill:`.
+Optional steps add `Init:` for `--init`, `Capture:` for `--enable-capture`,
+and `Agent:` for `--agents`. Setup exits 1 when it refuses a resource.
+With `--agents`, setup checks the four agent files before writing and
+requests confirmation only when granting new permissions.
 
 ```text
 kb setup [--content PATH] [--kb PATH] [--enable-capture] [--agents [--dry-run]]
@@ -1162,9 +1163,13 @@ with `kb setup --agents --dry-run`. This previews only the four host files
 and skips all writes, including normal setup. On first install, include
 `--content PATH` in both commands.
 
-Run `kb setup --agents` to review the new permissions and approve them
-before setup starts. A decline or missing answer cancels setup. After
-normal setup succeeds, the command updates the marked instruction blocks
+The preview marks new permissions with `+` and retired ones with `-`.
+With `--init PATH`, it also checks the target and the hook executable.
+Run `kb setup --agents` to apply the plan. If prompted, declining or
+leaving the answer blank cancels setup. Instruction updates and removal
+of retired permissions alone need no confirmation.
+
+After normal setup succeeds, the command updates the marked instruction blocks
 in Claude's `CLAUDE.md` and Codex's `AGENTS.md`, merges Claude's
 `settings.json` allow list and refreshes Codex's managed `rules/kb.rules`.
 The host directories follow `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
@@ -1266,7 +1271,8 @@ not make an untrusted pickle safe to load.
 
 Use a regular PowerShell window. The Claude desktop app can redirect writes
 under `AppData` to private storage, leaving other programs unable to find
-uv's Python, installed tools, or the `kb` configuration.
+uv's Python, installed tools, or the `kb` configuration. Agents in the app
+can still read files you install from regular PowerShell.
 
 If you have Git for Windows and uv, skip to [Install or upgrade](#install-or-upgrade).
 Otherwise, install the missing tools and open a new PowerShell window.
@@ -1321,9 +1327,11 @@ kb --version
 kb doctor
 ```
 
-If `kb doctor` flags the host instructions or allow rules, update those
-files separately. See [Setup and diagnosis](#setup-and-diagnosis) for the
-`kb setup --print` commands that show the expected text.
+If `kb doctor` flags instructions or allow rules and you omitted `--agents`,
+run `kb setup --agents` on hosts without dotfiles automation. If setup
+refused a file, correct the reported problem before retrying. For hosts
+managed by dotfiles, use [`kb setup --print`](#kb-setup---print) to update
+the source files instead.
 
 If a write fails with `ModuleNotFoundError` even though the hook check
 passed, reinstall the same tag and run `kb setup` again. The hook check

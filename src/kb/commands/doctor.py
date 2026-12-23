@@ -439,7 +439,7 @@ def _json_object(path: Path) -> dict[str, object]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise KbError(f"cannot read {path}: {error}") from error
     return data if isinstance(data, dict) else {}
@@ -450,7 +450,7 @@ def _read_text(path: Path) -> str | None:
     if not path.is_file():
         return None
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
         return None
 
