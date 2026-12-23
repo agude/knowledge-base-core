@@ -17,7 +17,9 @@ claims with `kb facts read ID`. Check the current project first. Never
 copy personal details, archive quotations or private locators into a repo
 or issue. Use synthetic examples. A handoff grants no permission to change
 another project or file an issue. Check the latest remote and tracker
-before an authorized delivery. Leave uncertain outcomes open.
+before an authorized delivery. If the destination already covers the claim,
+settle it with the existing receipt and skip redundant work. Leave uncertain
+outcomes open.
 
 For a skill delivery, cite the named skill's `SKILL.md`. After an
 interruption, retry the same settlement with the original receipt.
@@ -69,9 +71,11 @@ decision. Load only the sections needed for the task.
 
 ## Record a durable fact
 
-Keep one-off queries and routine Git state in the archive. Project rules
-and implementation requirements belong with their owners. Record personal
-context and cross-system decisions separately.
+Keep one-off queries, their answers and routine Git state in the archive.
+A lasting answer alone does not justify an observation. Look for recurring
+use, a personal decision or responsibility, or a request to remember it.
+Project rules and implementation requirements belong with their owners.
+Record personal context and cross-system decisions separately.
 
 Record a fact when the user corrects you or you learn something non-obvious
 that a future session needs. First check whether the knowledge base already

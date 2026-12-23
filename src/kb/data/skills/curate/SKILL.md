@@ -78,6 +78,11 @@ lookups, debugging steps and routine Git status in the archive. Preserve a
 dependency if it affects a decision, such as avoiding data loss during a
 migration. Never discard evidence because of a curation judgment.
 
+Before adding a claim to the wiki, identify a future personal decision,
+recurring use, responsibility or explicit request to remember it. A true,
+lasting answer to a one-off lookup stays searchable in the archive. An
+agent recording the answer separately adds no evidence of personal need.
+
 Keep personal context, equipment, domain judgments and relationships
 between systems in the wiki. Route conventions, bugs, tests and engineering
 decisions to the owning repository, reusable procedures to shared skills
@@ -118,7 +123,9 @@ Edit wiki destinations first. Pass the complete draft to
 ```
 
 Use numbered sections or #top. Leave every non-wiki delivery open by
-omitting the outcome. Use `observed`, `decision`, `user-decision`, `user-report`,
+omitting the outcome. Route it even when the owner may already have it.
+The receiving agent checks the destination and settles the delivery.
+Use `observed`, `decision`, `user-decision`, `user-report`,
 `inference` or `requirement` for the basis. To correct a published claim,
 set `supersedes` to its bare ID. Finish closes the old delivery. For an
 incorrect open claim with no successor, the curator runs
