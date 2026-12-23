@@ -1104,11 +1104,12 @@ the script again replaces the task. Remove it with
 installs the content repository's pre-commit hook, and can create a content
 repository. It prints one line per resource: `Config:`, `Hook:`, and `Skill:`
 (and `Init:` with `--init`; `Capture:` with `--enable-capture`). It exits 1 when
-it refused any resource, and a refusal does not stop the other resources.
+it refuses a resource. With `--agents`, setup checks all four agent files
+and requests permission before making any changes.
 
 ```text
-kb setup [--content PATH] [--kb PATH] [--enable-capture]
-kb setup --init PATH [--origin URL] [--kb PATH]
+kb setup [--content PATH] [--kb PATH] [--enable-capture] [--agents [--dry-run]]
+kb setup --init PATH [--origin URL] [--kb PATH] [--agents [--dry-run]]
 kb setup --print {instructions|allow-claude|allow-codex}
 ```
 
@@ -1151,8 +1152,26 @@ kb setup --print {instructions|allow-claude|allow-codex}
   make the first push, because it fetches `origin/main` first.
 - `--enable-capture` writes top-level `harvest_since` at the current UTC second
   when the setting is unset; an existing cutoff stays unchanged. It does not
-  run `kb sync` or enable the timer. Setup never enables the timer or edits host
-  settings or instruction files.
+  run `kb sync` or enable the timer. Setup never enables the timer.
+  Only `--agents` edits host settings or instruction files.
+
+### `kb setup --agents`
+
+On machines without dotfiles automation, preview the agent file changes
+with `kb setup --agents --dry-run`. This previews only the four host files
+and skips all writes, including normal setup. On first install, include
+`--content PATH` in both commands.
+
+Run `kb setup --agents` to review the new permissions and approve them
+before setup starts. A decline or missing answer cancels setup. After
+normal setup succeeds, the command updates the marked instruction blocks
+in Claude's `CLAUDE.md` and Codex's `AGENTS.md`, merges Claude's
+`settings.json` allow list and refreshes Codex's managed `rules/kb.rules`.
+The host directories follow `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+It preserves unrelated settings and refuses ambiguous blocks, linked
+paths and unrecognized Codex rules in the managed file. Each replacement
+is atomic. Rerun after an interruption to finish any remaining updates.
+Use plain `kb setup` when dotfiles manage these files.
 
 ### `kb setup --print`
 
@@ -1173,17 +1192,18 @@ dotfiles install this text.
   `$CODEX_HOME/rules/`. Codex 0.165.0 skips a symlinked rules file.
 
 The working-agent commands are `recall`, `read`, `map`, `questions`,
-`evidence`, `observe`, and `gap`. No rule approves another `kb` command or a
+`evidence`, `observe`, `gap`, `facts list`, `facts search`, `facts read`, and
+`facts settle`. No rule approves another `kb` command or a
 bare `kb`. Codex matches a rule against a command's argument list, so an agent
 must call `kb` by name. The Codex matcher does not unwrap a shell wrapper such
 as `bash -c`.
 
-The dotfiles install the instruction block in each host's global file:
+Both dotfiles and `--agents` use each host's global instruction file.
 `CLAUDE.md` under `CLAUDE_CONFIG_DIR` (default `~/.claude`), and `AGENTS.md`
 under `CODEX_HOME` (default `~/.codex`). They install the Claude rules in the
 `permissions.allow` list of `settings.json` in the same directory, and the
 Codex rules as a copied regular file, `rules/kb.rules`, under `CODEX_HOME`.
-They install the timer
+The dotfiles also install the timer
 units in `~/.config/systemd/user/`, as the install section below describes.
 
 ### `kb doctor`
@@ -1275,21 +1295,23 @@ C++ Build Tools. `--no-cache` gives uv a fresh cache for this install.
 The setting lasts for this PowerShell session.
 
 If PowerShell cannot find `kb`, run `uv tool update-shell` and open a new
-window. Then choose the setup command for this machine.
+window. Choose the setup command for this machine. These commands assume
+setup manages the agent files. Omit `--agents` when dotfiles manage them.
+Add `--dry-run` to preview agent changes before granting new permissions.
 
 - **First install.** Point `kb` at your existing local content repository.
   Adjust the path if you keep it elsewhere. To create a new repository,
   see [`kb setup`](#kb-setup).
 
   ```powershell
-  kb setup --content "$HOME\Knowledge"
+  kb setup --agents --content "$HOME\Knowledge"
   ```
 
 - **Upgrade or repair.** Keep the configured content path and refresh the
   Git hook and agent skills.
 
   ```powershell
-  kb setup
+  kb setup --agents
   ```
 
 Check that the version matches the tag and review the diagnostics.

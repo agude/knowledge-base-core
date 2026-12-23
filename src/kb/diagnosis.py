@@ -445,7 +445,7 @@ def claude_allow_problems(rules: Sequence[str] | None, platform: str) -> tuple[s
     """Missing working-agent rules and broader kb rules for this platform's Claude tools."""
     if rules is None:
         return ("no permissions.allow list",)
-    normalized = {_claude_form(rule) for rule in rules}
+    normalized = {claude_form(rule) for rule in rules}
     expected = frozenset(setup_rules.claude_rules(platform))
     shell_prefixes = tuple(f"{tool}(kb" for tool in setup_rules.claude_shell_tools(platform))
     problems = [f"missing {rule}" for rule in sorted(expected - normalized)]
@@ -486,7 +486,7 @@ def codex_allow_problems(text: str | None, linked: Sequence[str] = ()) -> tuple[
     return tuple(problems)
 
 
-def _claude_form(rule: str) -> str:
+def claude_form(rule: str) -> str:
     """The space form of a Claude Code Bash rule. The colon form is equivalent at the end."""
     return rule[:-3] + " *)" if rule.endswith(":*)") else rule
 

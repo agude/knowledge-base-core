@@ -115,11 +115,13 @@ def claude_rules(platform: str) -> tuple[str, ...]:
 def allow_codex() -> str:
     """The Codex rules file that allows the working-agent commands."""
     lines = [CODEX_RULES_HEADER]
-    lines.extend(
-        f'prefix_rule(pattern = {json.dumps(["kb", *command.split()])}, decision = "allow")'
-        for command in WORKING_COMMANDS
-    )
+    lines.extend(codex_rule(command) for command in WORKING_COMMANDS)
     return "\n".join(lines) + "\n"
+
+
+def codex_rule(command: str) -> str:
+    """Render one managed prefix rule."""
+    return f'prefix_rule(pattern = {json.dumps(["kb", *command.split()])}, decision = "allow")'
 
 
 def check_hook_path(kb_path: str) -> None:

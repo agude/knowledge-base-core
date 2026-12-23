@@ -3,7 +3,7 @@
 Setup writes the config file's content key, installs the pre-commit hook, and can enable
 transcript capture. It copies the managed agent skills into both host skill directories. It
 reports each resource as created, installed, updated, unchanged, or refused, and exits 1 when
-any was refused. A refusal does not stop the other resources.
+any was refused. With --agents, review host edits before starting normal setup.
 `kb setup --print` writes the host text that the dotfiles install. `--enable-capture` sets the
 transcript cutoff after the other setup work; it does not edit host settings or instructions.
 """
@@ -16,7 +16,18 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC
 from pathlib import Path
 
-from kb import __version__, args, config, dates, git, lock, scratch, setup_rules, skills
+from kb import (
+    __version__,
+    agent_setup,
+    args,
+    config,
+    dates,
+    git,
+    lock,
+    scratch,
+    setup_rules,
+    skills,
+)
 from kb.args import Spec
 from kb.errors import KbError
 from kb.platform import config_file
@@ -40,16 +51,17 @@ INITIAL_COMMIT = "Initialize knowledge base content"
 SPEC = Spec(
     usage=(
         "setup [--content PATH | --init PATH [--origin URL]] [--kb PATH] "
-        "[--enable-capture]\n"
+        "[--enable-capture] [--agents [--dry-run]]\n"
         "       setup --print {instructions|allow-claude|allow-codex}"
     ),
     summary=(
         "Set the content path, install the pre-commit hook and agent skills, "
-        "create a content repository with --init, enable transcript capture, or print the host "
+        "configure host instructions and rules with --agents, create a repository with --init, "
+        "enable transcript capture, or print the host "
         "text that the dotfiles install."
     ),
     valued=frozenset({"--content", "--init", "--origin", "--kb", "--print"}),
-    switches=frozenset({"--enable-capture"}),
+    switches=frozenset({"--enable-capture", "--agents", "--dry-run"}),
 )
 
 
@@ -69,6 +81,8 @@ def run(words: Sequence[str]) -> int:
     if "--init" in parsed.values and "--content" in parsed.values:
         raise SPEC.usage_error()
     if "--origin" in parsed.values and "--init" not in parsed.values:
+        raise SPEC.usage_error()
+    if "--dry-run" in parsed.switches and "--agents" not in parsed.switches:
         raise SPEC.usage_error()
     return _configure(parsed, os.environ)
 
@@ -112,6 +126,27 @@ def _configure(parsed: args.Parsed, environ: Mapping[str, str]) -> int:
     init_argument = parsed.values.get("--init")
     init_state: str | None = None
     init_target: Path | None = None
+    installed: set[Path] = set()
+    edits: list[agent_setup.Edit] = []
+    if "--agents" in parsed.switches:
+        preview_root = (
+            Path(init_argument).expanduser().absolute()
+            if init_argument is not None
+            else _resolve_root(parsed.values.get("--content"), environ, configuration, failures)
+        )
+        if preview_root is None:
+            raise KbError(failures[0])
+        try:
+            edits = agent_setup.plan(preview_root, environ, sys.platform)
+            if "--dry-run" in parsed.switches:
+                print(
+                    f"Dry run: previewed agent files only. Skipped normal setup for {preview_root}."
+                )
+                return 0
+            agent_setup.approve(edits)
+        except (OSError, UnicodeError, KbError) as error:
+            agent_setup.report(environ, edits, installed)
+            raise KbError(_labelled(str(error))) from None
     if init_argument is not None:
         init_target = Path(init_argument).expanduser().absolute()
         init_state, hook_state, hook, root = _initialize(
@@ -137,6 +172,15 @@ def _configure(parsed: args.Parsed, environ: Mapping[str, str]) -> int:
     if "--enable-capture" in parsed.switches:
         capture_state, cutoff = _enable_capture(configuration, environ, failures)
         sys.stdout.write(f"Capture: {capture_state} {cutoff}\n")
+    if root is not None and not failures and any(e.before != e.after for e in edits):
+        try:
+            agent_setup.install(root, edits, _wait(environ), installed)
+        except lock.LockBusy:
+            failures.append("setup: content repository is busy")
+        except (OSError, UnicodeError, KbError) as error:
+            failures.append(_labelled(str(error)))
+    if edits:
+        agent_setup.report(environ, edits, installed)
     for failure in failures:
         sys.stderr.write(f"{failure}\n")
     return 1 if failures else 0
