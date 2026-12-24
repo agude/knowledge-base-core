@@ -220,16 +220,27 @@ def test_init_preview_and_install(kb: Kb) -> None:
     ).read_text(encoding="utf-8")
 
 
-def test_refuse_dry_run_alone_and_skip_agent_writes_after_hook_failure(git_kb: Kb) -> None:
+def test_refuse_dry_run_alone(git_kb: Kb) -> None:
     before = snapshot(git_kb.home.parent)
     assert git_kb("setup", "--dry-run").returncode != 0
     assert snapshot(git_kb.home.parent) == before
-    result = git_kb("setup", "--agents", "--kb", str(git_kb.home / "missing"), stdin="yes\n")
-    assert result.returncode == 1
-    assert "Grant the new" in result.stdout
+
+
+@pytest.mark.parametrize("extra", [(), ("--dry-run",)])
+@pytest.mark.parametrize("problem", ["does not run", "did not install it"])
+def test_hook_refusal_precedes_approval(git_kb: Kb, extra: tuple[str, ...], problem: str) -> None:
+    executable = git_kb.home / "missing"
+    if problem == "did not install it":
+        executable = kb_executable(git_kb.home / "bin")
+        hook = git_kb.content / ".git/hooks/pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b"#!/bin/sh\nexit 0\n")
+    before = snapshot(git_kb.home.parent)
+    result = git_kb("setup", "--agents", "--kb", str(executable), *extra, stdin="yes\n")
+    assert result.returncode == 1 and problem in result.stderr, result.stderr
+    assert "Grant the new" not in result.stdout
     assert result.stdout.count("Agent: refused") == 4
-    assert not (git_kb.claude_config_dir / "settings.json").exists()
-    assert not (git_kb.codex_home / "AGENTS.md").exists()
+    assert snapshot(git_kb.home.parent) == before
 
 
 def test_doctor_flags_and_setup_repairs_bom_on_current_codex_rules(git_kb: Kb) -> None:

@@ -1164,7 +1164,9 @@ and skips all writes, including normal setup. On first install, include
 `--content PATH` in both commands.
 
 The preview marks new permissions with `+` and retired ones with `-`.
-With `--init PATH`, it also checks the target and the hook executable.
+Setup checks the hook executable and ownership of an existing hook before
+requesting approval. With `--init PATH`, it checks that the target is empty
+or absent.
 Run `kb setup --agents` to apply the plan. If prompted, declining or
 leaving the answer blank cancels setup. Instruction updates and removal
 of retired permissions alone need no confirmation.
@@ -1176,6 +1178,10 @@ The host directories follow `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
 It preserves unrelated settings and refuses ambiguous blocks, linked
 paths and unrecognized Codex rules in the managed file. Each replacement
 is atomic. Rerun after an interruption to finish any remaining updates.
+Save host files as UTF-8. Setup preserves CRLF line endings and a leading
+UTF-8 byte order mark in Markdown and Claude settings. It removes the mark
+from `kb.rules` because Codex rejects it.
+
 Use plain `kb setup` when dotfiles manage these files.
 
 ### `kb setup --print`

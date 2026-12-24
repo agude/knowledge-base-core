@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kb import setup_rules
+from kb import agent_setup, lock, setup_rules
 from kb.commands import setup
 from kb.errors import KbError
 
@@ -190,3 +190,23 @@ def test_the_lock_wait_comes_from_kb_lock_wait() -> None:
 def test_refusals_carry_the_setup_label_once() -> None:
     assert setup._labelled("cannot read") == "setup: cannot read"
     assert setup._labelled("setup: already labelled") == "setup: already labelled"
+
+
+def test_agent_lock_failure_reports_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def busy(*args: object) -> None:
+        raise lock.LockBusy(7)
+
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+    monkeypatch.setenv("KB_LOCK_WAIT", "7")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr(setup, "_kb_path", lambda path: "kb")
+    monkeypatch.setattr(setup, "_hook_file", lambda root: root / "hook")
+    monkeypatch.setattr(setup, "_install", lambda *args: ("unchanged", None))
+    monkeypatch.setattr(setup, "_install_skills", lambda *args: [])
+    monkeypatch.setattr(agent_setup, "approve", lambda edits: None)
+    monkeypatch.setattr(agent_setup, "install", busy)
+    assert setup.run(["--agents"]) == 1
+    assert "waited 7s for the lock" in capsys.readouterr().err

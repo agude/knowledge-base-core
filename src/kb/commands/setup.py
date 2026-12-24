@@ -139,7 +139,13 @@ def _configure(parsed: args.Parsed, environ: Mapping[str, str]) -> int:
         try:
             if init_argument is not None:
                 _check_empty(preview_root)
-                _kb_path(kb_argument)
+            executable = _kb_path(kb_argument)
+            if init_argument is None:
+                preview_hook = _hook_file(preview_root)
+                script = setup_rules.hook_script(executable)
+                _check_hook(
+                    setup_rules.hook_action(existing_hook(preview_hook), script), preview_hook
+                )
             edits = agent_setup.plan(preview_root, environ, sys.platform)
             if "--dry-run" in parsed.switches:
                 sys.stdout.write(
@@ -476,15 +482,20 @@ def existing_hook(hook: Path) -> setup_rules.ExistingHook:
     return setup_rules.ExistingHook("absent")
 
 
-def _apply(action: setup_rules.HookAction, hook: Path, script: str, git: Path) -> str:
-    """Carry out a hook action and return its state. Refusals raise KbError."""
-    if action is setup_rules.HookAction.UNCHANGED:
-        return "unchanged"
+def _check_hook(action: setup_rules.HookAction, hook: Path) -> None:
+    """Check ownership both at preview and under the installation lock."""
     if action is setup_rules.HookAction.REFUSE_FOREIGN:
         raise KbError(
             f"{hook} exists and kb did not install it; it is unchanged. "
             "Move it aside, then run setup again."
         )
+
+
+def _apply(action: setup_rules.HookAction, hook: Path, script: str, git: Path) -> str:
+    """Carry out a hook action and return its state. Refusals raise KbError."""
+    if action is setup_rules.HookAction.UNCHANGED:
+        return "unchanged"
+    _check_hook(action, hook)
     _write_hook(hook, script, git)
     return "installed" if action is setup_rules.HookAction.INSTALL else "updated"
 
