@@ -1392,7 +1392,18 @@ just sync           # Install the locked development environment.
 just hooks-install  # Install the pre-commit hook, which runs `just lint`.
 just check          # Run lint, type-check, and test.
 just eval           # Score retrieval against the question sets under tests/fixtures.
+just eval-live      # Score private retrieval sets against the configured content repository.
 ```
+
+`just eval-live` discovers `benchmarks/retrieval/*/questions.json` under the
+same content root as `kb recall`. Each file uses the fixture question format.
+Keep supporting files beside it. Only `questions.json` is scored.
+Discovery selects sets declaring the requested mode (default `curated`).
+Use `just eval-live --mode combined` for combined sets. Naming a directory
+with `just eval-live SET` allows any mode, as with an explicit file.
+For a historical comparison, run `just eval QUESTIONS CONTENT` with a
+question file and a separate checkout of the desired content revision.
+Keep private benchmark data and reports in the private repository.
 
 Run `just` to list every recipe.
 

@@ -28,13 +28,14 @@ met, and 0 otherwise.
 """
 
 import json
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from kb import corpus, evidence
+from kb import context, corpus, evidence
 from kb.commands import recall
 from kb.context import Context
 from kb.errors import KbError
@@ -48,7 +49,7 @@ SESSIONS = "sessions"
 COMBINED = "combined"
 MODES = (CURATED, SESSIONS, COMBINED)
 DEFAULT_MODES = (CURATED,)
-USAGE = "Usage: python -m kb.evaluate [--mode curated|sessions|combined] [QUESTIONS [CONTENT]]"
+USAGE = "Usage: python -m kb.evaluate [--mode curated|sessions|combined] [--live [SET] | QUESTIONS [CONTENT]]"
 
 
 @dataclass(frozen=True)
@@ -349,6 +350,21 @@ def _options(words: Sequence[str]) -> tuple[str, list[str]]:
 
 def _sets(words: Sequence[str], mode: str) -> list[tuple[Path, Path]]:
     """Pairs of (question set, content root). Without arguments, every fixture set for the mode."""
+    if words and words[0] == "--live":
+        if len(words) > 2:
+            raise KbError(USAGE)
+        root = context.load(os.environ, sys.platform, Path.home()).root
+        directory = root / "benchmarks" / "retrieval"
+        found = sorted(directory.glob("*/questions.json"))
+        if len(words) == 2:
+            for path in found:
+                if path.parent.name == words[1]:
+                    return [(path, root)]
+            raise KbError(f"no benchmark set {words[1]!r} under {directory}")
+        selected = [path for path in found if mode in load_set(path)[1]]
+        if not selected:
+            raise KbError(f"no question sets for mode {mode} under {directory}")
+        return [(path, root) for path in selected]
     if len(words) > 2:
         raise KbError(USAGE)
     if words:

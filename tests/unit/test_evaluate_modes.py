@@ -282,3 +282,37 @@ def test_report_row_uses_the_acceptance_criterion_for_current_state() -> None:
     assert evaluate.unmet([superseded_first]) == ["c"]
     assert evaluate.verdict([superseded_first]) == "acceptance: not met (c)"
     assert evaluate.verdict([current_first]) == "acceptance: met"
+
+
+def test_live_sets_use_content_root_and_ignore_support_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+    article = tmp_path / "knowledge" / "alpha.md"
+    article.parent.mkdir()
+    article.write_text("# Alpha\n\nAlpha.\n", encoding="utf-8")
+    sets = tmp_path / "benchmarks/retrieval"
+    one = write_set(sets / "one/questions.json", [raw_case(expected=["knowledge/alpha.md#top"])])
+    one.with_name("answers.json").write_text("support", encoding="utf-8")
+    two = write_set(sets / "two/questions.json", [raw_case()], modes=["combined"])
+    assert evaluate.main(["--live"]) == 0
+    output = capsys.readouterr().out
+    assert one.as_posix() in output and two.as_posix() not in output
+    assert evaluate.main(["--live", "--mode", "combined"]) == 1
+    output = capsys.readouterr().out
+    assert two.as_posix() in output and one.as_posix() not in output
+    assert evaluate.main(["--live", "two"]) == 1
+    assert two.as_posix() in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args", [[], ["missing"], ["../outside"], ["one", "two"]])
+def test_live_refuses_missing_or_invalid_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: list[str],
+) -> None:
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+    write_set(tmp_path / "benchmarks/outside/questions.json", [raw_case()])
+    assert evaluate.main(["--live", *args]) == 1
+    assert capsys.readouterr().err
