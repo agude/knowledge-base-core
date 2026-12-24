@@ -1,7 +1,9 @@
 """File validation, permission plans and atomic agent updates."""
 
+import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -131,3 +133,25 @@ def test_partial_failure_reports_only_installed_paths(
     assert f"Agent: created {edits[0].path}" in report
     assert report.count("Agent: refused") == 3
     assert installed == {edits[0].path}
+
+
+def test_junction_without_path_is_junction(
+    tmp_path: Path, host: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(host["CODEX_HOME"])
+    root.mkdir()
+    rules = root / "rules"
+    rules.mkdir()
+    lstat = Path.lstat
+
+    def fake_lstat(path: Path) -> object:
+        if path == rules:
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    with pytest.raises(KbError, match="refusing linked agent path"):
+        agent_setup.plan(tmp_path, host, "win32")
