@@ -83,7 +83,7 @@ def test_codex_rules_concatenate_regular_files_and_name_linked_ones(tmp_path: Pa
     assert doctor._codex_rules(tmp_path / "empty") == (None, ())
     rules = tmp_path / "rules"
     rules.mkdir()
-    (rules / "a.rules").write_text('prefix_rule(pattern = ["kb"])\n', encoding="utf-8")
+    (rules / "a.rules").write_bytes(b'prefix_rule(pattern = ["kb"])\r\n')
     assert doctor._codex_rules(rules) == ('prefix_rule(pattern = ["kb"])\n', ())
     (rules / "b.rules").symlink_to(rules / "a.rules")
     assert doctor._codex_rules(rules) == ('prefix_rule(pattern = ["kb"])\n', ("b.rules",))

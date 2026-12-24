@@ -453,7 +453,7 @@ def _read_text(path: Path) -> str | None:
     text = setup_rules.read_agent_text(path)
     if path.suffix == ".rules" and text.startswith(corpus.BOM):
         raise KbError(f"Codex rejects the UTF-8 BOM in {path}. Save it as UTF-8 without a BOM.")
-    return corpus.strip_bom(text)
+    return corpus.strip_bom(text).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _stdout(command: Sequence[str]) -> str:
