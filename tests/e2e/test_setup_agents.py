@@ -140,14 +140,18 @@ def test_bom_upgrade_and_instruction_only_refresh(git_kb: Kb) -> None:
     old_block = codecs.BOM_UTF8 + b"<!-- kb:begin -->\r\nold\r\n<!-- kb:end -->\r\n"
     for path in (claude, codex):
         path.write_bytes(old_block)
-    settings.write_text('{"label":"café 東京"}', encoding="utf-8-sig")
-    rules.write_text(setup_rules.CODEX_RULES_HEADER + "\n", encoding="utf-8-sig")
+    settings.write_bytes(codecs.BOM_UTF8 + '{"label":"café 東京"}\r\n'.encode())
+    rules.write_bytes(codecs.BOM_UTF8 + (setup_rules.CODEX_RULES_HEADER + "\r\n").encode())
     args = ("setup", "--agents", "--kb", str(kb_executable(kb.home / "bin")))
     result = kb(*args, stdin="yes\n")
     assert result.returncode == 0, result.stderr
-    for path in (claude, codex, settings, rules):
+    for path in (claude, codex, settings):
         assert path.read_bytes().startswith(codecs.BOM_UTF8)
     assert "café 東京" in settings.read_text(encoding="utf-8-sig")
+    assert rules.read_bytes() == setup_rules.allow_codex().replace("\n", "\r\n").encode()
+    for path in (settings, rules):
+        assert b"\r\n" in path.read_bytes()
+        assert b"\n" not in path.read_bytes().replace(b"\r\n", b"")
     report = kb("doctor")
     assert "PASS instructions:" in report.stdout
     assert "PASS allow-rules:" in report.stdout
@@ -226,3 +230,46 @@ def test_refuse_dry_run_alone_and_skip_agent_writes_after_hook_failure(git_kb: K
     assert result.stdout.count("Agent: refused") == 4
     assert not (git_kb.claude_config_dir / "settings.json").exists()
     assert not (git_kb.codex_home / "AGENTS.md").exists()
+
+
+def test_doctor_flags_and_setup_repairs_bom_on_current_codex_rules(git_kb: Kb) -> None:
+    rules = git_kb.codex_home / "rules/kb.rules"
+    rules.parent.mkdir()
+    expected = setup_rules.allow_codex().encode()
+    rules.write_bytes(codecs.BOM_UTF8 + expected)
+    report = git_kb("doctor")
+    assert "WARN allow-rules:" in report.stdout
+    assert f"BOM in {rules}" in report.stdout
+    result = git_kb(
+        "setup", "--agents", "--kb", str(kb_executable(git_kb.home / "bin")), stdin="yes\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert rules.read_bytes() == expected
+
+
+def test_escaped_surrogate_survives_complete_install(git_kb: Kb) -> None:
+    path = git_kb.claude_config_dir / "settings.json"
+    path.write_bytes(b'{"label":"\\ud83d"}')
+    result = git_kb(
+        "setup", "--agents", "--kb", str(kb_executable(git_kb.home / "bin")), stdin="yes\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(path.read_bytes())["label"] == "\ud83d"
+    assert (git_kb.codex_home / "rules/kb.rules").read_bytes() == setup_rules.allow_codex().encode()
+
+
+@pytest.mark.parametrize(
+    "name", [".claude/CLAUDE.md", ".claude/settings.json", ".codex/rules/kb.rules"]
+)
+def test_utf16_names_file_and_remedy(git_kb: Kb, name: str) -> None:
+    path = git_kb.home / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("{}".encode("utf-16"))
+    args = ("setup", "--agents", "--kb", str(kb_executable(git_kb.home / "bin")))
+    before = snapshot(git_kb.home.parent)
+    result = git_kb(*args, stdin="yes\n")
+    assert result.returncode == 1
+    assert snapshot(git_kb.home.parent) == before
+    for message in (result.stderr, git_kb("doctor").stdout):
+        assert f"{path} contains UTF-16" in message
+        assert "Save it as UTF-8" in message

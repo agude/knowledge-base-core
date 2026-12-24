@@ -65,6 +65,17 @@ class ExistingHook:
     data: bytes = b""
 
 
+def read_agent_text(path: Path) -> str:
+    """Read host text without changing its line endings or UTF-8 marker."""
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as error:
+        encoding = (
+            "UTF-16" if error.object.startswith((b"\xff\xfe", b"\xfe\xff")) else "invalid UTF-8"
+        )
+        raise KbError(f"{path} contains {encoding}. Save it as UTF-8 and retry.") from None
+
+
 def instruction_block(content_root: str) -> str:
     """The canonical block, with its content policy line rendered from content_root."""
     return _instruction_template().replace(POLICY_PLACEHOLDER, policy_import(content_root))

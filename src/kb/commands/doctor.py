@@ -21,6 +21,7 @@ from kb import (
     __version__,
     args,
     config,
+    corpus,
     dates,
     diagnosis,
     git,
@@ -439,20 +440,20 @@ def _json_object(path: Path) -> dict[str, object]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(corpus.strip_bom(setup_rules.read_agent_text(path)))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise KbError(f"cannot read {path}: {error}") from error
     return data if isinstance(data, dict) else {}
 
 
 def _read_text(path: Path) -> str | None:
-    """A file's text, or None when it is absent or cannot be read as UTF-8."""
+    """Read host files using the same encoding constraints as the host."""
     if not path.is_file():
         return None
-    try:
-        return path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError):
-        return None
+    text = setup_rules.read_agent_text(path)
+    if path.suffix == ".rules" and text.startswith(corpus.BOM):
+        raise KbError(f"Codex rejects the UTF-8 BOM in {path}. Save it as UTF-8 without a BOM.")
+    return corpus.strip_bom(text)
 
 
 def _stdout(command: Sequence[str]) -> str:

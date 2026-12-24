@@ -50,12 +50,13 @@ def test_json_objects_are_read_or_defaulted_and_bad_json_is_reported(tmp_path: P
         doctor._json_object(broken)
 
 
-def test_read_text_is_none_for_absent_or_undecodable_files(tmp_path: Path) -> None:
+def test_read_text_distinguishes_absent_and_undecodable_files(tmp_path: Path) -> None:
     binary = tmp_path / "binary"
     binary.write_bytes(b"\xff\xfe")
 
     assert doctor._read_text(tmp_path / "absent") is None
-    assert doctor._read_text(binary) is None
+    with pytest.raises(KbError, match="binary contains UTF-16"):
+        doctor._read_text(binary)
 
 
 def test_the_claude_retention_is_the_setting_or_the_default(tmp_path: Path) -> None:
