@@ -412,13 +412,13 @@ def session_rows(
 def _session_lines(rows: Sequence[evidence.Item]) -> list[str]:
     """The From sessions heading and rows. Each row is locator | date | excerpt.
 
-    An excerpt is at most search.EXCERPT_WIDTH characters.
+    An optional reply follows the matched excerpt on the same row.
     """
     width = max(len(row.path) for row in rows)
     lines = [SESSIONS_HEADING]
     for row in rows:
         date_text = row.date.isoformat() if row.date else ""
-        lines.append(f"  {row.path.ljust(width)} | {date_text} | {row.text}")
+        lines.append(f"  {row.path.ljust(width)} | {date_text} | {row.display_text()}")
     return lines
 
 

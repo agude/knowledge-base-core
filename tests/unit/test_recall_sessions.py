@@ -232,3 +232,22 @@ def test_without_a_curated_match_the_selection_is_evidence_only(context: Context
     assert chosen.results == []
     assert chosen.follow == [] and chosen.uncurated == [] and chosen.sessions == []
     assert paths(chosen.evidence) == ["observations/archived/t1.md"]
+
+
+@pytest.mark.parametrize("area", ["pending", "archived"])
+def test_recall_prints_both_turn_locators_once(context: Context, area: str) -> None:
+    relative = f"observations/{area}/turn.md"
+    path = context.root / relative
+    path.write_text(
+        "---\ntitle: Test\nsource: session-transcript\nsession: sample\npart: 1\n"
+        "first_message: start\nlast_message: end\ncreated: 2026-10-20\n"
+        "started: 2026-10-20T00:00:00Z\nended: 2026-10-20T01:00:00Z\n---\n"
+        "## 1. user, 2026-10-20T00:10:00Z\n\nNAS restart order for zebraquartz?\n\n"
+        "## 2. assistant, 2026-10-20T00:20:00Z\n\nStart storage first.\n",
+        encoding="utf-8",
+    )
+    for words in (CURATED_QUERY, ["zebraquartz"]):
+        result = recall.answer(context, words, 3, None)
+        assert result.count(f"{relative}#1") == 1
+        assert result.count(f"{relative}#2") == 1
+        assert f"Reply (unverified, may be outdated) {relative}#2  Start storage first." in result

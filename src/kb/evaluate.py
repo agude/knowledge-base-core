@@ -9,7 +9,7 @@ A mode chooses which rows are scored:
 - curated: the curated results of recall, best first.
 - sessions: the transcript rows recall prints from sessions, best first. A
   row's locator names its best message (PATH#N), so a session label names the
-  answering message.
+  answering message. A paired reply shares the matched message's row rank.
 - combined: the curated results, then the session rows, as recall prints them.
 
 A set names the modes it is scored in with "modes" (default ["curated"]).
@@ -78,6 +78,19 @@ class Outcome:
     ranked: tuple[str, ...]
     sessions: tuple[str, ...] = ()
     session_chars: int = 0
+    replies: tuple[str | None, ...] = ()
+
+    def session_row(self, index: int) -> tuple[str, ...]:
+        """The matched locator followed by its optional reply, at one rank."""
+        path = self.sessions[index]
+        reply = self.replies[index] if self.replies else None
+        return (path, reply) if reply else (path,)
+
+    def session_rank(self) -> int | None:
+        for index in range(len(self.sessions)):
+            if _in(self.session_row(index), self.case.expected):
+                return index + 1
+        return None
 
     @property
     def rank(self) -> int | None:
@@ -101,11 +114,12 @@ class Outcome:
 
     def shown(self, mode: str) -> tuple[str, ...]:
         """The locators that a mode prints, in print order, each block cut to TOP rows."""
-        if mode == SESSIONS:
-            return self.sessions[:TOP]
-        if mode == COMBINED:
-            return (*self.ranked[:TOP], *self.sessions[:TOP])
-        return self.ranked[:TOP]
+        if mode == CURATED:
+            return self.ranked[:TOP]
+        rows = tuple(
+            path for i in range(min(TOP, len(self.sessions))) for path in self.session_row(i)
+        )
+        return (*self.ranked[:TOP], *rows) if mode == COMBINED else rows
 
     def passes(self, mode: str) -> bool:
         """The criterion for one case in one mode. See the module docstring."""
@@ -173,7 +187,7 @@ def run_cases(root: Path, cases: Sequence[Case], mode: str = CURATED) -> list[Ou
             continue
         if mode == SESSIONS:
             rows = recall.session_rows(context, words, None, corpus.Documents(root), POOL)
-            outcomes.append(Outcome(case, (), tuple(row.path for row in rows), _chars(rows[:TOP])))
+            outcomes.append(_with_sessions(case, (), rows))
             continue
         chosen = recall.select(context, words, None, recall.DEFAULT_LIMIT)
         ranked = tuple(
@@ -183,8 +197,18 @@ def run_cases(root: Path, cases: Sequence[Case], mode: str = CURATED) -> list[Ou
             rows = chosen.sessions
         else:
             rows = [row for row in chosen.evidence if row.kind == "transcript"]
-        outcomes.append(Outcome(case, ranked, tuple(row.path for row in rows), _chars(rows[:TOP])))
+        outcomes.append(_with_sessions(case, ranked, rows))
     return outcomes
+
+
+def _with_sessions(case: Case, ranked: tuple[str, ...], rows: Sequence[evidence.Item]) -> Outcome:
+    return Outcome(
+        case,
+        ranked,
+        tuple(row.path for row in rows),
+        _chars(rows[:TOP]),
+        tuple(row.reply.path if row.reply else None for row in rows),
+    )
 
 
 def _chars(rows: Sequence[evidence.Item]) -> int:
@@ -237,11 +261,12 @@ def report_for(name: str, outcomes: Sequence[Outcome], mode: str) -> str:
 
 
 def _detail(outcome: Outcome, mode: str) -> str:
-    shown = outcome.shown(mode)
     if outcome.case.unanswerable:
-        return f"returned {len(shown)}"
-    session = _first_index(outcome.sessions, outcome.case.expected)
-    session_rank = "-" if session is None else str(session + 1)
+        count = len(outcome.sessions[:TOP])
+        if mode == COMBINED:
+            count += len(outcome.ranked[:TOP])
+        return f"returned {count}"
+    session_rank = str(outcome.session_rank() or "-")
     if mode == SESSIONS:
         return f"rank {session_rank}"
     rank = "-" if outcome.rank is None else str(outcome.rank)
@@ -252,7 +277,7 @@ def _totals(outcomes: Sequence[Outcome], mode: str) -> list[str]:
     answerable = [outcome for outcome in outcomes if not outcome.case.unanswerable]
     unanswerable = [outcome for outcome in outcomes if outcome.case.unanswerable]
     current = [outcome for outcome in answerable if outcome.case.superseded]
-    session_hits = [_in(outcome.sessions[:TOP], outcome.case.expected) for outcome in answerable]
+    session_hits = [outcome.session_rank() in range(1, TOP + 1) for outcome in answerable]
     false_positives = sum(bool(outcome.sessions[:TOP]) for outcome in unanswerable)
     session_label = f"session rows with an expected locator in the top {TOP}"
     lines: list[str] = []

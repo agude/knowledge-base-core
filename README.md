@@ -93,8 +93,8 @@ file locator.
 After the Uncurated block, a curated result also prints up to three matching
 session transcript rows, from pending and archived transcripts, under `From
 sessions (raw, unverified, may be superseded):`. Each row shows its locator,
-date, and an excerpt of at most 86 characters: the 80-character excerpt width
-plus two ellipses. A transcript that already appears under Uncurated is left
+date, and a match excerpt of at most 86 characters. A user hit may
+also show a reply on the same row. A transcript that already appears under Uncurated is left
 out. The block is omitted when no session row matches, and when no curated
 section matches, because the evidence list already holds the sessions.
 `--no-sessions` omits the block. Curated sections are the same with or without
@@ -162,6 +162,18 @@ accepts any positive count. Each result is a file locator or, for a qualifying
 addressable transcript message, `PATH#N`. `kb read` accepts the printed locator
 unchanged. Legacy transcripts that lack addressable message metadata keep file
 locators.
+
+When `kb recall` or `kb evidence` matches a numbered user message, the
+same result can include `Reply (unverified, may be outdated)`, a second readable locator
+and up to 160 characters of assistant text. The search score and date
+belong to the original match. The reply adds no result slot. Session
+evaluation credits either locator at that row's rank.
+
+The search looks for the last assistant text before the next user
+message, the end of the file or a date boundary. It skips stored shell
+commands and raw JSON objects, and filters common progress messages by wording. This is a
+heuristic. A reply may be incomplete, incorrect or superseded. Check the
+full exchange with `kb read` before relying on it.
 
 ```sh
 kb evidence "backup disk"
