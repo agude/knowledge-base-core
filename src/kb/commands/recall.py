@@ -186,7 +186,7 @@ def ranked_locators_for_queries(
     units = [candidate.unit for _, candidate in pairs]
     results: list[list[str]] = []
     for words in queries:
-        hits = search.rank(units, search.query_terms(words))
+        hits = search.rank(units, search.query_terms(words), curated=True)
         if limit is not None:
             hits = hits[:limit]
         results.append(
@@ -276,7 +276,9 @@ def _ranked(
 ) -> list[tuple[Document, search.Candidate]]:
     """The curated units that qualify for a query, best first."""
     pairs = _candidate_pairs(root, scope)
-    hits = search.rank([candidate.unit for _, candidate in pairs], search.query_terms(words))
+    hits = search.rank(
+        [candidate.unit for _, candidate in pairs], search.query_terms(words), curated=True
+    )
     return [pairs[hit.index] for hit in hits]
 
 

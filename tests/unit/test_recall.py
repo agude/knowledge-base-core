@@ -362,3 +362,24 @@ def test_transcript_text_is_an_excerpt_and_other_text_is_the_title(tmp_path: Pat
     assert transcript_item.text == "The outage ended."
     note_item = evidence.select([note], ["alpha"], None, None, None, 5, reader)[0]
     assert note_item.text == "T" * 69 + "..."
+
+
+def test_weak_curated_overlap_falls_back_to_archived_evidence(context: Context) -> None:
+    write_document(
+        context.root,
+        "knowledge/review.md",
+        "---\ntitle: Review\n---\n# Review\n\nA novel about frost.\n",
+    )
+    archived = "observations/archived/20261022T090000-deadbeef.md"
+    write_document(
+        context.root,
+        archived,
+        "---\ntitle: Northport frost\ncreated: 2026-10-22\n---\n\nNorthport frost advisory.\n",
+    )
+    words = ["northport", "frost"]
+    assert recall.ranked_locators(context.root, words) == []
+    assert recall.matching_sections(context, words) == []
+    text = recall.answer(context, words, 3, None)
+    assert text.startswith('No curated knowledge matches "northport frost".\nEvidence:')
+    assert archived in text
+    assert "knowledge/review.md" not in text

@@ -338,11 +338,15 @@ def rank(
     groups: Sequence[Hashable] | None = None,
     classes: Sequence[Hashable] | None = None,
     delta: float = 0.0,
+    curated: bool = False,
 ) -> list[Hit]:
     """The units that qualify, best first. Ties keep their input order.
 
     A unit qualifies when it holds at least half of the distinct terms, rounded
     up, or when the whole query equals its title, an alias, or a heading.
+    When a query term is absent from the curated corpus, a body-only match
+    also needs half the query's inverse document frequency. Evidence keeps
+    the count rule alone so a weak curated match can fall back to the archive.
 
     groups names the document each unit belongs to. Document frequency and the
     document count count distinct groups, so several units of one file count once.
@@ -376,18 +380,33 @@ def rank(
         for term in profile.frequency:
             holders.setdefault(term, set()).add(group)
     documents = len(set(group_of))
-    documents_with = {term: len(found) for term, found in holders.items()}
+    # The same smoothed BM25 weight is finite even for a missing term
+    # (df = 0). Keep those terms in the coverage denominator.
+    weights: dict[str, float] = {}
+    for term in terms:
+        df = len(holders.get(term, ()))
+        weights[term] = math.log(1 + (documents - df + 0.5) / (df + 0.5))
+    # Avoid suppressing useful partial matches when the whole vocabulary
+    # exists in the corpus. A missing name makes token overlap less reliable.
+    check_coverage = curated and any(term not in holders for term in terms)
+    half_weight = math.fsum(weights.values()) / 2
     needed = math.ceil(len(terms) / 2)
     phrase = " ".join(terms)
     hits: list[Hit] = []
     for index, (unit, profile) in enumerate(zip(units, profiles, strict=True)):
         if len(profile.frequency) < needed and phrase not in unit.phrases:
             continue
+        if check_coverage and phrase not in unit.phrases:
+            matched = math.fsum(weights[t] for t in profile.frequency)
+            if matched < half_weight and not any(
+                t in unit.title or t in unit.aliases or t in unit.headings
+                for t in profile.frequency
+            ):
+                continue
         norm = K1 * (1 - B + B * profile.length / averages[class_of[index]])
         score = 0.0
         for term, frequency in profile.frequency.items():
-            df = documents_with[term]
-            idf = math.log(1 + (documents - df + 0.5) / (df + 0.5))
+            idf = weights[term]
             score += idf * frequency * (K1 + 1) / (frequency + norm) + idf * delta
         hits.append(Hit(index, score))
     hits.sort(key=lambda hit: hit.score, reverse=True)

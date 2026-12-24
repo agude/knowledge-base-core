@@ -81,7 +81,15 @@ from `content = "PATH"` in `config.toml`. That file is
 
 ### `kb recall` matching
 
-`kb recall` ranks curated sections by BM25. A curated result can include
+`kb recall` ranks curated sections by BM25. A section normally needs at
+least half the distinct query terms. If a term occurs nowhere in the
+searched articles and a section matches only in body text, the matched
+terms must also account for at least half the query's total inverse
+document frequency. This limits incidental matches on common words when
+a name is missing. Matches in titles, aliases or headings keep the usual
+term count rule. Evidence search uses its existing matching rules.
+
+A curated result can include
 matching pending observations and open questions under `Uncurated (pending,
 not yet verified)`. Curated results never scan archived observations or
 resolved questions. When there is no curated result, recall searches all

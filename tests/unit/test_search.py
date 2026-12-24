@@ -359,3 +359,35 @@ def test_footnote_labels_do_not_become_article_search_terms() -> None:
         tuple(search.index_tokens("Lead.")),
         tuple(search.index_tokens("Section.")),
     ]
+
+
+def test_curated_body_overlap_must_cover_missing_term_weight() -> None:
+    units = [
+        search.make_unit("", [], [], ["relay cable relay cable"]),
+        search.make_unit("", [], [], ["relay cable"]),
+        search.make_unit("", [], [], ["cobalt zephyr"]),
+        *[search.make_unit("", [], [], ["relay cable"]) for _ in range(8)],
+    ]
+    weak = search.query_terms(["missingvendor relay cable"])
+    strong = search.query_terms(["missingvendor cobalt zephyr"])
+    assert search.rank(units, weak)
+    assert not search.rank(units, weak, curated=True)
+    assert search.rank(units, strong, curated=True) == search.rank(units, strong)
+
+
+def test_known_terms_preserve_partial_body_matches() -> None:
+    units = [search.make_unit("", [], [], [body]) for body in ("relay", "relay", "relay cable")]
+    terms = search.query_terms(["relay cable"])
+    assert search.rank(units, terms, curated=True) == search.rank(units, terms)
+
+
+@pytest.mark.parametrize("field", ["title", "aliases", "headings"])
+def test_curated_structural_match_keeps_count_threshold(field: str) -> None:
+    unit = search.make_unit(
+        "relay" if field == "title" else "",
+        ["relay"] if field == "aliases" else [],
+        ["relay"] if field == "headings" else [],
+        [],
+    )
+    assert search.rank([unit], search.query_terms(["relay unknown"]), curated=True)
+    assert not search.rank([unit], search.query_terms(["relay unknown extra"]), curated=True)
