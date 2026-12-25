@@ -20,6 +20,7 @@ from kb.model import Document
 
 KINDS = ("observation", "transcript", "open-question", "resolved-question")
 TITLE_WIDTH = 72
+REPLY_WIDTH = 160
 READ_WITH = "Read with: kb read <locator>"
 EVIDENCE_HEADING = "Evidence:"
 # Units are ranked as files: a transcript counts once for a term in document frequency, and
@@ -47,6 +48,14 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class Reply:
+    """An unverified response attached to a matched user message."""
+
+    path: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Item:
     """One output row, with its file-level score kept private for sorting.
 
@@ -61,6 +70,13 @@ class Item:
     score: float
     message_number: int | None
     chunk: int | None = None
+    reply: Reply | None = None
+
+    def display_text(self) -> str:
+        """Render both locators in one result, retaining the original hit."""
+        if self.reply is None:
+            return self.text
+        return f"User: {self.text}  Reply (unverified, may be outdated) {self.reply.path}  {self.reply.text}"
 
 
 def select(
@@ -71,13 +87,16 @@ def select(
     until: date | None,
     limit: int,
     read: Callable[[str], Document],
+    *,
+    expand_replies: bool = False,
 ) -> list[Item]:
     """Rank the eligible files, and show each transcript's best chunk and matched message.
 
     A transcript scores as its best chunk, and a chunk scores with the file's title. Other
     evidence scores as a whole file. With date bounds, a transcript is chunked from its eligible
     messages only. Ranking uses the cached tokens alone. A document is read only for each row
-    that is printed, to build its excerpt.
+    that is printed, to build its excerpt. Only deliberate evidence requests
+    opt into displaying historical replies.
     """
     has_date_bound = since is not None or until is not None
     eligible = _eligible(since, until) if has_date_bound else None
@@ -136,7 +155,7 @@ def select(
     ]
     built.sort(key=lambda pair: _sort_key(pair[0]))
     return [
-        replace(item, text=_excerpt_for(candidate, item, terms, read, eligible))
+        _with_excerpt(candidate, item, terms, read, eligible, expand_replies)
         for item, candidate in built[:limit]
     ]
 
@@ -199,7 +218,7 @@ def format_rows(items: Sequence[Item]) -> list[str]:
     kind_width = max(len(item.kind.replace("-", " ")) for item in items)
     return [
         f"  {item.path.ljust(path_width)} | {item.date.isoformat() if item.date else ''} | "
-        f"{item.kind.replace('-', ' ').ljust(kind_width)} | {item.text}"
+        f"{item.kind.replace('-', ' ').ljust(kind_width)} | {item.display_text()}"
         for item in items
     ]
 
@@ -254,25 +273,36 @@ def _matched_message(candidate: Candidate, found: ChunkTokens, terms: Sequence[s
     return number
 
 
-def _excerpt_for(
+def _with_excerpt(
     candidate: Candidate,
     item: Item,
     terms: Sequence[str],
     read: Callable[[str], Document],
     eligible: chunks.Eligible | None,
-) -> str:
+    expand_replies: bool,
+) -> Item:
     """The excerpt of a printed row, read from its document.
 
-    A transcript row shows the text of its winning chunk, which may hold messages after the
-    matched one. Other evidence shows its title.
+    A matched user turn shows the question and reply. Other transcript hits show
+    the winning chunk. Other evidence shows its title.
     """
     document = read(candidate.path)
     if candidate.kind != "transcript":
-        return search.clip(locators.display_title(document), TITLE_WIDTH)
+        return replace(item, text=search.clip(locators.display_title(document), TITLE_WIDTH))
+    if expand_replies and item.message_number is not None:
+        turn = chunks.user_turn(document, item.message_number, eligible)
+        if turn is not None:
+            reply = Reply(
+                f"{candidate.path}#{turn.reply_number}",
+                search.clip(" ".join(" ".join(_excerpt_lines(turn.reply)).split()), REPLY_WIDTH),
+            )
+            return replace(
+                item, text=search.excerpt(_excerpt_lines(turn.question), terms), reply=reply
+            )
     listed = chunks.chunks(document, eligible)
     if item.chunk is None or item.chunk >= len(listed):
         raise ValueError(f"{candidate.path} has no chunk {item.chunk}")
-    return search.excerpt(_excerpt_lines(listed[item.chunk].lines), terms)
+    return replace(item, text=search.excerpt(_excerpt_lines(listed[item.chunk].lines), terms))
 
 
 def _excerpt_lines(lines: Sequence[str]) -> tuple[str, ...]:

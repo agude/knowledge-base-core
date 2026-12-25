@@ -193,6 +193,64 @@ def group(found: Sequence[Sized], eligible: Sequence[bool]) -> list[tuple[int, i
     return ranges
 
 
+@dataclass(frozen=True)
+class Turn:
+    """A matched user message and the last assistant text in the same turn."""
+
+    question: tuple[str, ...]
+    reply_number: int
+    reply: tuple[str, ...]
+
+
+_PROGRESS = re.compile(
+    r"^(?:I(?:['\u2019]ll| will) |Let me |(?:I(?:['\u2019]m| am) )?"
+    r"(?:working on |checking |looking (?:at|for|into) |searching |running |testing |verifying ))",
+    re.IGNORECASE,
+)
+
+
+def user_turn(document: Document, number: int, eligible: Eligible | None) -> Turn | None:
+    """Expand only addressable user hits, within one file and the active date range.
+
+    Numbered headings are consecutive. Keep user boundaries even for injected
+    messages that the search index drops. Walk back from the end of the turn
+    so tool-heavy exchanges need only the last usable text.
+    """
+    sections = addressing.message_sections(document)
+    if not sections or not 1 <= number <= len(sections):
+        return None
+    user = sections[number - 1]
+    if user.role != "user" or (eligible and not eligible(user.timestamp)):
+        return None
+    end = number
+    while end < len(sections):
+        following = sections[end]
+        if following.role != "assistant" or (eligible and not eligible(following.timestamp)):
+            break
+        end += 1
+    for item in reversed(sections[number:end]):
+        lines = _turn_text(document, item)
+        if not lines or lines[0].startswith(("::", "[Request interrupted")):
+            continue
+        # Older transcripts also contain automated reviews as assistant
+        # JSON. Keep machine responses searchable, but do not present
+        # a raw object as a conversational reply.
+        if lines[0].lstrip().startswith("{") and lines[-1].rstrip().endswith("}"):
+            continue
+        if len(lines) == 1 and _PROGRESS.match(lines[0].strip()):
+            continue
+        question = _turn_text(document, user)
+        if question:
+            return Turn(question, item.number, lines)
+    return None
+
+
+def _turn_text(document: Document, item: addressing.MessageSection) -> tuple[str, ...]:
+    section = item.section
+    lines = _message_lines(document, section.start + 1, section.end)
+    return _clean(_unwrap_text_storage(lines, include_commands=False))
+
+
 def _messages(document: Document) -> list[_Message] | None:
     """The messages of a transcript, or None when it has neither kind of message heading."""
     sections = addressing.message_sections(document)
@@ -254,7 +312,7 @@ def _message_lines(document: Document, start: int, end: int) -> tuple[str, ...]:
     )
 
 
-def _unwrap_text_storage(lines: Sequence[str]) -> tuple[str, ...]:
+def _unwrap_text_storage(lines: Sequence[str], *, include_commands: bool = True) -> tuple[str, ...]:
     """Unwrap text storage blocks and retain command and authored code fences."""
     unwrapped: list[str] = []
     index = 0
@@ -275,7 +333,7 @@ def _unwrap_text_storage(lines: Sequence[str]) -> tuple[str, ...]:
 
         if marker == "~" and _TEXT_STORAGE_OPEN.fullmatch(lines[index]):
             unwrapped.extend(lines[index + 1 : end])
-        else:
+        elif include_commands or not re.fullmatch(r"~{4,}sh", lines[index]):
             unwrapped.extend(lines[index : end + 1])
         index = end + 1
     return tuple(unwrapped)

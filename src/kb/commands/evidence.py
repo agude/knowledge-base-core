@@ -72,6 +72,7 @@ def run(words: Sequence[str]) -> int:
         until,
         limit,
         documents.read,
+        expand_replies=True,
     )
     sys.stdout.write(evidence.format_results(" ".join(parsed.words), items))
     return 0

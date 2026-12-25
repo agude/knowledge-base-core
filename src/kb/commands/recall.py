@@ -389,6 +389,8 @@ def session_rows(
     documents: corpus.Documents,
     limit: int,
     pool: EvidencePool | None = None,
+    *,
+    expand_replies: bool = False,
 ) -> list[evidence.Item]:
     """The best transcript rows for a query, from pending and archived harvests.
 
@@ -408,13 +410,14 @@ def session_rows(
         None,
         limit,
         documents.read,
+        expand_replies=expand_replies,
     )
 
 
 def _session_lines(rows: Sequence[evidence.Item]) -> list[str]:
     """The From sessions heading and rows. Each row is locator | date | excerpt.
 
-    An excerpt is at most search.EXCERPT_WIDTH characters.
+    The session block shows only matched excerpts.
     """
     width = max(len(row.path) for row in rows)
     lines = [SESSIONS_HEADING]

@@ -215,3 +215,15 @@ def test_query_is_required(kb: Kb) -> None:
     assert result.stderr == (
         "Usage: kb evidence QUERY... [--kind KIND] [--since DATE] [--until DATE] [--limit N]\n"
     )
+
+
+def test_paired_reply_is_readable_and_keeps_a_single_result(kb: Kb) -> None:
+    result = kb("evidence", "backup", "disk", "--kind", "transcript", "--limit", "1")
+    assert result.returncode == 0
+    (row,) = evidence_rows(result.stdout)
+    assert row[0] == f"{SUBAGENT}#1"
+    assert f"Reply (unverified, may be outdated) {SUBAGENT}#2" in row[3]
+    for number in [1, 2]:
+        read = kb("read", f"{SUBAGENT}#{number}")
+        assert read.returncode == 0
+        assert "telemetry worker" in read.stdout

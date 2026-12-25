@@ -420,3 +420,110 @@ def test_command_parses_each_document_once_and_only_when_needed(
     assert printed
     assert sorted(parsed) == sorted(set(printed))
     assert {path: (root / path).read_bytes() for path in expected_paths} == before
+
+
+def turn_row(
+    tmp_path: Path, messages: list[tuple[str, str]], *, until: date | None = None
+) -> evidence.Item:
+    front = TRANSCRIPT_FRONT.replace("2026-10-20T01:00:00Z", "2026-10-21T23:00:00Z")
+    body = "".join(
+        f"## {i}. {role}, 2026-10-{20 if i == 1 else 21}T00:10:00Z\n\n{text}\n\n"
+        for i, (role, text) in enumerate(messages, 1)
+    )
+    root, entries = cached(
+        tmp_path, {"observations/archived/turn.md": f"---\n{front}---\n\n{body}"}
+    )
+    items = evidence.select(
+        entries,
+        ["zebra"],
+        "transcript",
+        None,
+        until,
+        1,
+        corpus.Documents(root).read,
+        expand_replies=True,
+    )
+    assert len(items) == 1
+    return items[0]
+
+
+def test_turn_crosses_chunks_but_stops_at_correction(tmp_path: Path) -> None:
+    row = turn_row(
+        tmp_path,
+        [
+            ("user", "~~~~text\nWhere is the zebra?\n~~~~"),
+            ("assistant", "I\u2019ll check."),
+            ("assistant", "~~~~sh\n" + "echo tool\n" * 550 + "~~~~"),
+            ("assistant", "~~~~text\nFirst guess.\n~~~~"),
+            (
+                "assistant",
+                "~~~~text\nNorth enclosure.\n<INSTRUCTIONS>hidden</INSTRUCTIONS>\nGate 4.\n~~~~\n\n~~~~sh\necho tool\n~~~~",
+            ),
+            ("user", "Correction: the map changed."),
+            ("assistant", "South enclosure."),
+        ],
+    )
+    assert row.path == "observations/archived/turn.md#1"
+    assert row.text == "Where is the zebra?"
+    assert row.reply == evidence.Reply(
+        "observations/archived/turn.md#5", "North enclosure. Gate 4."
+    )
+    assert row.date == date(2026, 10, 20)
+    rendered = evidence.format_results("zebra", [row])
+    assert len(rendered.splitlines()) == 3
+    assert "Reply (unverified, may be outdated) observations/archived/turn.md#5" in rendered
+
+
+@pytest.mark.parametrize(
+    "progress",
+    [
+        "I\u2019m checking the map.",
+        "Let me check.",
+        "I will look.",
+        "::browser-complete{}",
+        '{"outcome":"allow"}',
+        "[Request interrupted by user]",
+        "~~~~sh\necho example\n~~~~",
+        "<system-reminder>text</system-reminder>",
+    ],
+)
+def test_interrupted_question_has_no_reply(tmp_path: Path, progress: str) -> None:
+    row = turn_row(tmp_path, [("user", "zebra"), ("assistant", progress)])
+    assert row.path.endswith("#1")
+    assert row.reply is None
+
+
+def test_next_user_is_a_boundary_even_when_not_indexed(tmp_path: Path) -> None:
+    row = turn_row(
+        tmp_path,
+        [
+            ("user", "zebra"),
+            ("user", "# AGENTS.md instructions for a new task"),
+            ("assistant", "Unrelated reply."),
+        ],
+    )
+    assert row.reply is None
+
+
+def test_reply_obeys_date_boundary(tmp_path: Path) -> None:
+    row = turn_row(
+        tmp_path, [("user", "zebra"), ("assistant", "Later reply.")], until=date(2026, 10, 20)
+    )
+    assert row.reply is None
+    assert "Later" not in row.display_text()
+
+
+def test_assistant_hit_stays_the_original_message(tmp_path: Path) -> None:
+    row = turn_row(tmp_path, [("user", "Where?"), ("assistant", "zebra"), ("assistant", "More.")])
+    assert row.path.endswith("#2")
+    assert row.reply is None
+
+
+def test_reply_preserves_short_answers_and_bounds_long_ones(tmp_path: Path) -> None:
+    row = turn_row(
+        tmp_path, [("user", "zebra"), ("assistant", "No."), ("assistant", "~~~~sh\nls\n~~~~")]
+    )
+    assert row.reply == evidence.Reply("observations/archived/turn.md#2", "No.")
+    other = turn_row(tmp_path / "long", [("user", "zebra"), ("assistant", "A" * 5000)])
+    assert other.reply is not None
+    assert len(other.reply.text) == evidence.REPLY_WIDTH

@@ -1192,3 +1192,22 @@ def test_dry_run_names_the_triage_rule(remote_git_kb: Kb) -> None:
     main = next(line for line in lines if line.startswith("claude-code main part 1:"))
     assert helper.endswith(" redacted lines, triage: delegated")
     assert main.endswith(" redacted lines")
+
+
+def test_synced_benchmarks_stay_out_of_search(remote_git_kb: Kb, tmp_path: Path) -> None:
+    kb = remote_git_kb
+    config(kb, harvest_since=None)
+    remote = clone_remote(kb, tmp_path / "remote-work")
+    directory = remote / "benchmarks/retrieval/sample"
+    directory.mkdir(parents=True)
+    (directory / "questions.json").write_text('{"query":"zirconpuma"}', encoding="utf-8")
+    (directory / "notes.md").write_text("# Zirconpuma\n", encoding="utf-8")
+    run_git(remote, "add", "benchmarks")
+    run_git(remote, "commit", "-q", "-m", "Add a benchmark")
+    run_git(remote, "push", "-q", "origin", "main")
+    result = kb("sync")
+    assert result.returncode == 0, result.stderr
+    for path in directory.iterdir():
+        assert (kb.content / path.relative_to(remote)).read_bytes() == path.read_bytes()
+    assert kb("recall", "zirconpuma").stdout == 'No curated knowledge matches "zirconpuma".\n'
+    assert kb("evidence", "zirconpuma").stdout == 'No evidence matches "zirconpuma".\n'

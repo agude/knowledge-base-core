@@ -282,3 +282,84 @@ def test_report_row_uses_the_acceptance_criterion_for_current_state() -> None:
     assert evaluate.unmet([superseded_first]) == ["c"]
     assert evaluate.verdict([superseded_first]) == "acceptance: not met (c)"
     assert evaluate.verdict([current_first]) == "acceptance: met"
+
+
+def test_reply_shares_the_parent_rank_and_does_not_create_extra_slots() -> None:
+    paths = ("a#1", "b#1", "c#1", "d#1")
+    replies = ("a#2", None, "c#2", "d#2")
+    third = evaluate.Outcome(answerable(("c#2",)), (), paths, replies=replies)
+    fourth = evaluate.Outcome(answerable(("d#2",)), (), paths, replies=replies)
+    assert third.session_rank() == 3
+    assert third.passes(evaluate.SESSIONS)
+    assert third.passes(evaluate.COMBINED)
+    assert not third.passes(evaluate.CURATED)
+    assert fourth.session_rank() == 4
+    assert not fourth.passes(evaluate.SESSIONS)
+    report = evaluate.report_for("test", [third, fourth], evaluate.SESSIONS)
+    assert "rank 3" in report and "rank 4" in report
+    assert "1 of 2" in report
+
+
+def test_reply_is_counted_when_it_exposes_an_old_claim() -> None:
+    result = evaluate.Outcome(
+        answerable(("b#1",), ("a#2",)), (), ("a#1", "b#1"), replies=("a#2", None)
+    )
+    assert not result.passes(evaluate.SESSIONS)
+    assert "superseded claims shown: 1" in evaluate.report_for("test", [result], evaluate.COMBINED)
+
+
+@pytest.mark.parametrize("mode", [evaluate.SESSIONS, evaluate.COMBINED])
+def test_evaluation_counts_the_reply_only_in_deliberate_session_search(
+    tmp_path: Path, mode: str
+) -> None:
+    rel = "observations/archived/test.md"
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        PENDING_TRANSCRIPT + "\n## 2. assistant, 2026-10-20T10:01:00Z\n\nThe marsh.\n",
+        encoding="utf-8",
+    )
+    case = evaluate.Case("q", "quokka habitat", (rel + "#2",), False)
+    (result,) = evaluate.run_cases(tmp_path, [case], mode)
+    assert result.sessions == (rel + "#1",)
+    if mode == evaluate.SESSIONS:
+        assert result.replies == (rel + "#2",)
+        assert result.passes(mode)
+        assert result.session_chars > len(rel) * 2
+    else:
+        assert not result.passes(mode)
+        assert rel + "#2" not in result.shown(mode)
+
+
+def test_live_sets_use_content_root_and_ignore_support_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+    article = tmp_path / "knowledge" / "alpha.md"
+    article.parent.mkdir()
+    article.write_text("# Alpha\n\nAlpha.\n", encoding="utf-8")
+    sets = tmp_path / "benchmarks/retrieval"
+    one = write_set(sets / "one/questions.json", [raw_case(expected=["knowledge/alpha.md#top"])])
+    one.with_name("answers.json").write_text("support", encoding="utf-8")
+    two = write_set(sets / "two/questions.json", [raw_case()], modes=["combined"])
+    assert evaluate.main(["--live"]) == 0
+    output = capsys.readouterr().out
+    assert one.as_posix() in output and two.as_posix() not in output
+    assert evaluate.main(["--live", "--mode", "combined"]) == 1
+    output = capsys.readouterr().out
+    assert two.as_posix() in output and one.as_posix() not in output
+    assert evaluate.main(["--live", "two"]) == 1
+    assert two.as_posix() in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args", [[], ["missing"], ["../outside"], ["one", "two"]])
+def test_live_refuses_missing_or_invalid_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: list[str],
+) -> None:
+    monkeypatch.setenv("KB_CONTENT", str(tmp_path))
+    write_set(tmp_path / "benchmarks/outside/questions.json", [raw_case()])
+    assert evaluate.main(["--live", *args]) == 1
+    assert capsys.readouterr().err

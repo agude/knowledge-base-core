@@ -157,9 +157,20 @@ def reference_select(
         if len(wanted & set(members[number])) < math.ceil(len(wanted) / 2):
             items.append(evidence.Item(path, created, kind, text, score, None, position))
             continue
+        # Pair the independently selected message with the same document
+        # turn that a cache hit should display.
+        reply = None
+        turn = chunks.user_turn(document, number, eligible)
+        if turn is not None:
+            text = search.excerpt(evidence._excerpt_lines(turn.question), terms)
+            words = " ".join(evidence._excerpt_lines(turn.reply)).split()
+            reply = evidence.Reply(
+                f"{path}#{turn.reply_number}", search.clip(" ".join(words), evidence.REPLY_WIDTH)
+            )
         items.append(
             evidence.Item(
                 path=f"{path}#{number}",
+                reply=reply,
                 date=moments[number].date(),
                 kind=kind,
                 text=text,
@@ -186,7 +197,9 @@ def test_the_cached_selection_prints_what_the_document_selection_printed(root: P
         terms = list(search.query_terms(query.split()))
         for kind_filter, since, until in FILTERS:
             expected = reference_select(documents, terms, kind_filter, since, until, 5)
-            actual = evidence.select(entries, terms, kind_filter, since, until, 5, read)
+            actual = evidence.select(
+                entries, terms, kind_filter, since, until, 5, read, expand_replies=True
+            )
             assert actual == expected, (query, kind_filter, since, until)
             non_empty += bool(actual)
     assert non_empty > 0
