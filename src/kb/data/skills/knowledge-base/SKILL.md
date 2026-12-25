@@ -39,6 +39,17 @@ Start with a focused query:
 kb recall backup retention
 ```
 
+Check whether the curated sections answer the question. If the answer is
+missing or incomplete, retry `kb recall` once with a short keyword query.
+Use the conversation to identify the subject. Keep distinctive names,
+versions, identifiers and technical terms. For example, if the conversation
+identifies the backup tool as Restic, try `kb recall restic backup retention`.
+
+Keep useful results from both searches. Read the relevant sections and
+verify that they support the answer. A related topic alone is insufficient.
+For historical context, search separately with `kb evidence`. Check older
+claims against the current curated account before relying on them.
+
 `kb recall QUERY...` prints the best curated sections in full, with a locator,
 heading, and the article's updated date or the source's sync date. An article
 without an updated date shows `updated unknown`.
