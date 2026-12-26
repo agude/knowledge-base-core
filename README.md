@@ -1239,6 +1239,29 @@ Codex rules as a copied regular file, `rules/kb.rules`, under `CODEX_HOME`.
 The dotfiles also install the timer
 units in `~/.config/systemd/user/`, as the install section below describes.
 
+### Antigravity instructions
+
+The Antigravity app loads the packaged skills from `~/.agents/skills/`, where
+`kb setup` installs them. It reads its global instructions from
+`~/.gemini/AGENTS.md`. `kb setup --agents` does not write that file, and
+`kb doctor` does not check it, so install it separately:
+
+- **With dotfiles:** link `~/.gemini/AGENTS.md` to the shared instruction file
+  that Claude Code and Codex use. Antigravity follows the symbolic link.
+- **Without dotfiles:** add the output of `kb setup --print instructions` to
+  `~/.gemini/AGENTS.md`. Keep any other text in the file. Antigravity does not
+  load the `@PATH` content policy import. To include the policy, change
+  `@PATH` to `@[Knowledge base policy](PATH)`.
+
+To verify the installation, start a new Antigravity conversation and ask it to
+quote the knowledge base instructions without using tools. Then ask a question
+that the knowledge base answers, and check that it runs `kb recall`.
+
+With the terminal sandbox on, Antigravity 2.43.1 on macOS cannot read
+`~/.config/kb/config.toml`, so the first `kb` command fails with
+`no content repository`. The command succeeds when the agent repeats it with
+`BypassSandbox`.
+
 ### `kb doctor`
 
 `kb doctor` prints one line per check, `PASS`, `WARN`, or `FAIL`, with the
