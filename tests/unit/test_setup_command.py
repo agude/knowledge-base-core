@@ -30,7 +30,7 @@ def test_an_extra_word_is_a_usage_error(words: list[str]) -> None:
 
 
 def test_an_unknown_item_names_the_choices() -> None:
-    with pytest.raises(KbError, match="takes instructions, allow-claude, allow-codex; not bogus"):
+    with pytest.raises(KbError, match=r"takes instructions, .*, allow-antigravity; not bogus"):
         setup.run(["--print", "bogus"])
 
 

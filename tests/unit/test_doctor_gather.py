@@ -4,6 +4,7 @@ These exercise Git and host-file gatherers directly, including unavailable resou
 and fault injection. End-to-end subprocess executions also contribute coverage.
 """
 
+import json
 import os
 import shutil
 import sqlite3
@@ -358,6 +359,59 @@ def test_allow_rules_ignore_a_symlinked_codex_rules_file(
 
     assert check.state == "warn"
     assert check.message == "codex: kb.rules is a symbolic link, which Codex skips; no rules files"
+
+
+def test_antigravity_is_checked_only_where_it_has_run(machine: doctor.Context) -> None:
+    gemini = machine.home / ".gemini"
+    gemini.mkdir()
+    before = by_name(doctor.gather(machine))
+    assert (before["instructions"].state, before["allow-rules"].state) == ("pass", "pass")
+
+    (gemini / "antigravity-cli").mkdir()
+    missing = by_name(doctor.gather(machine))
+    assert missing["instructions"].message == (
+        "antigravity: no global file; "
+        "antigravity rule: no rules/kb.md, so kb fails in the terminal sandbox"
+    )
+    assert missing["allow-rules"].state == "pass"
+
+    root = machine.environ["KB_CONTENT"]
+    rule = gemini / "config" / "rules" / "kb.md"
+    rule.parent.mkdir(parents=True)
+    rule.write_text(setup_rules.antigravity_rule(), encoding="utf-8")
+    for accepted in (
+        setup_rules.antigravity_block(root),
+        setup_rules.instruction_block(root),
+        setup_rules.instruction_block_without_policy(),
+    ):
+        (gemini / "AGENTS.md").write_text(accepted, encoding="utf-8")
+        assert by_name(doctor.gather(machine))["instructions"].state == "pass"
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        (
+            {"userSettings": {"globalPermissionGrants": {"allow": ["command(kb)", 7]}}},
+            "antigravity: broader command(kb)",
+        ),
+        ({"userSettings": {"globalPermissionGrants": {"allow": ["command(kb read)"]}}}, None),
+        ({"userSettings": ["unexpected"]}, None),
+    ],
+)
+def test_antigravity_grants_come_from_the_app_settings(
+    machine: doctor.Context, settings: dict[str, object], message: str | None
+) -> None:
+    gemini = machine.home / ".gemini"
+    (gemini / "antigravity").mkdir(parents=True)
+    (gemini / "config").mkdir()
+    (gemini / "config" / "config.json").write_text(json.dumps(settings), encoding="utf-8")
+
+    check = by_name(doctor.gather(machine))["allow-rules"]
+
+    assert check.state == ("pass" if message is None else "warn")
+    if message is not None:
+        assert check.message == message
 
 
 def test_scheduler_and_curation_gather_through_their_commands(machine: doctor.Context) -> None:

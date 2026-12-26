@@ -65,6 +65,34 @@ def test_a_policy_path_with_a_line_break_or_nul_is_refused(content_root: str) ->
         setup_rules.policy_import(content_root)
 
 
+def test_the_antigravity_block_uses_the_include_syntax_and_keeps_spaces() -> None:
+    block = setup_rules.antigravity_block("/home/u/My Notes")
+
+    assert "Content policy: @[Knowledge base policy](/home/u/My Notes/AGENTS.md)\n" in block
+    assert block.splitlines()[:-2] == setup_rules.instruction_block("/x").splitlines()[:-2]
+    with pytest.raises(KbError, match="line break or NUL"):
+        setup_rules.antigravity_block("/a\nb")
+
+
+def test_the_antigravity_rule_has_the_frontmatter_that_antigravity_requires() -> None:
+    rule = setup_rules.antigravity_rule()
+
+    assert rule.startswith("---\ntrigger: always_on\ndescription: ")
+    assert "`BypassSandbox` set to true" in rule
+    assert setup_rules.is_antigravity_rule(rule + "An older sentence.\n")
+    for foreign in ("", "My own notes\n", rule.replace("always_on", "manual")):
+        assert not setup_rules.is_antigravity_rule(foreign)
+
+
+def test_the_antigravity_permissions_cover_exactly_the_working_commands() -> None:
+    assert setup_rules.allow_antigravity("darwin").splitlines() == [
+        f"command(kb {word})" for word in WORKING
+    ]
+    assert setup_rules.allow_antigravity("win32").splitlines() == [
+        f"command(regex:kb {word}( .*)?)" for word in WORKING
+    ]
+
+
 def test_the_claude_fragment_allows_exactly_the_working_commands() -> None:
     fragment = json.loads(setup_rules.allow_claude(sys.platform))
 
@@ -101,9 +129,11 @@ def test_the_codex_rules_allow_exactly_the_working_commands() -> None:
 
 def test_no_rule_approves_a_curator_command_setup_or_the_bare_prefix() -> None:
     text = setup_rules.allow_claude("win32") + setup_rules.allow_codex()
+    text += setup_rules.allow_antigravity("linux") + setup_rules.allow_antigravity("win32")
 
     for word in ("lint", "sync", "curate", "resolve", "setup"):
         assert f"kb {word}" not in text
     assert 'pattern = ["kb"]' not in text
     assert "Bash(kb *)" not in text
     assert "Bash(kb)" not in text
+    assert "command(kb)" not in text

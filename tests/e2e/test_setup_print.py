@@ -44,6 +44,15 @@ def test_print_allow_codex_writes_the_working_rules(kb: Kb) -> None:
     assert result.stdout.endswith('decision = "allow")\n')
 
 
+def test_print_antigravity_items_need_no_content_path(kb: Kb) -> None:
+    rule = kb("setup", "--print", "antigravity-rule", env={"KB_CONTENT": None})
+    permissions = kb("setup", "--print", "allow-antigravity", env={"KB_CONTENT": None})
+
+    assert (rule.returncode, permissions.returncode) == (0, 0)
+    assert rule.stdout.startswith("---\ntrigger: always_on\n")
+    assert "kb facts settle" in permissions.stdout and "curate" not in permissions.stdout
+
+
 def test_print_needs_no_content_repository_and_creates_nothing(kb: Kb) -> None:
     missing = kb.home / "nowhere" / "content"
 

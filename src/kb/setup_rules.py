@@ -36,7 +36,13 @@ WORKING_COMMANDS = (
     "facts read",
     "facts settle",
 )
-ITEMS = ("instructions", "allow-claude", "allow-codex")
+ITEMS = (
+    "instructions",
+    "allow-claude",
+    "allow-codex",
+    "antigravity-rule",
+    "allow-antigravity",
+)
 CODEX_RULES_HEADER = (
     "# kb working-agent commands. Install as a regular file under $CODEX_HOME/rules/;"
     " Codex skips symbolic links."
@@ -81,6 +87,28 @@ def instruction_block(content_root: str) -> str:
     return _instruction_template().replace(POLICY_PLACEHOLDER, policy_import(content_root))
 
 
+def antigravity_block(content_root: str) -> str:
+    """The canonical block with its policy line in Antigravity's include syntax."""
+    include = f"@[Knowledge base policy]({_policy_path(content_root)})"
+    return _instruction_template().replace(POLICY_PLACEHOLDER, include)
+
+
+def antigravity_rule() -> str:
+    """The Antigravity rule file that runs kb outside the terminal sandbox."""
+    return resources.files("kb").joinpath("data/antigravity-rule.md").read_text(encoding="utf-8")
+
+
+def is_antigravity_rule(text: str) -> bool:
+    """Whether a rule file has the packaged frontmatter, so setup may update it."""
+    return _frontmatter(text) == _frontmatter(antigravity_rule())
+
+
+def _frontmatter(text: str) -> list[str]:
+    """The lines before the second `---`, or every line when there is none."""
+    lines = text.splitlines()
+    return lines[: lines.index("---", 1)] if "---" in lines[1:] else lines
+
+
 def instruction_block_without_policy() -> str:
     """The canonical block without its content policy clause."""
     return _instruction_template().replace(POLICY_CLAUSE, "")
@@ -96,10 +124,14 @@ def policy_import(content_root: str) -> str:
 
     Claude Code takes a backslash before each space in an import path, so spaces are escaped.
     """
+    return "@" + _policy_path(content_root).replace(" ", "\\ ")
+
+
+def _policy_path(content_root: str) -> str:
+    """The path of the content AGENTS.md, which must fit on one line."""
     if any(character in content_root for character in "\r\n\0"):
         raise KbError("the content path must not contain a line break or NUL")
-    policy = Path(content_root).joinpath("AGENTS.md").as_posix()
-    return "@" + policy.replace(" ", "\\ ")
+    return Path(content_root).joinpath("AGENTS.md").as_posix()
 
 
 def allow_claude(platform: str) -> str:
@@ -133,6 +165,22 @@ def allow_codex() -> str:
 def codex_rule(command: str) -> str:
     """Render one managed prefix rule."""
     return f'prefix_rule(pattern = {json.dumps(["kb", *command.split()])}, decision = "allow")'
+
+
+def allow_antigravity(platform: str) -> str:
+    """The Antigravity permissions for the working-agent commands, one per line."""
+    return "\n".join(antigravity_permissions(platform)) + "\n"
+
+
+def antigravity_permissions(platform: str) -> tuple[str, ...]:
+    """The Antigravity command permission for each working command.
+
+    A plain target matches the start of a command. In a Windows shell it must match the whole
+    line, so Windows needs a pattern that also covers the arguments.
+    """
+    if platform == WINDOWS:
+        return tuple(f"command(regex:kb {command}( .*)?)" for command in WORKING_COMMANDS)
+    return tuple(f"command(kb {command})" for command in WORKING_COMMANDS)
 
 
 def check_hook_path(kb_path: str) -> None:

@@ -39,6 +39,7 @@ from kb.commands.setup import existing_hook
 from kb.diagnosis import Check, State
 from kb.errors import KbError
 from kb.platform import (
+    antigravity_home,
     claude_home,
     codex_home,
     config_file,
@@ -358,16 +359,23 @@ def _instructions(context: Context, root: Path | None) -> Check:
     without_policy = setup_rules.instruction_block_without_policy()
     claude_file = claude_home(context.environ, context.home) / "CLAUDE.md"
     codex_file = codex_home(context.environ, context.home) / "AGENTS.md"
-    return diagnosis.instructions_check(
-        {
-            "claude": diagnosis.instruction_problem(
-                _read_text(claude_file), canonical, without_policy
-            ),
-            "codex": diagnosis.instruction_problem(
-                _read_text(codex_file), canonical, without_policy
-            ),
-        }
-    )
+    problems = {
+        "claude": diagnosis.instruction_problem(_read_text(claude_file), canonical, without_policy),
+        "codex": diagnosis.instruction_problem(_read_text(codex_file), canonical, without_policy),
+    }
+    antigravity = antigravity_home(context.environ, context.home)
+    if antigravity is not None:
+        # The dotfiles link one instruction file for every host, so the Claude Code form passes.
+        problems["antigravity"] = diagnosis.instruction_problem(
+            _read_text(antigravity / "AGENTS.md"),
+            setup_rules.antigravity_block(str(root)),
+            canonical,
+            without_policy,
+        )
+        problems["antigravity rule"] = diagnosis.antigravity_rule_problem(
+            _read_text(antigravity / "config" / "rules" / "kb.md")
+        )
+    return diagnosis.instructions_check(problems)
 
 
 def _skills(context: Context) -> Check:
@@ -399,14 +407,18 @@ def _allow_rules(context: Context) -> Check:
     """Whether each host approves every working-agent command and no broader kb command."""
     claude_store = claude_home(context.environ, context.home)
     codex_store = codex_home(context.environ, context.home)
-    return diagnosis.allow_rules_check(
-        {
-            "claude": diagnosis.claude_allow_problems(
-                _claude_allow(claude_store / "settings.json"), context.platform
-            ),
-            "codex": diagnosis.codex_allow_problems(*_codex_rules(codex_store / "rules")),
-        }
-    )
+    problems: dict[str, Sequence[str]] = {
+        "claude": diagnosis.claude_allow_problems(
+            _claude_allow(claude_store / "settings.json"), context.platform
+        ),
+        "codex": diagnosis.codex_allow_problems(*_codex_rules(codex_store / "rules")),
+    }
+    antigravity = antigravity_home(context.environ, context.home)
+    if antigravity is not None:
+        problems["antigravity"] = diagnosis.antigravity_allow_problems(
+            _antigravity_allow(antigravity / "config" / "config.json")
+        )
+    return diagnosis.allow_rules_check(problems)
 
 
 def _claude_allow(settings: Path) -> list[str] | None:
@@ -417,6 +429,18 @@ def _claude_allow(settings: Path) -> list[str] | None:
     if not isinstance(allow, list):
         return None
     return [rule for rule in allow if isinstance(rule, str)]
+
+
+def _antigravity_allow(configuration: Path) -> list[str]:
+    """The permissions granted in the Antigravity app, or none when the file has no such list.
+
+    Google does not document this file. Antigravity 2.43.1 stores the grants from Settings >
+    Permissions under userSettings.globalPermissionGrants.allow.
+    """
+    value: object = _json_object(configuration)
+    for key in ("userSettings", "globalPermissionGrants", "allow"):
+        value = value.get(key) if isinstance(value, dict) else None
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 def _codex_rules(directory: Path) -> tuple[str | None, tuple[str, ...]]:

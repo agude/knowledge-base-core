@@ -387,6 +387,38 @@ def test_codex_rules_missing_broader_and_decision_aware() -> None:
     assert diagnosis.codex_allow_problems(pattern_less) == ()
 
 
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_antigravity_permissions_flag_only_broader_kb_grants(platform: str) -> None:
+    working = setup_rules.antigravity_permissions(platform)
+    narrower = ("command(kb recall backups)", "command(kb facts list --here)")
+    unrelated = ("command(git push)", "command(kb-other)", "read_file(/tmp)")
+    assert diagnosis.antigravity_allow_problems([*working, *narrower, *unrelated]) == ()
+
+    broader = ("command(kb facts)", "command(kb sync)", "command(kb)", "command(regex:kb( .*)?)")
+    assert diagnosis.antigravity_allow_problems([*working, *broader]) == tuple(
+        f"broader {permission}" for permission in broader
+    )
+
+
+def test_the_allow_check_names_only_the_fixes_that_apply() -> None:
+    claude = diagnosis.allow_rules_check({"claude": ("missing x",), "antigravity": ()})
+    antigravity = diagnosis.allow_rules_check({"claude": (), "antigravity": ("broader y",)})
+    both = diagnosis.allow_rules_check({"claude": ("missing x",), "antigravity": ("broader y",)})
+
+    assert claude.fix and "Antigravity" not in claude.fix
+    assert antigravity.fix and "kb setup --agents" not in antigravity.fix
+    assert "kb setup --print allow-antigravity" in antigravity.fix
+    assert both.fix == f"{claude.fix}; {antigravity.fix}"
+
+
+def test_an_antigravity_rule_must_match_the_package() -> None:
+    rule = setup_rules.antigravity_rule()
+    assert diagnosis.antigravity_rule_problem(rule) is None
+    assert diagnosis.antigravity_rule_problem(rule.replace("\n", "\r\n")) is None
+    assert "no rules/kb.md" in (diagnosis.antigravity_rule_problem(None) or "")
+    assert "differs" in (diagnosis.antigravity_rule_problem(rule + "more\n") or "")
+
+
 def test_skills_check_names_the_fix_for_unmanaged_paths() -> None:
     finding = ("Codex curate is not managed",)
     assert diagnosis.skills_check(finding, foreign=True) == Check(

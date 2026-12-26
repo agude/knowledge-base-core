@@ -30,6 +30,10 @@ EXPECTED_CODEX = frozenset(("kb", *command.split()) for command in WORKING)
 PATTERN = re.compile(r"pattern\s*=\s*\[([^\]]*)\]")
 DECISION = re.compile(r'decision\s*=\s*"(\w+)"')
 QUOTED = re.compile(r'"([^"]*)"')
+ANTIGRAVITY_KB = re.compile(r"command\((?:regex:)?kb(?![\w-]).*\)")
+ANTIGRAVITY_WORKING = re.compile(
+    rf"command\((?:regex:)?kb (?:{'|'.join(map(re.escape, WORKING))})(?![\w-]).*\)"
+)
 CONFIG_FIX = "set content to an existing content repository, with kb setup --content PATH"
 
 
@@ -391,7 +395,8 @@ def instructions_check(problems: dict[str, str | None]) -> Check:
             "instructions",
             "warn",
             "; ".join(failed),
-            "run kb setup --agents or update managed dotfiles with kb setup --print instructions",
+            "run kb setup --agents or update managed dotfiles with kb setup --print instructions "
+            "or antigravity-rule",
         )
     return Check("instructions", "pass", "each host's global file has the canonical block")
 
@@ -406,24 +411,29 @@ def skills_check(findings: Sequence[str], foreign: bool = False) -> Check:
 
 def allow_rules_check(problems: dict[str, Sequence[str]]) -> Check:
     """Whether each host has every rule for its available tools and no broader kb rule."""
-    failed = [f"{host}: {'; '.join(items)}" for host, items in problems.items() if items]
+    failed = {host: "; ".join(items) for host, items in problems.items() if items}
     if failed:
-        return Check(
-            "allow-rules",
-            "warn",
-            " | ".join(failed),
-            "run kb setup --agents or update managed dotfiles with kb setup --print allow-claude or allow-codex",
-        )
+        fixes = []
+        if failed.keys() - {"antigravity"}:
+            fixes.append(
+                "run kb setup --agents or update managed dotfiles with "
+                "kb setup --print allow-claude or allow-codex"
+            )
+        if "antigravity" in failed:
+            fixes.append(
+                "in Antigravity, open Settings > Permissions and replace each broader kb "
+                "permission with the lines from kb setup --print allow-antigravity"
+            )
+        message = " | ".join(f"{host}: {items}" for host, items in failed.items())
+        return Check("allow-rules", "warn", message, "; ".join(fixes))
     message = (
-        "each host has every working-agent rule for its available shell tools "
-        "and no broader kb rule"
+        "Claude Code and Codex have every working-agent rule for their available shell tools, "
+        "and no host has a broader kb rule"
     )
     return Check("allow-rules", "pass", message)
 
 
-def instruction_problem(
-    text: str | None, canonical: str, without_policy: str | None = None
-) -> str | None:
+def instruction_problem(text: str | None, *accepted: str) -> str | None:
     """What is wrong with a host's global file, or None when its block is an accepted form."""
     if text is None:
         return "no global file"
@@ -436,9 +446,18 @@ def instruction_problem(
         return "kb block has no end marker"
     stop = lines.index(end, start)
     block = "\n".join(lines[start : stop + 1]) + "\n"
-    if block in (canonical, without_policy):
+    if block in accepted:
         return None
     return "block differs from the canonical block"
+
+
+def antigravity_rule_problem(text: str | None) -> str | None:
+    """What is wrong with Antigravity's kb rule file, or None when it matches the package."""
+    if text is None:
+        return "no rules/kb.md, so kb fails in the terminal sandbox"
+    if text.splitlines() != setup_rules.antigravity_rule().splitlines():
+        return "rules/kb.md differs from the package"
+    return None
 
 
 def claude_allow_problems(rules: Sequence[str] | None, platform: str) -> tuple[str, ...]:
@@ -484,6 +503,19 @@ def codex_allow_problems(text: str | None, linked: Sequence[str] = ()) -> tuple[
         if tokens[:1] == ("kb",) and tokens not in EXPECTED_CODEX
     )
     return tuple(problems)
+
+
+def antigravity_allow_problems(permissions: Sequence[str]) -> tuple[str, ...]:
+    """Antigravity permissions that approve more than the working kb commands.
+
+    A missing permission is not a problem. Antigravity then asks before it runs the command,
+    and setup cannot add the permission because the app owns the file that stores it.
+    """
+    return tuple(
+        f"broader {permission}"
+        for permission in sorted(set(permissions))
+        if ANTIGRAVITY_KB.fullmatch(permission) and not ANTIGRAVITY_WORKING.fullmatch(permission)
+    )
 
 
 def claude_form(rule: str) -> str:

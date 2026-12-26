@@ -52,7 +52,7 @@ SPEC = Spec(
     usage=(
         "setup [--content PATH | --init PATH [--origin URL]] [--kb PATH] "
         "[--enable-capture] [--agents [--dry-run]]\n"
-        "       setup --print {instructions|allow-claude|allow-codex}"
+        f"       setup --print {{{'|'.join(setup_rules.ITEMS)}}}"
     ),
     summary=(
         "Set the content path, install the pre-commit hook and agent skills, "
@@ -93,6 +93,10 @@ def _render(item: str, environ: Mapping[str, str], platform: str) -> str:
         return setup_rules.allow_claude(platform)
     if item == "allow-codex":
         return setup_rules.allow_codex()
+    if item == "antigravity-rule":
+        return setup_rules.antigravity_rule()
+    if item == "allow-antigravity":
+        return setup_rules.allow_antigravity(platform)
     if item == "instructions":
         try:
             return setup_rules.instruction_block(_print_root(environ))

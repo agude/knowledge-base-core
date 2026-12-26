@@ -284,3 +284,59 @@ def test_utf16_names_file_and_remedy(git_kb: Kb, name: str) -> None:
     for message in (result.stderr, git_kb("doctor").stdout):
         assert f"{path} contains UTF-16" in message
         assert "Save it as UTF-8" in message
+
+
+def test_antigravity_files_are_installed_refreshed_and_checked(git_kb: Kb) -> None:
+    kb = git_kb
+    kb.antigravity_app_data_dir.mkdir(parents=True)
+    gemini = kb.home / ".gemini"
+    instructions, rule = gemini / "AGENTS.md", gemini / "config" / "rules" / "kb.md"
+    # A hand-made file with the Claude Code form of the block, as the old README described.
+    hand_made = "My rules\n" + setup_rules.instruction_block(str(kb.content.resolve())) + "After\n"
+    instructions.write_text(hand_made, encoding="utf-8")
+    args = ("setup", "--agents", "--kb", str(kb_executable(kb.home / "bin")))
+
+    result = kb(*args, stdin="yes\n")
+
+    assert result.returncode == 0, result.stderr
+    assert "  + Antigravity runs kb outside its terminal sandbox\n" in result.stdout
+    assert f"Agent: updated {instructions}" in result.stdout
+    assert f"Agent: created {rule}" in result.stdout
+    block = setup_rules.antigravity_block(str(kb.content.resolve()))
+    assert instructions.read_text(encoding="utf-8") == f"My rules\n{block}After\n"
+    assert rule.read_text(encoding="utf-8") == setup_rules.antigravity_rule()
+    report = kb("doctor").stdout
+    assert "PASS instructions:" in report and "PASS allow-rules:" in report
+
+    rule.write_bytes(codecs.BOM_UTF8 + rule.read_bytes() + b"An older sentence.\n")
+    assert "rules/kb.md differs from the package" in kb("doctor").stdout
+    refresh = kb(*args, stdin="")
+    assert refresh.returncode == 0, refresh.stderr
+    assert "Grant the new" not in refresh.stdout
+    assert refresh.stdout.count("Agent: unchanged") == 5
+    assert rule.read_text(encoding="utf-8") == setup_rules.antigravity_rule()
+
+
+@pytest.mark.parametrize("problem", ["foreign rule", "linked instructions"])
+def test_antigravity_refusal_changes_nothing(git_kb: Kb, problem: str) -> None:
+    git_kb.antigravity_app_data_dir.mkdir(parents=True)
+    gemini = git_kb.home / ".gemini"
+    if problem == "foreign rule":
+        path = gemini / "config" / "rules" / "kb.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("---\ntrigger: manual\n---\nMy own rule\n", encoding="utf-8")
+    else:
+        path = gemini / "AGENTS.md"
+        shared = git_kb.home / "shared.md"
+        shared.write_text("shared\n", encoding="utf-8")
+        try:
+            path.symlink_to(shared)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    before = snapshot(git_kb.home.parent)
+
+    result = git_kb("setup", "--agents", stdin="yes\n")
+
+    assert result.returncode == 1 and str(path) in result.stderr
+    assert result.stdout.count("Agent: refused") == 6
+    assert snapshot(git_kb.home.parent) == before

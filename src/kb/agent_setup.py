@@ -12,10 +12,13 @@ from pathlib import Path
 from kb import corpus, diagnosis, lock, scratch, secrets
 from kb import setup_rules as rules
 from kb.errors import KbError
-from kb.platform import claude_home, codex_home
+from kb.platform import antigravity_home, claude_home, codex_home
 
 # Move retired working commands here so upgrades recognize their exact rules.
 RETIRED: tuple[str, ...] = ()
+# Files that sit more than one directory below their host directory.
+DIRECTORIES_TO_HOST = {"kb.rules": 2, "kb.md": 3}
+ANTIGRAVITY_GRANT = "Antigravity runs kb outside its terminal sandbox"
 
 
 @dataclass(frozen=True)
@@ -25,14 +28,13 @@ class Edit:
     after: str
     grants: tuple[str, ...] = ()
     removals: tuple[str, ...] = ()
+    managed_text: str = ""
 
 
 def _read(path: Path) -> str | None:
     # The host directory itself and everything below it must be regular.
     # Its ancestors may include system aliases such as /var on macOS.
-    entries = [path, path.parent]
-    if path.name == "kb.rules":
-        entries.append(path.parent.parent)
+    entries = [path, *path.parents[: DIRECTORIES_TO_HOST.get(path.name, 1)]]
     for entry in reversed(entries):
         try:
             info = entry.lstat()
@@ -68,10 +70,10 @@ def _instructions(path: Path, block: str) -> Edit:
     bom, text = corpus.split_bom(before or "")
     begin, end = rules.BEGIN_MARKER, rules.END_MARKER
     newline = _newline(text)
-    block = block.replace("\n", newline)
+    rendered = block.replace("\n", newline)
     if begin not in text and end not in text:
         separator = newline if text and not text.endswith("\n") else ""
-        return Edit(path, before, bom + text + separator + block)
+        return Edit(path, before, bom + text + separator + rendered, managed_text=block)
     if (
         text.count(begin) != 1
         or text.count(end) != 1
@@ -83,7 +85,11 @@ def _instructions(path: Path, block: str) -> Edit:
     return Edit(
         path,
         before,
-        bom + text[: text.index(begin)] + block.rstrip("\r\n") + text[text.index(end) + len(end) :],
+        bom
+        + text[: text.index(begin)]
+        + rendered.rstrip("\r\n")
+        + text[text.index(end) + len(end) :],
+        managed_text=block,
     )
 
 
@@ -145,7 +151,31 @@ def _codex(path: Path) -> Edit:
     )
 
 
-def targets(environ: Mapping[str, str]) -> tuple[Path, Path, Path, Path]:
+def _antigravity_rule(path: Path) -> Edit:
+    before = _read(path)
+    wanted = rules.antigravity_rule()
+    text = corpus.strip_bom(before or "")
+    if before is not None and not rules.is_antigravity_rule(text):
+        raise KbError(f"unmanaged Antigravity rule in {path}")
+    return Edit(
+        path,
+        before,
+        # The frontmatter must be the first bytes of the file, so drop a BOM.
+        wanted.replace("\n", _newline(text)),
+        (ANTIGRAVITY_GRANT,) if before is None else (),
+        managed_text=wanted,
+    )
+
+
+def _antigravity_targets(environ: Mapping[str, str]) -> tuple[Path, ...]:
+    """Antigravity's instruction and rule files, or nothing where it has not run."""
+    antigravity = antigravity_home(environ, Path.home().absolute())
+    if antigravity is None:
+        return ()
+    return antigravity / "AGENTS.md", antigravity / "config" / "rules" / "kb.md"
+
+
+def targets(environ: Mapping[str, str]) -> tuple[Path, ...]:
     claude = claude_home(environ, Path.home()).absolute()
     codex = codex_home(environ, Path.home()).absolute()
     return (
@@ -153,6 +183,7 @@ def targets(environ: Mapping[str, str]) -> tuple[Path, Path, Path, Path]:
         codex / "AGENTS.md",
         claude / "settings.json",
         codex / "rules" / "kb.rules",
+        *_antigravity_targets(environ),
     )
 
 
@@ -173,8 +204,8 @@ def report(environ: Mapping[str, str], edits: list[Edit], installed: set[Path]) 
 
 
 def plan(root: Path, environ: Mapping[str, str], platform: str) -> list[Edit]:
-    """Validate all four targets and display new permissions before any writes."""
-    claude, codex, settings, rules_path = targets(environ)
+    """Validate every target and display new permissions before any writes."""
+    claude, codex, settings, rules_path, *antigravity = targets(environ)
     block = rules.instruction_block(str(root.resolve()))
     edits = [
         _instructions(claude, block),
@@ -182,13 +213,19 @@ def plan(root: Path, environ: Mapping[str, str], platform: str) -> list[Edit]:
         _claude(settings, platform),
         _codex(rules_path),
     ]
+    if antigravity:
+        instructions_path, rule_path = antigravity
+        antigravity_block = rules.antigravity_block(str(root.resolve()))
+        edits.append(_instructions(instructions_path, antigravity_block))
+        edits.append(_antigravity_rule(rule_path))
     for edit in edits:
         try:
             edit.after.encode("utf-8")
         except UnicodeEncodeError:
             raise KbError(f"cannot encode the planned update to {edit.path} as UTF-8") from None
-    if any(edit.before != edit.after for edit in edits[:2]):
-        sys.stdout.write(f"Managed instructions\n{block}")
+    changed = [edit.managed_text for edit in edits if edit.before != edit.after]
+    for text in dict.fromkeys(filter(None, changed)):
+        sys.stdout.write(f"Managed instructions\n{text}")
     for edit in edits:
         action = (
             "unchanged"
@@ -220,9 +257,8 @@ def install(root: Path, edits: list[Edit], wait: int, installed: set[Path]) -> N
     """Recheck the reviewed files under the lock and replace each atomically."""
     git = lock.git_dir(root, "setup")
     with lock.write_lock(git, wait, lock.default_backend(sys.platform)):
-        if secrets.findings(
-            scratch.shared_directory(git, "setup"), rules.instruction_block(str(root.resolve()))
-        ):
+        generated = "\n".join(edit.managed_text for edit in edits)
+        if secrets.findings(scratch.shared_directory(git, "setup"), generated):
             raise KbError("possible secret in generated instructions")
         for edit in edits:
             if _read(edit.path) != edit.before:

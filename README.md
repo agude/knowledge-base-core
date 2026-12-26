@@ -1127,13 +1127,13 @@ installs the content repository's pre-commit hook, and can create a content
 repository. It reports each resource with `Config:`, `Hook:`, or `Skill:`.
 Optional steps add `Init:` for `--init`, `Capture:` for `--enable-capture`,
 and `Agent:` for `--agents`. Setup exits 1 when it refuses a resource.
-With `--agents`, setup checks the four agent files before writing and
+With `--agents`, setup checks every agent file before writing and
 requests confirmation only when granting new permissions.
 
 ```text
 kb setup [--content PATH] [--kb PATH] [--enable-capture] [--agents [--dry-run]]
 kb setup --init PATH [--origin URL] [--kb PATH] [--agents [--dry-run]]
-kb setup --print {instructions|allow-claude|allow-codex}
+kb setup --print {instructions|allow-claude|allow-codex|antigravity-rule|allow-antigravity}
 ```
 
 - `--content PATH` sets `content` to the absolute path and installs the hook
@@ -1181,7 +1181,7 @@ kb setup --print {instructions|allow-claude|allow-codex}
 ### `kb setup --agents`
 
 On machines without dotfiles automation, preview the agent file changes
-with `kb setup --agents --dry-run`. This previews only the four host files
+with `kb setup --agents --dry-run`. This previews only the host files
 and skips all writes, including normal setup. On first install, include
 `--content PATH` in both commands.
 
@@ -1197,12 +1197,17 @@ After normal setup succeeds, the command updates the marked instruction blocks
 in Claude's `CLAUDE.md` and Codex's `AGENTS.md`, merges Claude's
 `settings.json` allow list and refreshes Codex's managed `rules/kb.rules`.
 The host directories follow `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+Where Antigravity has run, it also updates the block in `~/.gemini/AGENTS.md`
+and installs the rule file `~/.gemini/config/rules/kb.md`. See
+[Antigravity](#antigravity).
 It preserves unrelated settings and refuses ambiguous blocks, linked
-paths and unrecognized Codex rules in the managed file. Each replacement
+paths, unrecognized Codex rules in the managed file, and an Antigravity
+`kb.md` that has different frontmatter. Each replacement
 is atomic. Rerun after an interruption to finish any remaining updates.
 Save host files as UTF-8. Setup preserves CRLF line endings and a leading
-UTF-8 byte order mark in Markdown and Claude settings. It removes the mark
-from `kb.rules` because Codex rejects it.
+UTF-8 byte order mark in instruction files and Claude settings. It removes the
+mark from `kb.rules`, because Codex rejects it, and from Antigravity's `kb.md`,
+which must start with its frontmatter.
 
 Use plain `kb setup` when dotfiles manage these files.
 
@@ -1223,6 +1228,11 @@ dotfiles install this text.
 - `allow-codex` writes a rules file with one `prefix_rule` per working-agent
   command, each with `decision = "allow"`. Install it as a regular file under
   `$CODEX_HOME/rules/`. Codex 0.165.0 skips a symlinked rules file.
+- `antigravity-rule` writes the rule file that tells Antigravity to run `kb`
+  outside its terminal sandbox. Install it as `~/.gemini/config/rules/kb.md`.
+  Antigravity follows a symbolic link.
+- `allow-antigravity` writes one permission per line for each working-agent
+  command, to add under Settings > Permissions in Antigravity.
 
 The working-agent commands are `recall`, `read`, `map`, `questions`,
 `evidence`, `observe`, `gap`, `facts list`, `facts search`, `facts read`, and
@@ -1239,28 +1249,37 @@ Codex rules as a copied regular file, `rules/kb.rules`, under `CODEX_HOME`.
 The dotfiles also install the timer
 units in `~/.config/systemd/user/`, as the install section below describes.
 
-### Antigravity instructions
+### Antigravity
 
-The Antigravity app loads the packaged skills from `~/.agents/skills/`, where
-`kb setup` installs them. It reads its global instructions from
-`~/.gemini/AGENTS.md`. `kb setup --agents` does not write that file, and
-`kb doctor` does not check it, so install it separately:
+`kb` configures Antigravity on a machine where the app or the CLI has run, which
+it detects by `~/.gemini/antigravity` (or `ANTIGRAVITY_APP_DATA_DIR`) or
+`~/.gemini/antigravity-cli`. Elsewhere, setup and doctor skip Antigravity.
 
-- **With dotfiles:** link `~/.gemini/AGENTS.md` to the shared instruction file
-  that Claude Code and Codex use. Antigravity follows the symbolic link.
-- **Without dotfiles:** add the output of `kb setup --print instructions` to
-  `~/.gemini/AGENTS.md`. Keep any other text in the file. Antigravity does not
-  load the `@PATH` content policy import. To include the policy, change
-  `@PATH` to `@[Knowledge base policy](PATH)`.
+- **Skills.** The app and the CLI load the packaged skills from
+  `~/.agents/skills/`, where `kb setup` installs them for Codex.
+- **Instructions.** Antigravity reads `~/.gemini/AGENTS.md`. Setup writes the
+  content policy line as `@[Knowledge base policy](PATH)`, because Antigravity
+  does not load the `@PATH` import that Claude Code uses. With dotfiles, link
+  the file to the shared instruction file; doctor accepts either form.
+- **Sandbox rule.** Antigravity's terminal sandbox hides the `kb` config file
+  and blocks writes to the content repository, so a sandboxed `kb` fails with
+  `no content repository`. The rule file `~/.gemini/config/rules/kb.md` tells
+  Antigravity to run `kb`, and no other command, with `BypassSandbox`. Setup
+  asks for confirmation before it first installs this rule.
+- **Permissions.** Antigravity stores its permissions in a file that the app
+  owns, so setup does not change them. In Settings > Permissions, add each line
+  from `kb setup --print allow-antigravity`. Remove `command(kb)`, which
+  approves every `kb` command. `kb doctor` warns about a broader permission but
+  not about a missing one, because Antigravity asks before it runs a command
+  that has no permission.
 
-To verify the installation, start a new Antigravity conversation and ask it to
-quote the knowledge base instructions without using tools. Then ask a question
-that the knowledge base answers, and check that it runs `kb recall`.
+To verify the installation, start a new Antigravity conversation and ask a
+question that the knowledge base answers. Antigravity runs `kb recall`, and the
+first call succeeds.
 
-With the terminal sandbox on, Antigravity 2.43.1 on macOS cannot read
-`~/.config/kb/config.toml`, so the first `kb` command fails with
-`no content repository`. The command succeeds when the agent repeats it with
-`BypassSandbox`.
+The include syntax, the linked rule file, and the sandbox behavior were checked
+with Antigravity 2.43.1 on macOS. The Windows permission patterns follow
+Google's documentation and have not been tested.
 
 ### `kb doctor`
 
@@ -1282,9 +1301,9 @@ gather its facts reports why, and the other checks still run.
 | `cache` | the token cache matches the evidence files or caching is disabled | the cache is missing or stale | |
 | `scheduler` | on Linux, `kb-sync.timer` is active and either enabled or linked with the Ansible graphical session gate installed; on macOS, the `com.agude.kb-sync` LaunchAgent is loaded and its last run exited 0 or it has not run; on Windows, the `kb-sync` task is ready or running | the Linux timer is inactive or its schedule is missing or incomplete, the macOS agent is not loaded or its last run failed, the Windows task is missing or disabled, or the platform is not checked | |
 | `capture` | `harvest_since` is set, the transcript roots are readable, and no ready transcript is older than 20 days | capture is disabled, a root is unreadable, or old ready transcripts exist | |
-| `instructions` | each host's global file has the canonical block, with or without its content policy line | a block is missing or differs | |
+| `instructions` | each host's global file has the canonical block, with or without its content policy line, and Antigravity, where it has run, has the packaged sandbox rule | a block or the rule is missing or differs | |
 | `skills` | both packaged skills at both host destinations match the package | a skill is missing, differs, or is unmanaged | |
-| `allow-rules` | each host has every working-agent rule for its available shell tools and no broader `kb` rule | a rule is missing, a broader rule exists, or a Codex rules file is a symbolic link | |
+| `allow-rules` | Claude Code and Codex have every working-agent rule for their available shell tools, and no host has a broader `kb` rule | a Claude Code or Codex rule is missing, a broader rule exists, or a Codex rules file is a symbolic link | |
 
 `kb` stores `tokens.pickle` and `transcripts.pickle` under `$XDG_CACHE_HOME/kb/`
 when `XDG_CACHE_HOME` is an absolute path. The default is `~/.cache/kb/` on

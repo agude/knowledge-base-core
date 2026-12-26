@@ -76,6 +76,19 @@ def codex_home(environ: Mapping[str, str], home: Path) -> Path:
     return _host_root(environ, "CODEX_HOME", home / ".codex")
 
 
+def antigravity_home(environ: Mapping[str, str], home: Path) -> Path | None:
+    """Antigravity's global configuration directory, or None where Antigravity has not run.
+
+    The app's or the CLI's data directory shows that Antigravity has run. ~/.gemini alone does
+    not, because Gemini CLI also creates it. ANTIGRAVITY_APP_DATA_DIR moves only the app data.
+    """
+    gemini = home / ".gemini"
+    app_data = _host_root(environ, "ANTIGRAVITY_APP_DATA_DIR", gemini / "antigravity")
+    if app_data.is_dir() or (gemini / "antigravity-cli").is_dir():
+        return gemini
+    return None
+
+
 def _host_root(environ: Mapping[str, str], name: str, default: Path) -> Path:
     value = environ.get(name, "")
     return Path(value).expanduser() if value else default
