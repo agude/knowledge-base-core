@@ -307,6 +307,62 @@ def test_sub_ignores_a_possible_secret_on_a_line_it_does_not_change(git_kb: Kb) 
     assert path.read_text(encoding="utf-8") == flagged.replace("First body.", "Revised.")
 
 
+def test_sub_refuses_a_completed_secret_that_the_article_already_holds(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    original = ARTICLE.replace("First body.", 'password = "hunter2hunter2"').replace(
+        "Second body.", 'password = "x"'
+    )
+    path.write_text(original, encoding="utf-8")
+
+    result = git_kb(
+        "edit", "sub", "knowledge/workflow.md#2", "--old", '"x"', "--new", '"hunter2hunter2"'
+    )
+
+    assert result.returncode == 1
+    assert "possible secret in the edited article" in result.stderr
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_sub_ignores_a_possible_secret_whose_line_only_gains_an_ending(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    flagged = ARTICLE.replace("Second body.\n", 'password = "hunter2hunter2"')
+    path.write_bytes(flagged.replace("\n", "\r\n").encode())
+
+    result = git_kb(
+        "edit",
+        "sub",
+        "knowledge/workflow.md#1",
+        "--old",
+        "First body.",
+        "--new",
+        "First body.[^x]\n\n[^x]: Source",
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_sub_across_a_subheading_reports_the_section_it_starts_in(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    path.write_text(ARTICLE.replace("First body.", "Note.\n\n### Child\n\nNote."), encoding="utf-8")
+
+    result = git_kb(
+        "edit",
+        "sub",
+        "knowledge/workflow.md#1",
+        "--old",
+        "Note.\n\n### Child",
+        "--new",
+        "Updated.\n\n### Child",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "Edited: knowledge/workflow.md\n"
+        "  knowledge/workflow.md#1 | First\n"
+        "  knowledge/workflow.md#1.1 | Child\n"
+    )
+
+
 def test_sub_deletion_reports_the_selected_section(git_kb: Kb) -> None:
     path = _article(git_kb)
     path.write_text(

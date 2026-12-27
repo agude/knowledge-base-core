@@ -233,12 +233,13 @@ def _scan_changed_lines(git_directory: Path, before: str, after: str) -> None:
     """Refuse an edited article when a line that the edit changed matches a secret check.
 
     Some checks need the words around a value, so --new can pass alone and still complete a
-    secret in the article.
+    secret in the article. A line counts as changed when the article now holds more copies
+    of it, so a second copy of a secret is refused too.
     """
-    unchanged = set(before.split("\n"))
-    lines = after.split("\n")
+    lines = [line.removesuffix("\r") for line in after.split("\n")]
+    added = Counter(lines) - Counter(line.removesuffix("\r") for line in before.split("\n"))
     found = secrets.findings(scratch.shared_directory(git_directory, WHO), after)
-    changed = [(kind, line) for kind, line in found if lines[line - 1] not in unchanged]
+    changed = [(kind, line) for kind, line in found if lines[line - 1] in added]
     _refuse_secrets(changed, "the edited article")
 
 
@@ -299,7 +300,7 @@ def _reports_lead(document: model.Document, edited: sections.Edited) -> bool:
 
 
 def _written(document: model.Document, edited: sections.Edited) -> list[model.Section]:
-    """Sections that start in the written lines, else the innermost one holding them.
+    """The innermost section holding the first written line, and those that start after it.
 
     A deletion inside a section wrote no lines, so it reports the section it names.
     """
@@ -307,10 +308,8 @@ def _written(document: model.Document, edited: sections.Edited) -> list[model.Se
     if span is None:
         return [item for item in document.sections if item.key == edited.deleted_from]
     started = [item for item in document.sections if span.start <= item.start < span.end]
-    if started:
-        return started
-    holders = [item for item in document.sections if item.start < span.start < item.end]
-    return holders[-1:]
+    holders = [item for item in document.sections if item.start <= span.start < item.end]
+    return [*(item for item in holders[-1:] if item not in started), *started]
 
 
 def _renumbered(relpath: str, old: model.Document, new: model.Document) -> list[str]:
