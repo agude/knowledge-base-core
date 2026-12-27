@@ -379,7 +379,9 @@ existing label. Labels match case-insensitively. The new text applies to
 every section that cites the label. You can also include its unchanged
 definition when copying a section from `kb read`.
 
-Text on stdin, and `--new`, is scanned for possible secrets before anything is written. It
+Text on stdin, and `--new`, is scanned for possible secrets before anything is
+written. `sub` also scans the lines it changes as they read in the edited
+article, because the words around `--new` can complete a secret. The text
 must not start with `---`, contain an H1, or leave a code fence open. CRLF
 input is normalized and written with the article's line ending. Outside the
 edited prose and footnote definitions, lines keep their bytes. The edited

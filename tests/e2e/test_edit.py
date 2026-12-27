@@ -277,3 +277,31 @@ def test_sub_adds_a_footnote_in_the_middle_of_a_paragraph(git_kb: Kb) -> None:
     assert path.read_text(encoding="utf-8") == (
         ARTICLE.replace("First body.", "First.[^x] Last.") + "\n[^x]: Alex, 2026-12-16\n"
     )
+
+
+def test_sub_refuses_a_secret_that_the_article_text_completes(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    original = ARTICLE.replace("First body.", 'password = "x"')
+    path.write_text(original, encoding="utf-8")
+    secret = '"hunter2hunter2"'
+
+    result = git_kb("edit", "sub", "knowledge/workflow.md#1", "--old", '"x"', "--new", secret)
+
+    assert result.returncode == 1
+    assert result.stderr == (
+        "edit: possible secret in the edited article (Secret Keyword) at line 10\n"
+    )
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_sub_ignores_a_possible_secret_on_a_line_it_does_not_change(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    flagged = ARTICLE.replace("First body.", 'password = "hunter2hunter2"\n\nFirst body.')
+    path.write_text(flagged, encoding="utf-8")
+
+    result = git_kb(
+        "edit", "sub", "knowledge/workflow.md#1", "--old", "First body.", "--new", "Revised."
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert path.read_text(encoding="utf-8") == flagged.replace("First body.", "Revised.")

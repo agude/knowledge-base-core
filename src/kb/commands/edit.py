@@ -127,6 +127,8 @@ def run(words: Sequence[str]) -> int:
                 edited = sections.edit_with_footnotes(article.text, edit)
             except sections.EditError as error:
                 raise KbError(_refusal(relpath, article.text, str(error))) from error
+            if substitution is not None:
+                _scan_changed_lines(git_directory, article.text, edited.text)
             report = _check(root, relpath, article.text, edited)
             articles.write(root, git_directory, article, edited.text, WHO)
     except lock.LockBusy as busy:
@@ -224,7 +226,24 @@ def _operation(
 
 def _scan(git_directory: Path, text: str, source: str) -> None:
     """Refuse writer text that matches a secret check before anything is written."""
-    found = secrets.findings(scratch.shared_directory(git_directory, WHO), text)
+    _refuse_secrets(secrets.findings(scratch.shared_directory(git_directory, WHO), text), source)
+
+
+def _scan_changed_lines(git_directory: Path, before: str, after: str) -> None:
+    """Refuse an edited article when a line that the edit changed matches a secret check.
+
+    Some checks need the words around a value, so --new can pass alone and still complete a
+    secret in the article.
+    """
+    unchanged = set(before.split("\n"))
+    lines = after.split("\n")
+    found = secrets.findings(scratch.shared_directory(git_directory, WHO), after)
+    changed = [(kind, line) for kind, line in found if lines[line - 1] not in unchanged]
+    _refuse_secrets(changed, "the edited article")
+
+
+def _refuse_secrets(found: Sequence[tuple[str, int]], source: str) -> None:
+    """Report the detectors and lines of possible secrets without printing the text."""
     if found:
         lines = sorted({line for _, line in found})
         kinds = ", ".join(sorted({kind for kind, _ in found}))
