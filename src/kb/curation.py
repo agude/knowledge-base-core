@@ -520,7 +520,7 @@ def validate_run_id(run_id: str) -> None:
 def _member_from_object(value: object, version: int) -> Member:
     if not isinstance(value, dict):
         raise StateError("batch member must be a JSON object")
-    fields = _MEMBER_FIELDS_V2 if version == 2 else _MEMBER_FIELDS
+    fields: tuple[str, ...] = _MEMBER_FIELDS_V2 if version == 2 else _MEMBER_FIELDS
     extra: dict[str, tuple[str, ...]] = {}
     if version == FACT_SCHEMA_VERSION:
         fields = (*fields, "drafts", "facts", "fact_hashes", "support")
