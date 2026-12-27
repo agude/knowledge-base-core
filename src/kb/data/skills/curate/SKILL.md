@@ -95,8 +95,10 @@ knowingly write an intermediate state that later evidence has superseded.
 Cite a later pending observation by its archived path, as below.
 
 Settle only the observations selected for this batch. When a later batch
-reaches an observation whose facts are already recorded, verify them and
-complete it as a duplicate. Incorporate any additional facts normally.
+reaches an observation whose facts are already recorded, verify them. With
+extraction, record them as `support`, add any new facts, and complete it as
+extracted. Without extraction, complete it as a duplicate, or incorporate
+any additional facts normally.
 
 ### Extract before choosing the owner
 
@@ -175,7 +177,8 @@ When `next` omits extraction, use the existing article outcomes below.
 For an incorporated fact, write the text and let `kb edit` place it. Do not
 splice text into article files by hand. Front matter changes and whole-page
 conversions to the page format below are the exceptions: rewrite the file
-directly, then run `kb lint` on it. Pass section text on stdin:
+directly, then run `kb lint` on it. `replace`, `append`, and `insert` read
+section text from stdin; `sub` takes its text from `--old` and `--new`:
 
 ```sh
 kb edit sub ARTICLE#N --old TEXT --new TEXT  # change one passage; also ARTICLE#top

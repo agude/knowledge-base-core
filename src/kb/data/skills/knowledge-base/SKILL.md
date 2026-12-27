@@ -97,8 +97,9 @@ temporary working state such as uncommitted changes, push status, passing
 tests, intermediate implementation progress, and the agent's remaining tasks.
 
 Retain ongoing project state when it affects a future decision or action.
-State what remains true, give an `as of` date, and replace superseded state
-when new evidence arrives.
+State what remains true and give an `as of` date. When that state changes or
+ends, record a new observation that names the one it supersedes; curation
+updates the article.
 
 A decision can be durable before implementation is complete. Record the
 decision and its rationale independently of the branch carrying the
@@ -107,7 +108,7 @@ implementation.
 | Fact | Treatment |
 |---|---|
 | The migration branch has three unpushed commits. | Omit |
-| The migration is blocked by an unsupported hardware driver. | Retain until resolved |
+| The migration is blocked by an unsupported hardware driver. | Retain; record the resolution when it comes |
 | The implementation passed 2,498 tests before merge. | Omit unless historically significant |
 | The project abandoned automatic link rewriting because its maintenance cost exceeded the benefit. | Retain |
 | The NAS mirror requires a separate push after a release. | Retain as an operational rule |
