@@ -9,16 +9,18 @@ from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
 from mdit_py_plugins.footnote import footnote_plugin
 
+from kb import links
+
 _LABEL = r"\[\^(?P<label>[^\s\[\]\\]+)\]"
 _INLINE = re.compile(
     r"\\[^\w\s]|(?P<ticks>`+)(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`)|`+|<!--.*?-->|" + _LABEL,
     re.DOTALL,
 )
 
-# An observation locator written as plain prose, outside a code span. A preceding
-# word character, slash, or opening parenthesis means a longer path or a link target.
+# An observation locator written as plain prose, outside a code span. A word character,
+# slash, or hyphen on either side, or an extension after ".md", means another path.
 _BARE_OBSERVATION = re.compile(
-    r"(?<![\w/(.-])observations/[^\s`<>()\[\]]+?\.md(?:#[^\s`<>()\[\];,]+)?"
+    r"(?<![\w/.-])observations/[^\s`<>()\[\];,]+?\.md(?![\w/-]|\.\w)(?:#[^\s`<>()\[\];,]+)?"
 )
 _TRAILING = ".,;:"
 
@@ -179,19 +181,15 @@ def _scan(
     """Footnote references, inline-code observation locators, and bare locators in text."""
     references: list[Reference] = []
     observations: list[Observation] = []
-    bare: list[Observation] = []
+    bare_matches: list[re.Match[str]] = []
     newlines = [match.start() for match in re.finditer("\n", text)]
 
     def line_of(index: int) -> int:
         return start + bisect_right(newlines, index)
 
-    def plain(segment_start: int, segment_end: int) -> None:
-        for found in _BARE_OBSERVATION.finditer(text, segment_start, segment_end):
-            bare.append(Observation(found[0].rstrip(_TRAILING), line_of(found.start())))
-
     previous = 0
     for match in _INLINE.finditer(text):
-        plain(previous, match.start())
+        bare_matches.extend(_BARE_OBSERVATION.finditer(text, previous, match.start()))
         previous = match.end()
         line = line_of(match.start())
         if label := match["label"]:
@@ -200,5 +198,11 @@ def _scan(
             locator = code.replace("\n", " ").strip()
             if locator.startswith("observations/"):
                 observations.append(Observation(locator, line))
-    plain(previous, len(text))
+    bare_matches.extend(_BARE_OBSERVATION.finditer(text, previous))
+    targets = links.inline_target_spans(text) if bare_matches else []
+    bare = [
+        Observation(found[0].rstrip(_TRAILING), line_of(found.start()))
+        for found in bare_matches
+        if not any(start < found.start() < end for start, end in targets)
+    ]
     return tuple(references), tuple(observations), tuple(bare)

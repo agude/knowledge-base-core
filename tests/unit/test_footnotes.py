@@ -274,3 +274,30 @@ def test_bare_observation_locators_are_lint_errors() -> None:
             "write `observations/archived/d.md`",
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("(observations/archived/a.md)", ["observations/archived/a.md"]),
+        ("the record (observations/archived/a.md#2), Alex", ["observations/archived/a.md#2"]),
+        ("[the record] (observations/archived/a.md)", ["observations/archived/a.md"]),
+        (
+            "observations/archived/a.md;observations/archived/b.md.",
+            ["observations/archived/a.md", "observations/archived/b.md"],
+        ),
+        ("observations/archived/a.md.bak", []),
+        ("observations/archived/a.md-old and observations/archived/a.mdx", []),
+        ("observations/archived/a.md/b.txt", []),
+        ("[source](observations/archived/a.md)", []),
+        ("[source]( observations/archived/a.md )", []),
+        ("[source](<observations/archived/a.md>)", []),
+        ('[source](observations/archived/a.md "observations/archived/a.md")', []),
+        ("[source](notes_(old)/observations/archived/a.md)", []),
+    ],
+)
+def test_bare_observation_boundaries(source: str, expected: list[str]) -> None:
+    document = model.parse("", f"# Title\n\nClaim.[^a]\n\n[^a]: {source}\n")
+    (definition,) = document.footnotes.definitions
+
+    assert [item.locator for item in definition.bare_observations] == expected

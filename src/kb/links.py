@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 _DEFINITION = re.compile(r" {0,3}\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*)")
 _ESCAPED_PUNCTUATION = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])")
+_TARGET_OPENING = re.compile(r"(?<!\\)\]\(")
 _WIKILINK = re.compile(r"(?<!\\)!?\[\[([^\[\]\n]+)\]\]")
 
 
@@ -47,6 +48,16 @@ def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
         if line_index not in definition_lines:
             found.extend((line_index + 1, target) for target in _line_targets(line, definitions))
     return found
+
+
+def inline_target_spans(text: str) -> list[tuple[int, int]]:
+    """Return the start and end index of each inline link target, parentheses included."""
+    spans: list[tuple[int, int]] = []
+    for opening in _TARGET_OPENING.finditer(text):
+        target = _inline_target(text, opening.end())
+        if target is not None:
+            spans.append((opening.end() - 1, target[1]))
+    return spans
 
 
 def _line_targets(line: str, definitions: dict[str, str]) -> list[str]:
