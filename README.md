@@ -1246,7 +1246,8 @@ dotfiles install this text.
   outside its terminal sandbox. Install it as `~/.gemini/config/rules/kb.md`.
   Antigravity follows a symbolic link.
 - `allow-antigravity` writes one permission per line for each working-agent
-  command, to add under Settings > Permissions in Antigravity.
+  command, to add under Settings > Permissions in Antigravity. Windows 10 may
+  not offer that setting; see [Antigravity](#antigravity).
 
 The working-agent commands are `recall`, `read`, `map`, `questions`,
 `evidence`, `observe`, `gap`, `facts list`, `facts search`, `facts read`, and
@@ -1286,6 +1287,15 @@ it detects by `~/.gemini/antigravity` (or `ANTIGRAVITY_APP_DATA_DIR`) or
   approves every `kb` command. `kb doctor` warns about a broader permission but
   not about a missing one, because Antigravity asks before it runs a command
   that has no permission.
+- **Windows 10.** Google supports the terminal sandbox only on Windows 11 24H2
+  or later with the August 2026 update, so the sandbox rule changes nothing on
+  Windows 10, although setup installs it. Google's documentation does not
+  exclude Windows 10 from per-command permissions, but on the one Windows 10
+  machine checked, on 2026-12-26, the app did not offer them. It offered two
+  modes: ask before every command, or run every command without asking. In the
+  second mode Antigravity also runs `kb curate` and `kb edit` without asking.
+  `kb doctor` does not warn about that mode, because it reads only the stored
+  permissions.
 
 To verify the installation, start a new Antigravity conversation and ask a
 question that the knowledge base answers. Antigravity runs `kb recall`, and the
