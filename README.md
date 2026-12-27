@@ -391,7 +391,8 @@ shared writer lock and left uncommitted.
 
 Success prints `Edited: PATH`, then the locator and heading of each section the
 edit wrote, one `Renumbered: PATH#OLD -> #NEW | HEADING` line for each section
-whose number changed, and any lint warning the edit added. A missing section
+whose number changed, and any lint warning the edit added. A `sub` that only
+deletes text prints the section that `LOCATOR` names. A missing section
 lists the article's sections. Failures use the `edit:` prefix on stderr and
 exit 1.
 

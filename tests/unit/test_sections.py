@@ -299,6 +299,7 @@ def test_substitute_refuses_an_empty_old_text_and_deletes_with_an_empty_new_text
 
     assert "- First entry.[^a]\n\n### Sub" in edited.text
     assert edited.written is None
+    assert edited.deleted_from == "1"
 
 
 def test_substitute_spans_lines_in_the_articles_line_ending() -> None:

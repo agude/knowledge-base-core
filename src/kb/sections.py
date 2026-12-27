@@ -24,10 +24,15 @@ class EditError(ValueError):
 
 @dataclass(frozen=True)
 class Edited:
-    """The edited text and the zero-based span of the lines the edit wrote."""
+    """The edited text and the zero-based span of the lines the edit wrote.
+
+    An edit that only deletes text inside a section writes no lines. It names that section
+    in deleted_from: a section key, or "top" for the lead.
+    """
 
     text: str
     written: LineSpan | None
+    deleted_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,7 +100,11 @@ def edit_with_footnotes(text: str, edit: Callable[[str], Edited]) -> Edited:
 
     removed = _definition_removals(raw, supplied.definitions)
     article = _with_footer(_without_definitions(raw, removed), footer, ending)
-    return Edited("".join(article), _without_definition_span(edited.written, removed))
+    return replace_fields(
+        edited,
+        text="".join(article),
+        written=_without_definition_span(edited.written, removed),
+    )
 
 
 def _definition_removals(raw: Sequence[str], definitions: Sequence[Definition]) -> set[int]:
@@ -355,13 +364,13 @@ def substitute(text: str, key: str, old: str, new: str) -> Edited:
     prose, footer = _split_definitions(text[:position], old, _with_ending(new, ending), ending)
     article = text[:position] + prose + text[position + len(old) :]
     edited = "".join(_with_footer(model.split_raw_lines(article), footer, ending))
-    after = model.parse("", edited)
-    if _outline(after) != _outline(document):
+    if _outline(model.parse("", edited)) != _outline(document):
         raise EditError("the substitution changes a heading; use replace to change the outline")
-    if not prose:
-        return Edited(edited, None)
+    if not prose.strip():
+        return Edited(edited, None, deleted_from=key)
     first = text.count("\n", 0, position)
-    last = min(first + prose.count("\n") + 1, len(after.lines))
+    # A line break that ends the prose does not write the line after it.
+    last = first + prose.rstrip("\r\n").count("\n") + 1
     return Edited(edited, LineSpan(first, last))
 
 

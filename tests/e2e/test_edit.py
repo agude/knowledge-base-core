@@ -305,3 +305,39 @@ def test_sub_ignores_a_possible_secret_on_a_line_it_does_not_change(git_kb: Kb) 
 
     assert result.returncode == 0, result.stderr
     assert path.read_text(encoding="utf-8") == flagged.replace("First body.", "Revised.")
+
+
+def test_sub_deletion_reports_the_selected_section(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    path.write_text(
+        ARTICLE.replace("# Workflow\n", "# Workflow\n\nThe lead.\n").replace(
+            "First body.\n", "First body.\n\n- Entry.\n\n### Child\n\nChild body.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    lead = git_kb("edit", "sub", "knowledge/workflow.md#top", "--old", "The lead.\n\n", "--new", "")
+    # The deleted text ends where the H3 starts, so the next line belongs to another section.
+    entry = git_kb("edit", "sub", "knowledge/workflow.md#1", "--old", "- Entry.\n\n", "--new", "")
+
+    for result in (lead, entry):
+        assert result.returncode == 0, result.stderr
+    assert lead.stdout == "Edited: knowledge/workflow.md\n  knowledge/workflow.md#top | Workflow\n"
+    assert entry.stdout == "Edited: knowledge/workflow.md\n  knowledge/workflow.md#1 | First\n"
+
+
+def test_sub_ending_in_a_line_break_does_not_report_the_next_section(git_kb: Kb) -> None:
+    _article(git_kb)
+
+    result = git_kb(
+        "edit",
+        "sub",
+        "knowledge/workflow.md#1",
+        "--old",
+        "First body.\n\n",
+        "--new",
+        "Revised.\n\n",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Edited: knowledge/workflow.md\n  knowledge/workflow.md#1 | First\n"

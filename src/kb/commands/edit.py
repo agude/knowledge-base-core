@@ -263,8 +263,7 @@ def _check(root: Path, relpath: str, before: str, edited: sections.Edited) -> st
         raise KbError(f"{WHO}: the edit would add lint errors; nothing was written:\n{details}")
 
     lines = [f"Edited: {relpath}"]
-    written = edited.written
-    if written is not None and new.body_start <= written.start < new.top_end:
+    if _reports_lead(new, edited):
         lines.append(f"  {relpath}#top | {new.h1 or new.title or ''}")
     lines.extend(f"  {relpath}#{item.key} | {item.heading}" for item in _written(new, edited))
     lines.extend(_renumbered(relpath, old, new))
@@ -291,11 +290,22 @@ def _added(
     return added
 
 
-def _written(document: model.Document, edited: sections.Edited) -> list[model.Section]:
-    """Sections that start in the written lines, else the innermost one holding them."""
+def _reports_lead(document: model.Document, edited: sections.Edited) -> bool:
+    """Whether the edit wrote to the lead or deleted text from it."""
     span = edited.written
     if span is None:
-        return []
+        return edited.deleted_from == "top"
+    return document.body_start <= span.start < document.top_end
+
+
+def _written(document: model.Document, edited: sections.Edited) -> list[model.Section]:
+    """Sections that start in the written lines, else the innermost one holding them.
+
+    A deletion inside a section wrote no lines, so it reports the section it names.
+    """
+    span = edited.written
+    if span is None:
+        return [item for item in document.sections if item.key == edited.deleted_from]
     started = [item for item in document.sections if span.start <= item.start < span.end]
     if started:
         return started
