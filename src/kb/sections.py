@@ -352,8 +352,8 @@ def substitute(text: str, key: str, old: str, new: str) -> Edited:
     The search covers the section's lines after its heading, its H3s included, or the lead
     after the H1. Old must occur exactly once there. Newlines in old and new match the
     article's line ending. Footnote definitions in new go to the end of the article, and the
-    rest of new replaces old. The edit must leave every heading as it was; a change to the
-    outline belongs to replace.
+    rest of new replaces old. The edit must leave every H1, H2, and H3 as it was; a
+    change to the outline belongs to replace.
     """
     if not old:
         raise EditError("--old must not be empty")
@@ -397,9 +397,11 @@ def _split_definitions(before: str, old: str, new: str, ending: str) -> tuple[st
     The definitions are read after the text before the match, so an example inside a code
     fence stays where it is. They are read without the text after the match, because a
     definition that ends new would take the rest of the paragraph as its continuation.
+    Indentation before the match stays in the article when new starts with a definition.
     """
     raw = model.split_raw_lines(before + new)
-    first_new_line = len(model.split_raw_lines(before))
+    first_new_line = before.count("\n")
+    indent = before[before.rfind("\n") + 1 :]
     definitions = [
         note
         for note in model.parse("", before + new).footnotes.definitions
@@ -407,10 +409,16 @@ def _split_definitions(before: str, old: str, new: str, ending: str) -> tuple[st
     ]
     if not definitions:
         return new, []
+    kept_before = len(before)
+    if definitions[0].start == first_new_line:
+        if indent.strip():
+            raise EditError("--new completes a footnote definition; put the whole definition in it")
+        raw[first_new_line] = raw[first_new_line][len(indent) :]
+        kept_before -= len(indent)
     footer: list[str] = []
     _append_definitions(footer, raw, definitions, ending)
     kept = _without_definitions(raw, _definition_removals(raw, definitions))
-    prose = "".join(kept)[len(before) :]
+    prose = "".join(kept)[kept_before:]
     if not "".join(raw[definitions[-1].end :]).strip():
         # The breaks that end the prose only set off the definitions. Keep old's instead.
         prose = prose.rstrip("\r\n") + old[len(old.rstrip("\r\n")) :]

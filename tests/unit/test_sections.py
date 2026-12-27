@@ -369,3 +369,20 @@ def test_substitute_leaves_a_definition_example_in_its_code_fence() -> None:
     edited = _sub(text, "1", "Claim.", "Claim.[^x]\n\n[^x]: Source")
 
     assert edited.text == text.replace("Claim.", "Claim.[^x]\n\n[^x]: Source")
+
+
+@pytest.mark.parametrize("indent", [" ", "  ", "   "])
+def test_substitute_moves_only_the_definition_from_an_indented_line(indent: str) -> None:
+    article = f"# T\n\n## One\n\nKeep.[^x]\n\n{indent}First.\nSecond.\n"
+
+    edited = _sub(article, "1", "First.", "[^x]: Source")
+
+    assert edited.text == (f"# T\n\n## One\n\nKeep.[^x]\n\n{indent}\nSecond.\n\n[^x]: Source\n")
+    assert edited.deleted_from == "1"
+
+
+def test_substitute_refuses_to_turn_article_text_into_a_definition() -> None:
+    article = "# T\n\n## One\n\nKeep.[^x]\n\n[^x] First.\nSecond.\n"
+
+    with pytest.raises(sections.EditError, match="whole definition"):
+        _sub(article, "1", " First.", ": Source")
