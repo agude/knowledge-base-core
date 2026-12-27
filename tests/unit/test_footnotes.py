@@ -294,6 +294,16 @@ def test_bare_observation_locators_are_lint_errors() -> None:
         ("[source](<observations/archived/a.md>)", []),
         ('[source](observations/archived/a.md "observations/archived/a.md")', []),
         ("[source](notes_(old)/observations/archived/a.md)", []),
+        (r"[source\\](observations/archived/a.md)", []),
+        ("[![scan](observations/archived/a.md)](notes.md)", []),
+        (r"\[source](observations/archived/a.md)", ["observations/archived/a.md"]),
+        ("(0, 1](observations/archived/a.md)", ["observations/archived/a.md"]),
+        ('Use `x](y` "see observations/archived/a.md")', ["observations/archived/a.md"]),
+        ("[^a](observations/archived/a.md)", ["observations/archived/a.md"]),
+        ("<file:observations/archived/a.md>", []),
+        ('"observations/archived/a.md#2"', ["observations/archived/a.md#2"]),
+        ("*observations/archived/a.md#3*.", ["observations/archived/a.md#3"]),
+        ("Is it observations/archived/a.md#4?", ["observations/archived/a.md#4"]),
     ],
 )
 def test_bare_observation_boundaries(source: str, expected: list[str]) -> None:

@@ -5,7 +5,6 @@ from collections.abc import Sequence
 
 _DEFINITION = re.compile(r" {0,3}\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*)")
 _ESCAPED_PUNCTUATION = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])")
-_TARGET_OPENING = re.compile(r"(?<!\\)\]\(")
 _WIKILINK = re.compile(r"(?<!\\)!?\[\[([^\[\]\n]+)\]\]")
 
 
@@ -51,12 +50,23 @@ def destinations(lines: Sequence[str]) -> list[tuple[int, str]]:
 
 
 def inline_target_spans(text: str) -> list[tuple[int, int]]:
-    """Return the start and end index of each inline link target, parentheses included."""
+    """Return the start and end index of each inline link target, parentheses included.
+
+    The caller blanks inline code, comments, and footnote references.
+    """
     spans: list[tuple[int, int]] = []
-    for opening in _TARGET_OPENING.finditer(text):
-        target = _inline_target(text, opening.end())
-        if target is not None:
-            spans.append((opening.end() - 1, target[1]))
+    index = 0
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        # Step into each label rather than over it: an image can hold a target there.
+        closing = _closing_bracket(text, index) if text[index] == "[" else None
+        if closing is not None and text.startswith("(", closing + 1):
+            target = _inline_target(text, closing + 2)
+            if target is not None:
+                spans.append((closing + 1, target[1]))
+        index += 1
     return spans
 
 

@@ -13,7 +13,8 @@ from kb import links
 
 _LABEL = r"\[\^(?P<label>[^\s\[\]\\]+)\]"
 _INLINE = re.compile(
-    r"\\[^\w\s]|(?P<ticks>`+)(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`)|`+|<!--.*?-->|" + _LABEL,
+    r"\\[^\w\s]|(?P<ticks>`+)(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`)|`+|<!--.*?-->"
+    r"|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|" + _LABEL,
     re.DOTALL,
 )
 
@@ -22,7 +23,7 @@ _INLINE = re.compile(
 _BARE_OBSERVATION = re.compile(
     r"(?<![\w/.-])observations/[^\s`<>()\[\];,]+?\.md(?![\w/-]|\.\w)(?:#[^\s`<>()\[\];,]+)?"
 )
-_TRAILING = ".,;:"
+_TRAILING = ".,;:!?\"'*"
 
 # Keep definitions in source order and use block maps for exact edit spans.
 # The model supplies line boundaries. Inline scanning retains token line numbers.
@@ -175,6 +176,11 @@ def strip_reference_labels(text: str) -> str:
     return _INLINE.sub(lambda match: " " if match["label"] else match[0], text)
 
 
+def _blanked(match: re.Match[str]) -> str:
+    """Inline markup as spaces of the same length; escapes stay for the link reader."""
+    return match[0] if match[0].startswith("\\") else " " * len(match[0])
+
+
 def _scan(
     text: str, start: int
 ) -> tuple[tuple[Reference, ...], tuple[Observation, ...], tuple[Observation, ...]]:
@@ -199,7 +205,7 @@ def _scan(
             if locator.startswith("observations/"):
                 observations.append(Observation(locator, line))
     bare_matches.extend(_BARE_OBSERVATION.finditer(text, previous))
-    targets = links.inline_target_spans(text) if bare_matches else []
+    targets = links.inline_target_spans(_INLINE.sub(_blanked, text)) if bare_matches else []
     bare = [
         Observation(found[0].rstrip(_TRAILING), line_of(found.start()))
         for found in bare_matches
