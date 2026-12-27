@@ -256,3 +256,24 @@ def test_sub_usage_errors(git_kb: Kb) -> None:
     for result in (no_new, no_fragment, on_replace):
         assert result.returncode == 1
     assert path.read_text(encoding="utf-8") == ARTICLE
+
+
+def test_sub_adds_a_footnote_in_the_middle_of_a_paragraph(git_kb: Kb) -> None:
+    path = _article(git_kb)
+    path.write_text(ARTICLE.replace("First body.", "First. Last."), encoding="utf-8")
+
+    result = git_kb(
+        "edit",
+        "sub",
+        "knowledge/workflow.md#1",
+        "--old",
+        "First.",
+        "--new",
+        "First.[^x]\n\n[^x]: Alex, 2026-12-16",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Edited: knowledge/workflow.md\n  knowledge/workflow.md#1 | First\n"
+    assert path.read_text(encoding="utf-8") == (
+        ARTICLE.replace("First body.", "First.[^x] Last.") + "\n[^x]: Alex, 2026-12-16\n"
+    )

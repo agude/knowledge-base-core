@@ -369,7 +369,8 @@ section number, or `top` with `--after` for a new first H2.
   must be nonempty and occur exactly once, or nothing is written. Either text
   may span lines, and `--new` may be empty. The edit must leave every H1, H2,
   and H3 unchanged; use `replace` to change the outline. To add a footnote,
-  put its reference and definition in `--new`.
+  put its reference and definition in `--new`. The definition goes to the end
+  of the article, so the match can be in the middle of a paragraph.
 
 Section edits keep footnote definitions at the end of the article and remove
 definitions whose last reference an edit removes. Include new definitions

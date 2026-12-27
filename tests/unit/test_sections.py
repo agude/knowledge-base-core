@@ -318,3 +318,53 @@ def test_substitute_reconciles_footnotes() -> None:
     assert added.text.endswith(
         "- First entry.[^b]\n\n[^a]: `observations/archived/a.md`\n\n[^b]: Alex, 2026-12-16\n"
     )
+
+
+PARAGRAPH = "# T\n\n## A\n\nFirst. Second. Third.\n\n## B\n\nOther.\n"
+
+
+@pytest.mark.parametrize("sentence", ["First.", "Second.", "Third."])
+def test_substitute_keeps_the_paragraph_around_a_supplied_definition(sentence: str) -> None:
+    edited = _sub(PARAGRAPH, "1", sentence, f"{sentence}[^x]\n\n[^x]: Alex, 2026-12-16")
+
+    assert edited.text == (
+        PARAGRAPH.replace(sentence, f"{sentence}[^x]") + "\n[^x]: Alex, 2026-12-16\n"
+    )
+
+
+def test_substitute_places_definitions_from_anywhere_in_the_new_text() -> None:
+    new = "[^x]: Source X\n\nNew.[^x][^y]\n\n[^y]: Source Y\n    continued\n[^z]: Source Z\n\nMore.[^z]"
+
+    edited = _sub(PARAGRAPH, "1", "First. Second.", new)
+
+    assert edited.text == (
+        "# T\n\n## A\n\nNew.[^x][^y]\n\nMore.[^z] Third.\n\n## B\n\nOther.\n\n"
+        "[^x]: Source X\n\n[^y]: Source Y\n    continued\n[^z]: Source Z\n"
+    )
+
+
+def test_substitute_updates_an_existing_definition_mid_paragraph() -> None:
+    text = "# T\n\n## A\n\nFirst.[^a] Second.\n\n[^a]: Old source\n"
+
+    edited = _sub(text, "1", "First.[^a]", "Revised.[^a]\n\n[^a]: New source")
+
+    assert edited.text == "# T\n\n## A\n\nRevised.[^a] Second.\n\n[^a]: New source\n"
+
+
+@pytest.mark.parametrize("last_break", ["", "\n"])
+def test_substitute_keeps_the_line_break_that_ended_the_old_text(last_break: str) -> None:
+    text = "# T\r\n\r\n## A\r\n\r\n- One.\r\n- Two.\r\n- Three.\r\n"
+
+    edited = _sub(text, "1", "- Two.\n", f"- Two.[^x]\n\n[^x]: Source{last_break}")
+
+    assert edited.text == (
+        "# T\r\n\r\n## A\r\n\r\n- One.\r\n- Two.[^x]\r\n- Three.\r\n\r\n[^x]: Source\r\n"
+    )
+
+
+def test_substitute_leaves_a_definition_example_in_its_code_fence() -> None:
+    text = "# T\n\n## A\n\n```markdown\nClaim.\nMore.\n```\n"
+
+    edited = _sub(text, "1", "Claim.", "Claim.[^x]\n\n[^x]: Source")
+
+    assert edited.text == text.replace("Claim.", "Claim.[^x]\n\n[^x]: Source")

@@ -91,21 +91,10 @@ def edit_with_footnotes(text: str, edit: Callable[[str], Edited]) -> Edited:
         separator = original_raw[previous_end : note.start]
         _append_definition(footer, body, separator, ending)
         previous_end = note.end
-    previous_end = 0
-    for note in additions:
-        _append_definition(
-            footer, raw[note.start : note.end], raw[previous_end : note.start], ending
-        )
-        previous_end = note.end
+    _append_definitions(footer, raw, additions, ending)
 
     removed = _definition_removals(raw, supplied.definitions)
-    article = _without_definitions(raw, removed)
-    if footer:
-        if article and article[-1].strip():
-            if not article[-1].endswith(("\n", "\r")):
-                article[-1] += ending
-            article.append(ending)
-        article.extend(footer)
+    article = _with_footer(_without_definitions(raw, removed), footer, ending)
     return Edited("".join(article), _without_definition_span(edited.written, removed))
 
 
@@ -135,6 +124,18 @@ def _without_definitions(raw: Sequence[str], occupied: set[int]) -> list[str]:
     return [line for index, line in enumerate(raw) if index not in occupied]
 
 
+def _append_definitions(
+    footer: list[str], raw: Sequence[str], definitions: Sequence[Definition], ending: str
+) -> None:
+    """Copy definitions from raw, keeping blank lines between neighbors as they are."""
+    previous_end = 0
+    for note in definitions:
+        _append_definition(
+            footer, raw[note.start : note.end], raw[previous_end : note.start], ending
+        )
+        previous_end = note.end
+
+
 def _append_definition(
     footer: list[str], body: Sequence[str], separator: Sequence[str], ending: str
 ) -> None:
@@ -143,6 +144,16 @@ def _append_definition(
     footer.extend(body)
     if not footer[-1].endswith(("\n", "\r")):
         footer[-1] += ending
+
+
+def _with_footer(article: Sequence[str], footer: Sequence[str], ending: str) -> list[str]:
+    """The article's raw lines followed by a blank line and the footnote definitions."""
+    lines = list(article)
+    if footer and lines and lines[-1].strip():
+        if not lines[-1].endswith(("\n", "\r")):
+            lines[-1] += ending
+        lines.append(ending)
+    return [*lines, *footer]
 
 
 def _without_definition_span(span: LineSpan | None, occupied: set[int]) -> LineSpan | None:
@@ -331,39 +342,70 @@ def substitute(text: str, key: str, old: str, new: str) -> Edited:
 
     The search covers the section's lines after its heading, its H3s included, or the lead
     after the H1. Old must occur exactly once there. Newlines in old and new match the
-    article's line ending. The edit must leave every heading as it was; a change to the
+    article's line ending. Footnote definitions in new go to the end of the article, and the
+    rest of new replaces old. The edit must leave every heading as it was; a change to the
     outline belongs to replace.
     """
     if not old:
         raise EditError("--old must not be empty")
     document = model.parse("", text)
+    ending = _ending(model.split_raw_lines(text))
+    old = _with_ending(old, ending)
+    position = _only_occurrence(text, document, key, old)
+    prose, footer = _split_definitions(text[:position], old, _with_ending(new, ending), ending)
+    article = text[:position] + prose + text[position + len(old) :]
+    edited = "".join(_with_footer(model.split_raw_lines(article), footer, ending))
+    after = model.parse("", edited)
+    if _outline(after) != _outline(document):
+        raise EditError("the substitution changes a heading; use replace to change the outline")
+    if not prose:
+        return Edited(edited, None)
+    first = text.count("\n", 0, position)
+    last = min(first + prose.count("\n") + 1, len(after.lines))
+    return Edited(edited, LineSpan(first, last))
+
+
+def _only_occurrence(text: str, document: Document, key: str, old: str) -> int:
+    """The index in text of the one occurrence of old inside the section or the lead."""
     if key == "top":
         start, end = _lead_start(document), document.top_end
     else:
         target = section(document, key)
         start, end = target.start + 1, target.end
     raw = model.split_raw_lines(text)
-    ending = _ending(raw)
-    old_text = _with_ending(old, ending)
-    new_text = _with_ending(new, ending)
-    offset = sum(len(line) for line in raw[:start])
-    region = "".join(raw[start:end])
-    found = _occurrences(region, old_text)
+    found = _occurrences("".join(raw[start:end]), old)
     where = "the lead" if key == "top" else f"section {key}"
     if not found:
         raise EditError(f"--old does not occur in {where}")
     if len(found) > 1:
         raise EditError(f"--old occurs {len(found)} times in {where}; it must occur once")
-    position = offset + found[0]
-    edited = text[:position] + new_text + text[position + len(old_text) :]
-    after = model.parse("", edited)
-    if _outline(after) != _outline(document):
-        raise EditError("the substitution changes a heading; use replace to change the outline")
-    if not new_text:
-        return Edited(edited, None)
-    first = text.count("\n", 0, position)
-    last = min(first + new_text.count("\n") + 1, len(after.lines))
-    return Edited(edited, LineSpan(first, last))
+    return sum(len(line) for line in raw[:start]) + found[0]
+
+
+def _split_definitions(before: str, old: str, new: str, ending: str) -> tuple[str, list[str]]:
+    """Separate new into the prose that replaces old and its footnote definitions.
+
+    The definitions are read after the text before the match, so an example inside a code
+    fence stays where it is. They are read without the text after the match, because a
+    definition that ends new would take the rest of the paragraph as its continuation.
+    """
+    raw = model.split_raw_lines(before + new)
+    first_new_line = len(model.split_raw_lines(before))
+    definitions = [
+        note
+        for note in model.parse("", before + new).footnotes.definitions
+        if note.start >= first_new_line
+    ]
+    if not definitions:
+        return new, []
+    footer: list[str] = []
+    _append_definitions(footer, raw, definitions, ending)
+    kept = _without_definitions(raw, _definition_removals(raw, definitions))
+    prose = "".join(kept)[len(before) :]
+    if not "".join(raw[definitions[-1].end :]).strip():
+        # The breaks that end the prose only set off the definitions. Keep old's instead.
+        prose = prose.rstrip("\r\n") + old[len(old.rstrip("\r\n")) :]
+    return prose, footer
 
 
 def _with_ending(value: str, ending: str) -> str:
