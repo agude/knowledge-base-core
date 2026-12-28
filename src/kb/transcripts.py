@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -16,6 +17,11 @@ Role = Literal["user", "assistant"]
 # with another call, a batch of results, output that is still incomplete, or an output shape
 # that is not recognized.
 EXCLUSIONS = ("missing", "shared", "batch", "incomplete", "unsupported")
+# T3 Code puts this line before a message that an agent in another thread sent.
+T3_CODE_AGENT_NOTE = re.compile(
+    r'\s*\[T3 Code: the agent in T3 thread "[^"\n]*"(?: on linked environment "[^"\n]*")?'
+    r" sent this message, not the user\.\]"
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,14 @@ class Session:
     # The thread whose history this session's transcript continues: a Codex segment rollout
     # names its thread. The session shares the thread's triage rule.
     continues: str | None = None
+    # Another agent started the session, and the host records no parent session for it.
+    delegated: bool = False
+
+
+def started_by_t3_code_agent(messages: Iterable[Message]) -> bool:
+    """Whether T3 Code marked the first user message as sent by an agent in another thread."""
+    first = next((message for message in messages if message.role == "user"), None)
+    return first is not None and T3_CODE_AGENT_NOTE.match(first.text) is not None
 
 
 def add_invoked(invoked: list[str], names: Iterable[str]) -> None:

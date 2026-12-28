@@ -14,7 +14,7 @@ from pathlib import Path
 from kb import harvest, transcript_cache
 from kb.hosts import antigravity, claude, codex, goose
 from kb.platform import transcript_roots
-from kb.transcripts import App, Session, add_invoked
+from kb.transcripts import App, Session, add_invoked, started_by_t3_code_agent
 
 
 @dataclass(frozen=True)
@@ -71,21 +71,21 @@ def scan_transcripts(
         failures.append(Failure("goose", f"cannot read session database: {error}"))
     else:
         candidates.extend(harvest.Candidate(item.session, item.updated) for item in snapshots)
-    antigravity_meta, antigravity_error = antigravity.read_metadata(roots.antigravity)
-    if antigravity_error is not None:
-        failures.append(
-            Failure("antigravity", f"cannot read conversation summaries: {antigravity_error}")
-        )
-    for session_id, path in antigravity.transcript_paths(roots.antigravity):
-        metadata = antigravity_meta.get(session_id, antigravity.NO_METADATA)
+    conversations, summaries_errors = antigravity.read_conversations(roots.antigravity)
+    failures.extend(
+        Failure("antigravity", f"cannot read conversation summaries in {root}: {error}")
+        for root, error in summaries_errors
+    )
+    for conversation in conversations:
         _read_candidate(
-            path,
+            conversation.path,
             failures,
             candidates,
             "antigravity",
-            metadata.parent_session,
-            project=metadata.project,
-            session_id=session_id,
+            conversation.metadata.parent_session,
+            project=conversation.metadata.project,
+            delegated=conversation.metadata.delegated,
+            session_id=conversation.id,
             cache=cache,
         )
     if cache is not None and store:
@@ -128,17 +128,20 @@ def _linked_segments(thread: Session | None, segments: Sequence[Session]) -> lis
     invoked = [] if thread is None else list(thread.invoked)
     parent_session = None if thread is None else thread.parent_session
     skip_harvest = thread is not None and thread.skip_harvest
+    delegated = thread is not None and thread.delegated
     linked: list[Session] = []
     for segment in sorted(segments, key=_segment_start):
         add_invoked(invoked, segment.invoked)
         parent_session = parent_session or segment.parent_session
         skip_harvest = skip_harvest or segment.skip_harvest
+        delegated = delegated or segment.delegated
         linked.append(
             replace(
                 segment,
                 invoked=tuple(invoked),
                 parent_session=segment.parent_session or parent_session,
                 skip_harvest=skip_harvest,
+                delegated=delegated,
             )
         )
     return linked
@@ -159,6 +162,7 @@ def _read_candidate(
     parent_session: str | None = None,
     *,
     project: str = "",
+    delegated: bool = False,
     session_id: str | None = None,
     cache: transcript_cache.Cache | None = None,
 ) -> None:
@@ -182,13 +186,16 @@ def _read_candidate(
             if cache is not None:
                 cache.add(str(path), status, session)
         else:
-            if app == "antigravity" and (
-                session.project != project or session.parent_session != parent_session
-            ):
-                session = replace(session, project=project, parent_session=parent_session)
-                if cache is not None:
-                    cache.add(str(path), status, session)
             source = path
+        if app == "antigravity":
+            # The summaries can change while the transcript does not, so the cache holds only
+            # what the transcript says about delegation, and each scan adds the metadata.
+            session = replace(
+                session,
+                project=project,
+                parent_session=parent_session,
+                delegated=session.delegated or delegated,
+            )
     except UnicodeDecodeError:
         failures.append(Failure(label, "transcript is not UTF-8"))
         return
@@ -211,19 +218,25 @@ def _parse_transcript(
 ) -> Session:
     """Parse one Claude, Codex, or Antigravity transcript file, with its message text.
 
+    T3 Code can run any of these hosts, so its note about a delegated thread is read here.
     Raises UnicodeDecodeError or OSError when the file cannot be read.
     """
     text = path.read_text(encoding="utf-8")
     if app == "claude-code":
-        return claude.parse(text, path.stem, parent_session)
-    if app == "antigravity":
-        return antigravity.parse(
+        session = claude.parse(text, path.stem, parent_session)
+    elif app == "antigravity":
+        session = antigravity.parse(
             text,
             session_id or antigravity.session_id_for_path(path),
             parent_session,
             project,
         )
-    return codex.parse(text, path.name)
+    else:
+        session = codex.parse(text, path.name)
+    if session.continues is not None:
+        # A segment starts in the middle of its thread, whose first rollout holds the note.
+        return session
+    return replace(session, delegated=started_by_t3_code_agent(session.messages))
 
 
 def hydrate(
@@ -276,6 +289,7 @@ def hydrate(
             full,
             invoked=plan.session.invoked,
             parent_session=plan.session.parent_session,
+            delegated=plan.session.delegated,
             project=full.project or plan.session.project,
         )
         plans.append(harvest.HarvestPlan(full, plan.part, messages, plan.forked_from))

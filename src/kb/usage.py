@@ -15,7 +15,7 @@ import os
 import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -48,7 +48,8 @@ SUMMARY = (
     " Read-only.\n"
     "--list prints each recall with its later calls, for hand checking. It shows query text.\n"
     "The roots default to CLAUDE_CONFIG_DIR/projects, CODEX_HOME/sessions,\n"
-    "Goose's sessions directory, and ANTIGRAVITY_APP_DATA_DIR."
+    "Goose's sessions directory, and the data directories of the Antigravity app, its CLI,\n"
+    "and T3 Code."
 )
 SPEC = args.Spec(
     usage="",
@@ -331,23 +332,17 @@ def _calls(stores: Mapping[str, Store]) -> list[KbCall]:
     return sorted(calls, key=lambda call: (call.timestamp is None, call.timestamp or UNKNOWN_EPOCH))
 
 
-def _roots(values: Mapping[str, str], environ: Mapping[str, str]) -> dict[str, Path]:
+def _roots(values: Mapping[str, str], environ: Mapping[str, str]) -> platform.TranscriptRoots:
     """The Claude, Codex, Goose, and Antigravity roots, from flags or the host environment."""
-    defaults = platform.transcript_roots(environ, sys.platform, Path.home())
-    roots = {
-        "claude-code": defaults.claude,
-        "codex": defaults.codex,
-        "goose": defaults.goose,
-        "antigravity": defaults.antigravity,
-    }
+    roots = platform.transcript_roots(environ, sys.platform, Path.home())
     if "--claude-root" in values:
-        roots["claude-code"] = Path(values["--claude-root"])
+        roots = replace(roots, claude=Path(values["--claude-root"]))
     if "--codex-root" in values:
-        roots["codex"] = Path(values["--codex-root"])
+        roots = replace(roots, codex=Path(values["--codex-root"]))
     if "--goose-root" in values:
-        roots["goose"] = Path(values["--goose-root"])
+        roots = replace(roots, goose=Path(values["--goose-root"]))
     if "--antigravity-root" in values:
-        roots["antigravity"] = Path(values["--antigravity-root"])
+        roots = replace(roots, antigravity=(Path(values["--antigravity-root"]),))
     return roots
 
 
@@ -366,10 +361,10 @@ def main(argv: Iterable[str] | None = None) -> int:
         sys.stderr.write(f"{error}\n")
         return 1
     stores = {
-        "claude-code": claude.read_store(roots["claude-code"]),
-        "codex": codex.read_store(roots["codex"]),
-        "goose": goose.read_store(roots["goose"]),
-        "antigravity": antigravity.read_store(roots["antigravity"]),
+        "claude-code": claude.read_store(roots.claude),
+        "codex": codex.read_store(roots.codex),
+        "goose": goose.read_store(roots.goose),
+        "antigravity": antigravity.read_store(roots.antigravity),
     }
     report = analyze(_calls(stores))
     sys.stdout.write(render_list(report) if "--list" in parsed.switches else render(stores, report))

@@ -21,11 +21,11 @@ CURATE_SKILL = "curate"
 def for_session(session: Session) -> Rule | None:
     """The rule that a parsed session matches, or None.
 
-    delegated: the session has a parent, so it is a subagent, a guardian review, or another
-    delegated thread. curation: the user invoked the curate skill, so the session is a
-    curation run. Every part of a matching session matches.
+    delegated: the session has a parent or another agent started it, so it is a subagent, a
+    guardian review, or another delegated thread. curation: the user invoked the curate skill,
+    so the session is a curation run. Every part of a matching session matches.
     """
-    if session.parent_session:
+    if session.parent_session or session.delegated:
         return "delegated"
     if CURATE_SKILL in session.invoked:
         return "curation"

@@ -310,10 +310,10 @@ def test_roots_come_from_flags_or_the_host_environment(tmp_path: Path) -> None:
         },
         {"CODEX_HOME": str(tmp_path / "codex")},
     )
-    assert roots["claude-code"] == tmp_path
-    assert roots["codex"] == tmp_path / "codex" / "sessions"
-    assert roots["goose"] == tmp_path / "goose"
-    assert roots["antigravity"] == tmp_path / "ag"
+    assert roots.claude == tmp_path
+    assert roots.codex == tmp_path / "codex" / "sessions"
+    assert roots.goose == tmp_path / "goose"
+    assert roots.antigravity == (tmp_path / "ag",)
     roots = usage._roots(
         {},
         {
@@ -321,19 +321,19 @@ def test_roots_come_from_flags_or_the_host_environment(tmp_path: Path) -> None:
             "ANTIGRAVITY_APP_DATA_DIR": str(tmp_path / "ag-env"),
         },
     )
-    assert roots["goose"] == tmp_path / "root" / "data" / "sessions"
-    assert roots["antigravity"] == tmp_path / "ag-env"
+    assert roots.goose == tmp_path / "root" / "data" / "sessions"
+    assert roots.antigravity[0] == tmp_path / "ag-env"
 
 
 def test_the_default_roots_follow_the_host_home_directories(tmp_path: Path) -> None:
     roots = usage._roots({}, {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(tmp_path / "cc")})
-    assert roots["claude-code"] == tmp_path / "cc" / "projects"
+    assert roots.claude == tmp_path / "cc" / "projects"
     assert (
-        roots["codex"] == Path.home() / ".codex" / "sessions"
-        if not roots["codex"].is_relative_to(tmp_path)
+        roots.codex == Path.home() / ".codex" / "sessions"
+        if not roots.codex.is_relative_to(tmp_path)
         else True
     )
-    assert roots["codex"].name == "sessions"
+    assert roots.codex.name == "sessions"
 
 
 def test_the_main_reads_the_named_roots_and_prints_the_report(

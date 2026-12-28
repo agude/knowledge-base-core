@@ -125,7 +125,10 @@ def test_transcript_roots_default_to_each_hosts_home_directory(name: str) -> Non
         claude=HOME / ".claude" / "projects",
         codex=HOME / ".codex" / "sessions",
         goose=platform.goose_sessions({}, name, HOME),
-        antigravity=HOME / ".gemini" / "antigravity",
+        antigravity=(
+            HOME / ".gemini" / "antigravity",
+            HOME / ".gemini" / "antigravity-cli",
+        ),
     )
 
 
@@ -145,5 +148,38 @@ def test_each_transcript_root_follows_its_own_environment_variable(
         claude=Path("/claude/projects"),
         codex=tmp_path / "codex" / "sessions",
         goose=Path("/goose/data/sessions"),
-        antigravity=Path("/antigravity"),
+        antigravity=(Path("/antigravity"), HOME / ".gemini" / "antigravity-cli"),
     )
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_antigravity_roots_include_each_t3_code_profile(tmp_path: Path, moved: bool) -> None:
+    t3_home = tmp_path / "moved" if moved else tmp_path / ".t3"
+    environ = {"T3CODE_HOME": str(t3_home)} if moved else {}
+    profiles = t3_home / "userdata" / "providers" / "antigravity"
+    first = profiles / "account-a" / "antigravity-acp"
+    second = profiles / "account-b" / "antigravity-acp"
+    second.mkdir(parents=True)
+    first.mkdir(parents=True)
+    (profiles / "never-started").mkdir()
+
+    assert platform.antigravity_roots(environ, tmp_path) == (
+        tmp_path / ".gemini" / "antigravity",
+        tmp_path / ".gemini" / "antigravity-cli",
+        first,
+        second,
+    )
+
+
+def test_an_app_data_dir_that_names_the_cli_root_is_read_once(tmp_path: Path) -> None:
+    cli = tmp_path / ".gemini" / "antigravity-cli"
+    environ = {"ANTIGRAVITY_APP_DATA_DIR": str(cli)}
+    assert platform.antigravity_roots(environ, tmp_path) == (cli,)
+
+
+def test_a_t3_code_profile_shows_that_antigravity_has_run(tmp_path: Path) -> None:
+    (tmp_path / ".gemini").mkdir()
+    assert platform.antigravity_home({}, tmp_path) is None
+    profile = tmp_path / ".t3" / "userdata" / "providers" / "antigravity" / "account"
+    (profile / "antigravity-acp").mkdir(parents=True)
+    assert platform.antigravity_home({}, tmp_path) == tmp_path / ".gemini"

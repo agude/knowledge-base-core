@@ -205,15 +205,22 @@ def test_read_store_scans_brain_transcripts_and_attaches_project_metadata(tmp_pa
         )
         connection.commit()
 
-    store = antigravity.read_store(root)
+    other = tmp_path / "antigravity-cli"
+    in_cli = other / "brain" / "conv-3" / good.relative_to(root / "brain" / "conv-1")
+    in_cli.parent.mkdir(parents=True)
+    in_cli.write_bytes(good.read_bytes())
 
-    assert store.files == 2
+    store = antigravity.read_store((root, other))
+
+    assert store.files == 3
     assert store.unreadable == 1
     assert store.first == datetime(2026, 11, 3, 10, 0, 0, tzinfo=UTC)
     assert store.last == datetime(2026, 11, 3, 10, 0, 5, tzinfo=UTC)
-    assert len(store.calls) == 1
-    assert store.calls[0].project == "/proj"
-    assert store.calls[0].output == "result\n"
+    # The second root has no summaries database, so its call has no project.
+    assert [(call.project, call.output) for call in store.calls] == [
+        ("/proj", "result\n"),
+        ("", "result\n"),
+    ]
 
 
 @pytest.mark.parametrize("name", [["run_command"], {"tool": "run_command"}])

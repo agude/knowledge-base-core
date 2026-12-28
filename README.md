@@ -767,11 +767,14 @@ kb curate triage --dry-run
 kb curate triage
 ```
 
-- `delegated`: the front matter has `parent_session`. This covers every host's
-  transcripts.
+- `delegated`: the front matter has `parent_session`, which covers every host's
+  transcripts, or this host's transcript shows that another agent started the
+  session.
 - `curation`: this host's transcript of the session shows the user invoked the
-  `curate` skill. Every pending part of that session matches. Run the command
-  on each host to triage that host's curation runs.
+  `curate` skill. Every pending part of that session matches.
+
+Run the command on each host to triage the sessions that only that host's
+transcripts identify.
 
 A transcript stays in the queue, with a warning, when a curated document links
 to it, or when a transcript that stays names its session in `forked_from`,
@@ -801,8 +804,8 @@ Kept in pending: 1 session transcript(s) that match a rule
 
 Kept transcripts are curated like any other pending file. A source transcript
 that cannot be read is reported on stderr as `could not read transcript`, and
-the command exits 1 after finishing the rest: a curation run in that transcript
-cannot be detected, so its parts stay pending.
+the command exits 1 after finishing the rest: a curation run or a delegated
+session in that transcript cannot be detected, so its parts stay pending.
 
 ### Content pre-commit hook
 
@@ -955,10 +958,18 @@ Windows. The database is opened read only, and a missing database means there
 are no Goose sessions. A Goose session whose provider runs Claude Code or the
 Codex CLI (`claude-code`, `claude-acp`, `codex`, or `codex-acp`) is skipped,
 because that agent keeps its own transcript. Antigravity transcripts are read
-from `$ANTIGRAVITY_APP_DATA_DIR/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`
-(default `~/.gemini/antigravity`), with workspace paths and subagent parent
-links read from `conversation_summaries.db` (opened read only) and
-`.system_generated/subagents/*.json`.
+from `brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`
+under each application data directory: the app's
+(`ANTIGRAVITY_APP_DATA_DIR`, default `~/.gemini/antigravity`), the CLI's
+(`~/.gemini/antigravity-cli`), and the one that T3 Code keeps for each
+Antigravity account
+(`$T3CODE_HOME/userdata/providers/antigravity/*/antigravity-acp`, default
+`~/.t3`). Workspace paths and subagent parent links are read from
+`conversation_summaries.db` (opened read only) and
+`.system_generated/subagents/*.json` beside them. Claude Code and Codex threads
+that T3 Code runs are in those agents' own directories. A conversation that two
+of the Antigravity directories hold is read once, from the copy that changed
+last.
 
 Reading either database leaves its directory unchanged and returns only
 committed rows. When a crash left a write-ahead log without its index, kb reads
@@ -969,8 +980,8 @@ next run reads it again.
 Harvest keeps user text, assistant text, and shell commands. It drops tool
 output, reasoning, injected context, user `<system-reminder>` spans, Goose
 messages and text blocks that Goose does not show the user, and Antigravity
-`SYSTEM_MESSAGE` records, canceled planner steps, and outer prompt metadata
-envelopes. A session is ready
+`SYSTEM_MESSAGE` records, canceled planner steps, outer prompt metadata
+envelopes, and the instructions that T3 Code adds to a prompt. A session is ready
 after it has been idle for 60 minutes and its transcript ends on a complete
 line. Idle time uses the newest record timestamp or file modification time,
 whichever is later. For a Goose session, the session's `updated_at` stands in
@@ -988,7 +999,12 @@ commit as the rest of the run:
 
 - `delegated`: the session has a parent. This is a Claude Code subagent, a
   Codex subagent thread, a Goose subagent, or an Antigravity subagent. The
-  parent session holds the delegated task and its result.
+  parent session holds the delegated task and its result. Two kinds of session
+  have no recorded parent and are delegated too: a thread whose first message
+  T3 Code marks as sent by an agent in another thread, and an Antigravity
+  conversation that its database marks `non_top_level`, as a headless `agy -p`
+  run is. T3 Code leaves out its mark when the delegated prompt starts with a
+  slash command or a `$skill`, so that thread is not recognized.
 - `curation`: the user invoked the `curate` skill in the session, so it is a
   curation run. Every part of the session is filed this way.
 
@@ -1266,9 +1282,9 @@ units in `~/.config/systemd/user/`, as the install section below describes.
 
 ### Antigravity
 
-`kb` configures Antigravity on a machine where the app or the CLI has run, which
-it detects by `~/.gemini/antigravity` (or `ANTIGRAVITY_APP_DATA_DIR`) or
-`~/.gemini/antigravity-cli`. Elsewhere, setup and doctor skip Antigravity.
+`kb` configures Antigravity on a machine where the app, the CLI, or T3 Code has
+run it, which it detects by the application data directories under
+[`kb sync`](#kb-sync). Elsewhere, setup and doctor skip Antigravity.
 
 - **Skills.** The app and the CLI load the packaged skills from
   `~/.agents/skills/`, where `kb setup` installs them for Codex.

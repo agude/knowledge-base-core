@@ -9,7 +9,7 @@ per-conversation workspace URIs and parent links live in `<app_data_dir>/convers
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -38,9 +38,9 @@ from kb.transcripts import read_store as read_transcript_store
 
 APP: App = "antigravity"
 SUMMARIES_DB = "conversation_summaries.db"
-SUMMARIES_QUERY = (
-    "SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries"
-)
+SUMMARIES_COLUMNS = "PRAGMA table_info(conversation_summaries)"
+# Set on a conversation that a headless `agy -p` run started. The app's database lacks it.
+HEADLESS_COLUMN = "non_top_level"
 TRANSCRIPT_GLOB = "*/.system_generated/logs/transcript_full.jsonl"
 SUBAGENTS_GLOB = "*/.system_generated/subagents/*.json"
 SHELL_TOOLS = frozenset({"run_command"})
@@ -63,6 +63,27 @@ INJECTED_BLOCKS = (
     ),
     re.compile(r"<EPHEMERAL_MESSAGE\b[^>]*>.*?</EPHEMERAL_MESSAGE\s*>", re.IGNORECASE | re.DOTALL),
 )
+# T3 Code sends its own instructions inside the user's prompt: before the request in 0.1.18, and
+# after it, with a digest, in later versions. A block about the runtime can follow either form.
+T3_CODE_RUNTIME = re.compile(
+    r"\s*<runtime_info>In case you're asked: you are running in T3 Code[^\r\n]*?</runtime_info>"
+    r"(?:\s*<pull_request_linking>.*?</pull_request_linking>)?"
+    r"(?:\s*[^\r\n]*`t3_feedback`[^\r\n]*)?"
+    r"(?:\s*<workspace_folders>.*?</workspace_folders>)?\s*\Z",
+    re.DOTALL,
+)
+T3_CODE_ENVELOPES = (
+    re.compile(
+        r"\A<t3_code_instructions>.*?</t3_code_instructions>\s*"
+        r"<user_request>(.*)</user_request>\s*\Z",
+        re.DOTALL,
+    ),
+    re.compile(
+        r"\A<user_request>(.*)</user_request>\s*<t3_code_instructions>"
+        r".*\[T3 Code [0-9a-f]{16}\]\s*</t3_code_instructions>\s*\Z",
+        re.DOTALL,
+    ),
+)
 # A slash command or skill invoked at the start of a user prompt, e.g. `/curate`.
 # Requiring whitespace or end-of-string after the name avoids matching POSIX paths like `/usr/bin`.
 SLASH_COMMAND = re.compile(r"\A\s*/([A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|\Z)")
@@ -83,9 +104,20 @@ class Metadata:
 
     project: str = ""
     parent_session: str | None = None
+    # A headless run, which another agent or a script started.
+    delegated: bool = False
 
 
 NO_METADATA = Metadata()
+
+
+@dataclass(frozen=True)
+class Conversation:
+    """One conversation's transcript file and the metadata that its data directory holds."""
+
+    id: str
+    path: Path
+    metadata: Metadata
 
 
 def session_id_for_path(path: Path) -> str:
@@ -99,6 +131,37 @@ def transcript_paths(root: Path) -> list[tuple[str, Path]]:
     if not brain.is_dir():
         return []
     return [(session_id_for_path(path), path) for path in sorted(brain.glob(TRANSCRIPT_GLOB))]
+
+
+def read_conversations(
+    roots: Iterable[Path],
+) -> tuple[tuple[Conversation, ...], tuple[tuple[Path, str], ...]]:
+    """Each conversation under the data directories, and each directory's summaries error.
+
+    Harvest identifies a session by its ID, so a conversation that two directories hold is
+    returned once, from the copy that changed last.
+    """
+    newest: dict[str, Conversation] = {}
+    errors: list[tuple[Path, str]] = []
+    for root in roots:
+        metadata, error = read_metadata(root)
+        if error is not None:
+            errors.append((root, error))
+        for session_id, path in transcript_paths(root):
+            earlier_copy = newest.get(session_id)
+            if earlier_copy is None or _modified(path) > _modified(earlier_copy.path):
+                newest[session_id] = Conversation(
+                    session_id, path, metadata.get(session_id, NO_METADATA)
+                )
+    return tuple(newest.values()), tuple(errors)
+
+
+def _modified(path: Path) -> int:
+    """The file's modification time, or 0 when it is gone. Reading the file reports the error."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 def read_metadata(root: Path) -> tuple[dict[str, Metadata], str | None]:
@@ -128,13 +191,18 @@ def _read_summaries_db(database: Path) -> tuple[dict[str, Metadata], str | None]
     metadata: dict[str, Metadata] = {}
     try:
         with read_transaction(database) as connection:
-            for row in connection.execute(SUMMARIES_QUERY):
-                conversation_id, workspace_uris, parent_id = row
+            columns = {row[1] for row in connection.execute(SUMMARIES_COLUMNS)}
+            headless_column = HEADLESS_COLUMN if HEADLESS_COLUMN in columns else "0"
+            rows = connection.execute(
+                "SELECT conversation_id, workspace_uris, parent_conversation_id,"
+                f" {headless_column} FROM conversation_summaries"
+            )
+            for conversation_id, workspace_uris, parent_id, headless in rows:
                 if not isinstance(conversation_id, str) or not conversation_id:
                     continue
                 project = _first_workspace_path(workspace_uris)
                 parent = parent_id if isinstance(parent_id, str) and parent_id else None
-                metadata[conversation_id] = Metadata(project=project, parent_session=parent)
+                metadata[conversation_id] = Metadata(project, parent, headless == 1)
     except sqlite3.Error as error:
         return {}, str(error)
     except OSError as error:
@@ -160,16 +228,15 @@ def _merge_subagent_files(brain: Path, metadata: dict[str, Metadata]) -> None:
                 child_id = raw_id
             project = _first_workspace_path(data.get("workspaceUris"))
         existing = metadata.get(child_id, NO_METADATA)
-        metadata[child_id] = Metadata(
+        metadata[child_id] = replace(
+            existing,
             project=existing.project or project,
             parent_session=existing.parent_session or parent_id,
         )
         if project:
             parent_meta = metadata.get(parent_id, NO_METADATA)
             if not parent_meta.project:
-                metadata[parent_id] = Metadata(
-                    project=project, parent_session=parent_meta.parent_session
-                )
+                metadata[parent_id] = replace(parent_meta, project=project)
 
 
 def _first_workspace_path(value: object) -> str:
@@ -338,23 +405,30 @@ def _make_message(
 
 
 def _user_text(content: str) -> str:
-    """Extract the user's message text, stripping Antigravity's request and metadata envelopes."""
+    """The user's message text, without the envelopes that Antigravity and T3 Code add."""
     match = USER_REQUEST_ENVELOPE.match(content)
     if match is not None:
-        inner = match.group(1)
-        if inner.startswith("\r\n"):
-            inner = inner[2:]
-        elif inner.startswith("\n"):
-            inner = inner[1:]
-        if inner.endswith("\r\n"):
-            inner = inner[:-2]
-        elif inner.endswith("\n"):
-            inner = inner[:-1]
-        return inner
+        return _without_t3_code_text(_without_edge_newlines(match.group(1)))
     text = content
     for block in INJECTED_BLOCKS:
         text = block.sub("", text)
-    return text.strip("\r\n")
+    return _without_t3_code_text(text.strip("\r\n"))
+
+
+def _without_edge_newlines(text: str) -> str:
+    """The text without the one line break that an envelope puts at each end."""
+    text = text.removeprefix("\r\n") if text.startswith("\r\n") else text.removeprefix("\n")
+    return text.removesuffix("\r\n") if text.endswith("\r\n") else text.removesuffix("\n")
+
+
+def _without_t3_code_text(text: str) -> str:
+    """The request without T3 Code's instructions. Text in any other form is returned whole."""
+    text = T3_CODE_RUNTIME.sub("", text)
+    for envelope in T3_CODE_ENVELOPES:
+        match = envelope.match(text)
+        if match is not None:
+            return _without_edge_newlines(match.group(1))
+    return text
 
 
 def _invoked_names(text: str) -> list[str]:
@@ -414,20 +488,18 @@ def kb_calls(text: str, session_id: str | None, project: str = "") -> tuple[KbCa
     return _scan(text, session_id, project).calls
 
 
-def read_store(root: Path) -> Store:
-    """Read every Antigravity transcript under `<root>/brain`. Only the files are read.
+def read_store(roots: Iterable[Path]) -> Store:
+    """Read each Antigravity conversation under the data directories. Only files are read.
 
     An unreadable file is counted and skipped.
     """
-    metadata, _error = read_metadata(root)
-    paths = [path for _, path in transcript_paths(root)]
+    conversations, _errors = read_conversations(roots)
+    projects = {item.path: item.metadata.project for item in conversations}
 
     def scan(text: str, path: Path) -> Scan:
-        session_id = session_id_for_path(path)
-        project = metadata.get(session_id, NO_METADATA).project
-        return _scan(text, session_id, project)
+        return _scan(text, session_id_for_path(path), projects[path])
 
-    return read_transcript_store(paths, scan)
+    return read_transcript_store(projects, scan)
 
 
 def _scan(text: str, session_id: str | None, project: str = "") -> Scan:

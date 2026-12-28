@@ -535,6 +535,63 @@ def test_scan_transcripts_reads_goose_sessions_and_reports_an_unreadable_databas
     ]
 
 
+def write_antigravity_prompt(root: Path, session_id: str, prompt: str) -> None:
+    """A finished one-message Antigravity transcript under an application data root."""
+    logs = root / "brain" / session_id / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    record = {
+        "step_index": 0,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "status": "DONE",
+        "created_at": "2026-10-25T09:00:00Z",
+        "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+    }
+    (logs / "transcript_full.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+
+def test_scan_transcripts_reads_the_antigravity_app_cli_and_t3_code_roots(tmp_path: Path) -> None:
+    app = tmp_path / "app"
+    cli = Path.home() / ".gemini" / "antigravity-cli"
+    t3_home = tmp_path / "t3"
+    profile = t3_home / "userdata" / "providers" / "antigravity" / "account" / "antigravity-acp"
+    for root, session_id in ((app, "app-1"), (cli, "cli-1"), (profile, "t3-1")):
+        write_antigravity_prompt(root, session_id, "Review this.")
+    environ = {"ANTIGRAVITY_APP_DATA_DIR": str(app), "T3CODE_HOME": str(t3_home)}
+
+    result = transcript_scan.scan_transcripts(environ)
+
+    assert result.failures == ()
+    assert [(c.session.id, triage.for_session(c.session)) for c in result.candidates] == [
+        ("app-1", None),
+        ("cli-1", None),
+        ("t3-1", None),
+    ]
+
+
+def test_a_headless_antigravity_cli_run_is_delegated(tmp_path: Path) -> None:
+    root = tmp_path / "antigravity"
+    write_antigravity_prompt(root, "headless", "Review this.")
+    write_antigravity_prompt(root, "interactive", "Review this.")
+    with closing(sqlite3.connect(root / "conversation_summaries.db")) as connection:
+        connection.executescript(
+            (ANTIGRAVITY_FIXTURE / "summaries.sql").read_text(encoding="utf-8")
+        )
+        connection.executescript(
+            "ALTER TABLE conversation_summaries ADD COLUMN non_top_level numeric DEFAULT 0;"
+            "INSERT INTO conversation_summaries VALUES"
+            " ('headless', '[\"file:///work\"]', '', 1), ('interactive', '[]', '', 0);"
+        )
+
+    result = transcript_scan.scan_transcripts({"ANTIGRAVITY_APP_DATA_DIR": str(root)})
+
+    assert result.failures == ()
+    assert {c.session.id: triage.for_session(c.session) for c in result.candidates} == {
+        "headless": "delegated",
+        "interactive": None,
+    }
+
+
 def test_scan_transcripts_reads_antigravity_sessions_and_reports_a_bad_database(
     tmp_path: Path,
 ) -> None:
@@ -559,7 +616,10 @@ def test_scan_transcripts_reads_antigravity_sessions_and_reports_a_bad_database(
     (ag_root / "conversation_summaries.db").write_bytes(b"not a database\n" * 100)
     bad = transcript_scan.scan_transcripts(environ)
     assert [(f.session, f.reason) for f in bad.failures] == [
-        ("antigravity", "cannot read conversation summaries: file is not a database")
+        (
+            "antigravity",
+            f"cannot read conversation summaries in {ag_root}: file is not a database",
+        )
     ]
     assert len(bad.candidates) == 2
     assert {c.session.id: c.session.parent_session for c in bad.candidates} == {

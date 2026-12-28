@@ -2011,6 +2011,30 @@ def test_triage_keeps_the_owner_of_a_curated_archive(git_kb: Kb) -> None:
     assert _pending(git_kb, "owner.md").read_bytes() == owner
 
 
+def test_triage_archives_a_pending_thread_that_a_t3_code_agent_started(git_kb: Kb) -> None:
+    delegated = _transcript(git_kb, "thread.md", app="claude-code")
+    typed = _transcript(git_kb, "typed.md", app="claude-code")
+    _commit(git_kb, "observations/pending/thread.md", "observations/pending/typed.md")
+    note = '[T3 Code: the agent in T3 thread "mcp:1" sent this message, not the user.]'
+    project = git_kb.claude_config_dir / "projects" / "demo"
+    project.mkdir(parents=True, exist_ok=True)
+    for name, prompt in (("thread", f"{note}\n\nReview this."), ("typed", "Review this.")):
+        record = {
+            "type": "user",
+            "uuid": name,
+            "timestamp": "2026-10-20T09:00:00Z",
+            "message": {"role": "user", "content": prompt},
+        }
+        (project / f"{name}.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    result = git_kb("curate", "triage")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Triaged: 1 session transcript(s)\n  delegated: 1\n"
+    assert _archived(git_kb, "thread.md").read_bytes() == _with_triage(delegated, "delegated")
+    assert _pending(git_kb, "typed.md").read_bytes() == typed
+
+
 def test_triage_reports_a_transcript_it_cannot_inspect(git_kb: Kb) -> None:
     delegated = _transcript(git_kb, "delegated.md", 'parent_session: "parent"')
     _commit(git_kb, "observations/pending/delegated.md")
@@ -2022,8 +2046,8 @@ def test_triage_reports_a_transcript_it_cannot_inspect(git_kb: Kb) -> None:
     result = git_kb("curate", "triage")
 
     warning = (
-        "curate: could not read transcript broken (transcript is not UTF-8); a curation run "
-        "in it cannot be detected, so its parts stay pending\n"
+        "curate: could not read transcript broken (transcript is not UTF-8); a curation run or "
+        "a delegated session in it cannot be detected, so its parts stay pending\n"
     )
     assert (dry.returncode, dry.stderr) == (1, warning)
     assert (result.returncode, result.stderr) == (1, warning)

@@ -150,6 +150,7 @@ def _valid_session(session: object) -> bool:
         and isinstance(session.malformed_lines, int)
         and isinstance(session.duplicate_ids, int)
         and isinstance(session.skip_harvest, bool)
+        and isinstance(session.delegated, bool)
         and isinstance(session.invoked, tuple)
         and all(isinstance(name, str) for name in session.invoked)
         and isinstance(session.messages, tuple)

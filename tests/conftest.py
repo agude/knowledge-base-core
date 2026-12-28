@@ -26,6 +26,7 @@ def isolated_user(
     monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
     monkeypatch.setenv("GOOSE_PATH_ROOT", str(home / ".goose"))
     monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity"))
+    monkeypatch.delenv("T3CODE_HOME", raising=False)
     monkeypatch.delenv("KB_CONTENT", raising=False)
     monkeypatch.delenv("KB_NOW", raising=False)
 

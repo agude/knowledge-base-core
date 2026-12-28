@@ -414,6 +414,7 @@ def damaged_message(session: Session, field: str, value: object) -> Session:
 MISSING = object()
 NAIVE = datetime(2026, 10, 26, 9, 0)
 DAMAGE: dict[str, Callable[[Session], Session]] = {
+    "delegated-none": lambda session: damaged(session, "delegated", None),
     "invoked-none": lambda session: damaged(session, "invoked", None),
     "invoked-string": lambda session: damaged(session, "invoked", "curate"),
     "invoked-list": lambda session: damaged(session, "invoked", ["curate"]),

@@ -44,14 +44,14 @@ def _local_app_data(environ: Mapping[str, str], home: Path) -> Path:
 class TranscriptRoots:
     """Where each host keeps its transcripts, as its parser in kb.hosts takes the path.
 
-    antigravity is the application data root, which holds the summaries database beside the
+    antigravity holds each application data root, which has the summaries database beside the
     brain directory of transcripts.
     """
 
     claude: Path
     codex: Path
     goose: Path
-    antigravity: Path
+    antigravity: tuple[Path, ...]
 
 
 def transcript_roots(environ: Mapping[str, str], platform: str, home: Path) -> TranscriptRoots:
@@ -60,9 +60,7 @@ def transcript_roots(environ: Mapping[str, str], platform: str, home: Path) -> T
         claude=claude_home(environ, home) / "projects",
         codex=codex_home(environ, home) / "sessions",
         goose=goose_sessions(environ, platform, home),
-        antigravity=_host_root(
-            environ, "ANTIGRAVITY_APP_DATA_DIR", home / ".gemini" / "antigravity"
-        ),
+        antigravity=antigravity_roots(environ, home),
     )
 
 
@@ -76,16 +74,31 @@ def codex_home(environ: Mapping[str, str], home: Path) -> Path:
     return _host_root(environ, "CODEX_HOME", home / ".codex")
 
 
+def antigravity_roots(environ: Mapping[str, str], home: Path) -> tuple[Path, ...]:
+    """The application data roots of the Antigravity app, its CLI, and T3 Code.
+
+    T3 Code runs Antigravity in a private profile for each account that it adds, so its roots
+    are the ones that exist. ANTIGRAVITY_APP_DATA_DIR moves only the app's root.
+    """
+    gemini = home / ".gemini"
+    t3_code = _host_root(environ, "T3CODE_HOME", home / ".t3")
+    profiles = t3_code / "userdata" / "providers" / "antigravity"
+    roots = (
+        _host_root(environ, "ANTIGRAVITY_APP_DATA_DIR", gemini / "antigravity"),
+        gemini / "antigravity-cli",
+        *sorted(profiles.glob("*/antigravity-acp")),
+    )
+    return tuple(dict.fromkeys(roots))
+
+
 def antigravity_home(environ: Mapping[str, str], home: Path) -> Path | None:
     """Antigravity's global configuration directory, or None where Antigravity has not run.
 
-    The app's or the CLI's data directory shows that Antigravity has run. ~/.gemini alone does
-    not, because Gemini CLI also creates it. ANTIGRAVITY_APP_DATA_DIR moves only the app data.
+    An application data root shows that Antigravity has run. ~/.gemini alone does not, because
+    Gemini CLI also creates it. T3 Code's profiles link to the configuration in ~/.gemini.
     """
-    gemini = home / ".gemini"
-    app_data = _host_root(environ, "ANTIGRAVITY_APP_DATA_DIR", gemini / "antigravity")
-    if app_data.is_dir() or (gemini / "antigravity-cli").is_dir():
-        return gemini
+    if any(root.is_dir() for root in antigravity_roots(environ, home)):
+        return home / ".gemini"
     return None
 
 

@@ -28,8 +28,9 @@ SPEC = Spec(
     usage="curate triage [--dry-run]",
     summary=(
         "Archive pending session transcripts that a triage rule matches, in one commit. "
-        "delegated: the session has a parent. curation: this host's transcript shows the user "
-        "invoked the curate skill; every part of that session matches. A transcript that already "
+        "delegated: the session has a parent, or this host's transcript shows that another "
+        "agent started it. curation: this host's transcript shows the user invoked the curate "
+        "skill. Every part of a matching session matches. A transcript that already "
         "has a triage field, that a curated document links to, or whose session a staying "
         "transcript names in forked_from stays. --dry-run lists the matches and changes nothing."
     ),
@@ -44,8 +45,8 @@ class TriagePlan:
     chosen: tuple[tuple[QueueEntry, triage.Rule], ...]
     # Each kept filename, the rule it matches, and why it stays.
     kept: tuple[tuple[str, triage.Rule, str], ...]
-    # Source transcripts that could not be read, as (session, reason), so their curation runs
-    # were not detected.
+    # Source transcripts that could not be read, as (session, reason), so no rule was applied
+    # to them.
     unreadable: tuple[tuple[str, str], ...] = ()
 
 
@@ -103,19 +104,18 @@ def run(words: Sequence[str]) -> int:
 def _triage_plan(root: Path, *, store: bool) -> TriagePlan:
     """Match each pending transcript against the triage rules, without changing git state.
 
-    delegated comes from front matter, so it covers every host's transcripts. curation comes
-    from this host's transcripts, so each host triages its own curation runs. store says whether
-    the transcript cache is written; a dry run leaves it alone.
+    A parent session is in front matter, so that rule covers every host's transcripts. The
+    other matches come from this host's transcripts, so each host triages its own sessions.
+    store says whether the transcript cache is written; a dry run leaves it alone.
     """
     entries = curate.pending_entries(root)
     fronts = {entry.snapshot.filename: entry.document for entry in entries}
-    curation_runs, unreadable = _curation_sessions(root, store)
+    local_rules, unreadable = _local_rules(root, store)
     rules: dict[str, triage.Rule] = {}
     for filename, front in fronts.items():
         rule = triage.from_front_matter(front)
-        session = (front.scalar("app"), front.scalar("session"))
-        if rule is None and _is_untriaged_transcript(front) and session in curation_runs:
-            rule = "curation"
+        if rule is None and _is_untriaged_transcript(front):
+            rule = local_rules.get((front.scalar("app"), front.scalar("session")))
         if rule is not None:
             rules[filename] = rule
     references = curate.inbound_references(root)
@@ -141,17 +141,17 @@ def _is_untriaged_transcript(front: model.Document) -> bool:
     return front.scalar("source") == triage.TRANSCRIPT and triage.FIELD not in front.front
 
 
-def _curation_sessions(
+def _local_rules(
     root: Path, store: bool
-) -> tuple[frozenset[tuple[str | None, str | None]], tuple[tuple[str, str], ...]]:
-    """The (app, session) keys of this host's curation runs, and the transcripts not read."""
+) -> tuple[dict[tuple[str | None, str | None], triage.Rule], tuple[tuple[str, str], ...]]:
+    """The rule of each matching session on this host by (app, session), and those not read."""
     scanned = transcript_scan.scan_transcripts(os.environ, root, store=store)
-    runs = frozenset(
-        (candidate.session.app, candidate.session.id)
-        for candidate in scanned.candidates
-        if triage.for_session(candidate.session) == "curation"
-    )
-    return runs, tuple((failure.session, failure.reason) for failure in scanned.failures)
+    rules: dict[tuple[str | None, str | None], triage.Rule] = {}
+    for candidate in scanned.candidates:
+        rule = triage.for_session(candidate.session)
+        if rule is not None:
+            rules[(candidate.session.app, candidate.session.id)] = rule
+    return rules, tuple((failure.session, failure.reason) for failure in scanned.failures)
 
 
 def _keep_fork_owners(
@@ -241,8 +241,8 @@ def _curated_archives(root: Path) -> list[tuple[str, model.Document]]:
 def _report_unreadable(plan: TriagePlan) -> None:
     for session, reason in plan.unreadable:
         sys.stderr.write(
-            f"{WHO}: could not read transcript {session} ({reason}); a curation run in it "
-            "cannot be detected, so its parts stay pending\n"
+            f"{WHO}: could not read transcript {session} ({reason}); a curation run or a "
+            "delegated session in it cannot be detected, so its parts stay pending\n"
         )
 
 

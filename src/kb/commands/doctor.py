@@ -307,7 +307,8 @@ def _capture(context: Context, root: Path | None) -> Check:
     harvest_since = config.read_harvest_since(context.configuration)
     claude_store = claude_home(context.environ, context.home)
     stores = transcript_roots(context.environ, context.platform, context.home)
-    roots = (stores.claude, stores.codex, stores.goose, stores.antigravity / "brain")
+    brains = (root / "brain" for root in stores.antigravity)
+    roots = (stores.claude, stores.codex, stores.goose, *brains)
     unreadable = [
         str(path) for path in roots if path.exists() and not os.access(path, os.R_OK | os.X_OK)
     ]
